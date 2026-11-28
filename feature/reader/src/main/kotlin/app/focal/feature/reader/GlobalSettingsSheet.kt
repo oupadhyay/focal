@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.focal.design.AppChromeTheme
+import app.focal.design.ExternalAppLinksMode
 import app.focal.design.FocalBrowserSettings
 import app.focal.design.FocalGeometry
 import app.focal.design.FocalGlyphs
@@ -556,6 +557,84 @@ fun GlobalSettingsSheet(
                                     )
                                 },
                             )
+
+                            FocalHairlineDivider()
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(20.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = FocalGlyphs.ExternalArrow,
+                                            contentDescription = null,
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.width(14.dp))
+                                    Text(
+                                        text = "Open Links in Apps",
+                                        style = typography.bodyCompact.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 15.sp,
+                                            lineHeight = 20.sp,
+                                        ),
+                                        color = colors.inkPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "Private always asks",
+                                        style = typography.captionMetadata,
+                                        color = colors.inkSecondary,
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(CircleShape)
+                                        .background(colors.surfacePillSubtle)
+                                        .padding(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    ExternalAppLinksMode.entries.forEach { mode ->
+                                        val selected = settings.externalAppLinksMode == mode
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (selected) colors.surfacePillActive else Color.Transparent,
+                                                )
+                                                .clickable {
+                                                    onUpdateSettings(settings.copy(externalAppLinksMode = mode))
+                                                }
+                                                .padding(vertical = 7.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = mode.label,
+                                                style = typography.controlPillLabel,
+                                                color = if (selected) {
+                                                    colors.inkOnPillActive
+                                                } else {
+                                                    colors.inkSecondary
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 

@@ -407,6 +407,8 @@ fun PageMenuAndSiteOverridesSheet(
     onOpenHistory: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     onOpenGlobalSettings: () -> Unit = {},
+    openInAppLabel: String? = null,
+    onOpenInApp: () -> Unit = {},
     onResetHiddenElements: () -> Unit = {},
     onUpdateSiteOverrides: (OriginOverrides) -> Unit,
     onUpdateAppTheme: (AppChromeTheme) -> Unit = {},
@@ -634,6 +636,16 @@ fun PageMenuAndSiteOverridesSheet(
 
                             // Primary Grouped Card with 0.5dp Inset Dividers (YAB / Lens style)
                             FocalGroupedCard {
+                                if (hasActivePage && !openInAppLabel.isNullOrBlank()) {
+                                    FocalMenuRow(
+                                        title = openInAppLabel,
+                                        icon = FocalGlyphs.ExternalArrow,
+                                        enabled = true,
+                                        showChevron = true,
+                                        onClick = onOpenInApp,
+                                    )
+                                    FocalHairlineDivider()
+                                }
                                 FocalMenuRow(
                                     title = "Bookmarks",
                                     icon = FocalGlyphs.Bookmark,

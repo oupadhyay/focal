@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -49,6 +50,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -453,8 +455,8 @@ private fun LoadProgressHairline(
 }
 
 /**
- * Smart Contextual Pills (`Reader` and `Translate`) floating `8.dp` above the right side
- * of the 3-part bottom bar and collapsing smoothly on `> 18.dp` downward scroll.
+ * Smart Contextual Pills (`Open in App`, `Translate`, and `Reader`) floating `8.dp` above the
+ * right side of the 3-part bottom bar and collapsing smoothly on downward scroll.
  */
 @Composable
 fun SmartContextualPillsRow(
@@ -464,11 +466,14 @@ fun SmartContextualPillsRow(
     translationPhase: PageTranslationPhase = PageTranslationPhase.ORIGINAL,
     onOpenReader: () -> Unit,
     onTriggerTranslate: () -> Unit,
+    openInAppLabel: String? = null,
+    onOpenInApp: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
     val barTint = rememberUpdatedState(colors.effectiveBarGlass)
+    val showOpenInAppPill = !openInAppLabel.isNullOrBlank()
     val translateLabel = when (translationPhase) {
         PageTranslationPhase.ORIGINAL -> "Translate"
         PageTranslationPhase.DOWNLOADING_MODEL -> "Downloading…"
@@ -478,7 +483,7 @@ fun SmartContextualPillsRow(
     }
 
     AnimatedVisibility(
-        visible = visible && (showReaderPill || showTranslatePill),
+        visible = visible && (showOpenInAppPill || showReaderPill || showTranslatePill),
         enter = fadeIn(animationSpec = androidx.compose.animation.core.tween(150)) + scaleIn(
             initialScale = 0.92f,
             animationSpec = FocalMotion.smartPillSpring(),
@@ -490,6 +495,40 @@ fun SmartContextualPillsRow(
         modifier = modifier,
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (showOpenInAppPill && !openInAppLabel.isNullOrBlank()) {
+                SmokedGlassBox(
+                    shape = CircleShape,
+                    glassTintState = barTint,
+                    borderSpecular = colors.borderSpecular,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenInApp)
+                        .testTag("smart_pill_open_in_app"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .widthIn(max = 200.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = FocalGlyphs.ExternalArrow,
+                            contentDescription = null,
+                            tint = colors.inkPrimary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = openInAppLabel,
+                            style = typography.controlPillLabel,
+                            color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
             if (showTranslatePill) {
                 SmokedGlassBox(
                     shape = CircleShape,

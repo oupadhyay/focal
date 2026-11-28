@@ -40,6 +40,7 @@ When Private Aperture (`◎`) is active:
 - **Zero SQLite writes**: Visited URLs, tab metadata, browsing history, and per-origin overrides are kept strictly in RAM and never written to Room (`FocalDatabase`).
 - **Zero disk caches**: Tab preview thumbnails and favicons are never persisted to disk, and speculative URL prefetching is disabled.
 - **Zero background update checks**: Daily update checks are skipped while in Private Aperture.
+- **Explicit confirmation before external app handoff**: Even if **Settings → Open Links in Apps** is set to **Always**, Private Aperture always asks before leaving private browsing to open a link in another Android app.
 - **Optional Biometric Lock**: Enable **Settings → Lock Private Aperture** to require device biometrics/PIN before switching into Private Aperture.
 - Closing a Private Aperture tab or exiting Private Aperture immediately destroys its in-memory session and ephemeral WebView state.
 
@@ -50,7 +51,7 @@ When Private Aperture (`◎`) is active:
 All personal browsing state remains strictly on your device inside Focal's private Android app sandbox (`android:allowBackup="false"` prevents automatic cloud backups):
 
 - **Room SQLite (`focal_browser.db`)**: Active/archived non-private tabs, Spaces, bookmarks/quick pins, local browsing history, download metadata, and per-site settings (adblock exceptions, zapped CSS selectors, reader preferences, force-dark/zoom).
-- **SharedPreferences**: Selected search engine, theme mode, scroll-hide preference, GPC toggle, biometric lock preference, auto-update toggle, last update-check timestamp, last dismissed update tag, and anonymous portrait/landscape keyboard height pixels (`LaunchKeyboardStore`) for zero-jump keyboard layout.
+- **SharedPreferences**: Selected search engine, theme mode, scroll-hide preference, external app links preference (`Ask` / `Always` / `Never`), GPC toggle, biometric lock preference, auto-update toggle, last update-check timestamp, last dismissed update tag, and anonymous portrait/landscape keyboard height pixels (`LaunchKeyboardStore`) for zero-jump keyboard layout.
 - **Encrypted Pairing Key (`AndroidKeyStore`)**: When paired with `Focal Bridge`, the 256-bit sync secret is sealed with hardware-backed `AES-256-GCM` inside Android Keystore.
 - **App Cache (`cacheDir`)**: Serialized Rust adblock `.dat` cache, `RGB_565` tab preview thumbnails, site favicons, and temporary update APKs (automatically deleted after installation).
 
@@ -68,3 +69,4 @@ All personal browsing state remains strictly on your device inside Focal's priva
 | `USE_BIOMETRIC` | Optional device biometric/credential prompt when **Lock Private Aperture** is enabled. |
 | `REQUEST_INSTALL_PACKAGES` | Used strictly when you confirm an in-app Focal update (`PackageInstaller.Session`) so you can update directly inside Focal without downloading APKs manually. |
 | `UPDATE_PACKAGES_WITHOUT_USER_ACTION` | Standard Android 12+ permission allowing Focal to complete repeat in-app self-updates seamlessly after your initial one-time install-source grant. |
+| `QUERY_ALL_PACKAGES` | Standard Android 11+ web-browser permission used strictly on-device to detect whether a link you visit or tap has a matching native app installed (e.g., Google Play Store, YouTube, Maps, banking/UPI apps) for **Open in App** handoff. Focal never enumerates, stores, or transmits your list of installed apps. |

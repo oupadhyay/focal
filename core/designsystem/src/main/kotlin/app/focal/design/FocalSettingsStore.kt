@@ -68,6 +68,27 @@ enum class SearchEnginePreset(
 }
 
 /**
+ * Controls how Focal hands off supported links (e.g., Google Play Store, YouTube, Spotify, Maps,
+ * `market://`, `intent://`) to their respective installed Android apps.
+ */
+enum class ExternalAppLinksMode(
+    val id: String,
+    val label: String,
+) {
+    ASK(id = "ask", label = "Ask"),
+    ALWAYS(id = "always", label = "Always"),
+    NEVER(id = "never", label = "Never"),
+    ;
+
+    companion object {
+        fun fromId(rawId: String?): ExternalAppLinksMode {
+            if (rawId.isNullOrBlank()) return ASK
+            return entries.firstOrNull { it.id.equals(rawId.trim(), ignoreCase = true) } ?: ASK
+        }
+    }
+}
+
+/**
  * Immutable snapshot of user-configurable browser settings persisted by [FocalSettingsStore].
  */
 @Immutable
@@ -78,6 +99,7 @@ data class FocalBrowserSettings(
     val biometricPrivateLockEnabled: Boolean = false,
     val fullHideBottomBarOnScroll: Boolean = true,
     val autoCheckUpdatesEnabled: Boolean = true,
+    val externalAppLinksMode: ExternalAppLinksMode = ExternalAppLinksMode.ASK,
 ) {
     /**
      * Resolves the effective `%s` search URL template, falling back cleanly to
@@ -153,6 +175,9 @@ class FocalSettingsStore internal constructor(
                 KEY_AUTO_CHECK_UPDATES,
                 defaults.autoCheckUpdatesEnabled,
             ),
+            externalAppLinksMode = ExternalAppLinksMode.fromId(
+                prefs.getString(KEY_EXTERNAL_APP_LINKS_MODE, defaults.externalAppLinksMode.id),
+            ),
         )
     }
 
@@ -164,6 +189,7 @@ class FocalSettingsStore internal constructor(
             .putBoolean(KEY_BIOMETRIC_PRIVATE_LOCK, settings.biometricPrivateLockEnabled)
             .putBoolean(KEY_FULL_HIDE_BOTTOM_BAR_ON_SCROLL, settings.fullHideBottomBarOnScroll)
             .putBoolean(KEY_AUTO_CHECK_UPDATES, settings.autoCheckUpdatesEnabled)
+            .putString(KEY_EXTERNAL_APP_LINKS_MODE, settings.externalAppLinksMode.id)
             .apply()
     }
 
@@ -175,5 +201,6 @@ class FocalSettingsStore internal constructor(
         private const val KEY_BIOMETRIC_PRIVATE_LOCK = "biometric_private_lock_enabled"
         private const val KEY_FULL_HIDE_BOTTOM_BAR_ON_SCROLL = "full_hide_bottom_bar_on_scroll"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates_enabled"
+        private const val KEY_EXTERNAL_APP_LINKS_MODE = "external_app_links_mode"
     }
 }

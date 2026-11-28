@@ -100,6 +100,7 @@ import app.focal.database.OriginOverrideEntity
 import app.focal.database.TabMetadataEntity
 import app.focal.design.AdaptiveGlassController
 import app.focal.design.AppChromeTheme
+import app.focal.design.ExternalAppLinksMode
 import app.focal.design.FocalAppearanceStore
 import app.focal.design.FocalBrowserSettings
 import app.focal.design.FocalGlyphs
@@ -118,6 +119,7 @@ import app.focal.engine.api.EngineSessionEvent
 import app.focal.engine.api.OriginOverrides
 import app.focal.engine.api.PageTranslationPhase
 import app.focal.engine.api.PageTranslationStatus
+import app.focal.engine.webview.OAuthUrlDetector
 import app.focal.feature.browser.BrowserViewportScreen
 import app.focal.feature.browser.LinkPeekSheet
 import app.focal.feature.browser.PinchSummarySheet
@@ -911,6 +913,140 @@ private fun FocalRootCoordinator(
         }
     }
 
+    // External Android App Links (`https://play.google.com/...`, YouTube, Spotify, `market://`, `intent://`)
+    var pendingExternalAppPrompt by remember { mutableStateOf<PendingExternalAppPrompt?>(null) }
+    val bypassedExternalHosts = remember(activeSession?.sessionId) { LinkedHashSet<String>() }
+    val latestBrowserSettings by rememberUpdatedState(browserSettings)
+    val latestIsPrivateAperture by rememberUpdatedState(isPrivateAperture)
+    val latestUpdateBrowserSettings by rememberUpdatedState(updateBrowserSettings)
+
+    LaunchedEffect(activeSession?.sessionId) {
+        pendingExternalAppPrompt = null
+    }
+
+    LaunchedEffect(browserSettings.externalAppLinksMode) {
+        if (browserSettings.externalAppLinksMode == ExternalAppLinksMode.ALWAYS) {
+            bypassedExternalHosts.clear()
+        }
+    }
+
+    val currentLoadedUrl = activeSessionState?.url.orEmpty()
+    var currentPageExternalApp by remember { mutableStateOf<ExternalAppResolution?>(null) }
+    LaunchedEffect(currentLoadedUrl, hasLoadedWebUrl) {
+        if (
+            !hasLoadedWebUrl ||
+            currentLoadedUrl.isBlank() ||
+            OAuthUrlDetector.isAuthOrOAuthUrl(currentLoadedUrl)
+        ) {
+            currentPageExternalApp = null
+        } else {
+            currentPageExternalApp = withContext(Dispatchers.Default) {
+                ExternalAppLinkResolver.resolveForUrl(context, currentLoadedUrl)
+                    ?.takeIf { it.hasMatchingApp }
+            }
+        }
+    }
+
+    val openResolvedAppFromUserAction: (ExternalAppResolution) -> Unit = { resolution ->
+        if (latestIsPrivateAperture) {
+            pendingExternalAppPrompt = PendingExternalAppPrompt(
+                resolution = resolution,
+                onStayInBrowser = {},
+            )
+        } else {
+            ExternalAppLinkResolver.launch(context, resolution)
+        }
+    }
+
+    DisposableEffect(activeSession) {
+        val session = activeSession
+        session?.setExternalAppNavigationInterceptor { req ->
+            val mode = latestBrowserSettings.externalAppLinksMode
+            val isPrivate = session.isPrivate || latestIsPrivateAperture
+
+            if (req.isCustomScheme) {
+                val resolution = ExternalAppLinkResolver.resolveForUrl(context, req.url)
+                    ?: return@setExternalAppNavigationInterceptor true
+                if (!resolution.hasMatchingApp) {
+                    val fallback = resolution.fallbackHttpUrl
+                    if (!fallback.isNullOrBlank()) {
+                        session.loadUrl(fallback)
+                    }
+                    return@setExternalAppNavigationInterceptor true
+                }
+                if (mode == ExternalAppLinksMode.NEVER && !req.hasUserGesture) {
+                    return@setExternalAppNavigationInterceptor true
+                }
+                if (
+                    mode == ExternalAppLinksMode.ALWAYS &&
+                    !isPrivate &&
+                    (req.hasUserGesture || req.isRedirect)
+                ) {
+                    val launched = ExternalAppLinkResolver.launch(context, resolution)
+                    if (!launched && !resolution.fallbackHttpUrl.isNullOrBlank()) {
+                        session.loadUrl(resolution.fallbackHttpUrl)
+                    }
+                    return@setExternalAppNavigationInterceptor true
+                }
+                pendingExternalAppPrompt = PendingExternalAppPrompt(
+                    resolution = resolution,
+                    onStayInBrowser = {
+                        val fallback = resolution.fallbackHttpUrl
+                        if (!fallback.isNullOrBlank()) {
+                            session.loadUrl(fallback)
+                        }
+                    },
+                )
+                return@setExternalAppNavigationInterceptor true
+            }
+
+            // HTTPS / HTTP native App Link handoff (e.g. play.google.com, YouTube, Spotify, Maps)
+            if (mode == ExternalAppLinksMode.NEVER) {
+                return@setExternalAppNavigationInterceptor false
+            }
+            if (OAuthUrlDetector.isAuthOrOAuthUrl(req.url)) {
+                return@setExternalAppNavigationInterceptor false
+            }
+            if (ExternalAppLinkResolver.isSameSiteHost(req.currentUrl, req.url)) {
+                return@setExternalAppNavigationInterceptor false
+            }
+            val targetHost = ExternalAppLinkResolver.normalizeHostForComparison(req.url)
+            if (targetHost != null && targetHost in bypassedExternalHosts) {
+                return@setExternalAppNavigationInterceptor false
+            }
+
+            val resolution = ExternalAppLinkResolver.resolveForUrl(context, req.url)
+            if (resolution == null || !resolution.hasMatchingApp) {
+                return@setExternalAppNavigationInterceptor false
+            }
+
+            if (
+                mode == ExternalAppLinksMode.ALWAYS &&
+                !isPrivate &&
+                (req.hasUserGesture || req.isRedirect)
+            ) {
+                if (ExternalAppLinkResolver.launch(context, resolution)) {
+                    return@setExternalAppNavigationInterceptor true
+                }
+                return@setExternalAppNavigationInterceptor false
+            }
+
+            pendingExternalAppPrompt = PendingExternalAppPrompt(
+                resolution = resolution,
+                onStayInBrowser = {
+                    if (targetHost != null) {
+                        bypassedExternalHosts += targetHost
+                    }
+                    session.loadUrl(req.url)
+                },
+            )
+            true
+        }
+        onDispose {
+            session?.setExternalAppNavigationInterceptor(null)
+        }
+    }
+
     // Keep system status bar icons contrasted against Reader paper or top app chrome canvas,
     // and bottom navigation bar icons contrasted against Reader paper, live page bottom bar, or app chrome.
     val lightStatusBarIcons = if (overlaySheet is ActiveOverlaySheet.Reader) {
@@ -1196,6 +1332,7 @@ private fun FocalRootCoordinator(
     // Android 14–16 Predictive Back Handler: shrinks & translates active sheet or web page 1:1 with finger (P1-5)
     val canInterceptBack = pendingPairingRequest != null ||
         pendingSitePermission != null ||
+        pendingExternalAppPrompt != null ||
         overlaySheet != ActiveOverlaySheet.None ||
         isFindInPageOpen ||
         (activeSessionState?.isElementZapperActive == true) ||
@@ -1211,6 +1348,7 @@ private fun FocalRootCoordinator(
             when {
                 pendingPairingRequest != null -> sessionVm.dismissPendingPairing()
                 pendingSitePermission != null -> resolvePendingSitePermission(false)
+                pendingExternalAppPrompt != null -> pendingExternalAppPrompt = null
                 overlaySheet == ActiveOverlaySheet.TabSwitcher -> {
                     sessionVm.dismissTabSwitcher(immutableActiveTabs)
                 }
@@ -1440,6 +1578,10 @@ private fun FocalRootCoordinator(
                 predictiveBackSwipeEdgeState = predictiveBackSwipeEdgeState,
                 pullToRefreshProgressState = pullToRefreshProgressState,
                 isPullRefreshing = isPullRefreshing,
+                openInAppLabel = currentPageExternalApp?.pillLabel,
+                onOpenInApp = {
+                    currentPageExternalApp?.let(openResolvedAppFromUserAction)
+                },
             )
 
             // Active Floating Sheet Layer (suppressed during PiP; coupled 1:1 with Predictive Back)
@@ -1816,6 +1958,11 @@ private fun FocalRootCoordinator(
                                     onOpenGlobalSettings = {
                                         sessionVm.setOverlaySheet(ActiveOverlaySheet.GlobalSettings)
                                     },
+                                    openInAppLabel = currentPageExternalApp?.actionLabel,
+                                    onOpenInApp = {
+                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                                        currentPageExternalApp?.let(openResolvedAppFromUserAction)
+                                    },
                                     onResetHiddenElements = {
                                         persistSiteOverrides(
                                             effectiveOverrides.copy(hiddenCssSelectors = emptyList()),
@@ -2009,6 +2156,19 @@ private fun FocalRootCoordinator(
                                 val cleaned = remember(currentOverlay.rawUrl) {
                                     adblockController.cleanTrackingUrl(currentOverlay.rawUrl)
                                 }
+                                var peekExternalApp by remember(cleaned.cleanUrl) {
+                                    mutableStateOf<ExternalAppResolution?>(null)
+                                }
+                                LaunchedEffect(cleaned.cleanUrl) {
+                                    peekExternalApp = if (OAuthUrlDetector.isAuthOrOAuthUrl(cleaned.cleanUrl)) {
+                                        null
+                                    } else {
+                                        withContext(Dispatchers.Default) {
+                                            ExternalAppLinkResolver.resolveForUrl(context, cleaned.cleanUrl)
+                                                ?.takeIf { it.hasMatchingApp }
+                                        }
+                                    }
+                                }
                                 LinkPeekSheet(
                                     rawUrl = currentOverlay.rawUrl,
                                     cleanedResult = cleaned,
@@ -2057,6 +2217,13 @@ private fun FocalRootCoordinator(
                                     onSaveImage = { imgUrl ->
                                         saveImageToDownloads(imgUrl)
                                         sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                                    },
+                                    openInAppLabel = peekExternalApp?.actionLabel,
+                                    onOpenInApp = peekExternalApp?.let { resolvedApp ->
+                                        {
+                                            sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                                            openResolvedAppFromUserAction(resolvedApp)
+                                        }
                                     },
                                     onDismiss = {
                                         sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
@@ -2126,6 +2293,44 @@ private fun FocalRootCoordinator(
                             )
                         }
 
+                        // Native External App Handoff Confirmation Sheet (Play Store, YouTube, Spotify, UPI, etc.)
+                        val externalAppPrompt = pendingExternalAppPrompt
+                        if (externalAppPrompt != null) {
+                            val promptResolution = externalAppPrompt.resolution
+                            ExternalAppPromptSheet(
+                                appName = promptResolution.promptAppName,
+                                displayUrl = ExternalAppLinkResolver.formatDisplayUrl(
+                                    rawUrl = promptResolution.url,
+                                    fallbackIntent = promptResolution.launchIntent,
+                                ),
+                                isPrivateAperture = isPrivateAperture,
+                                canRememberAlways = !isPrivateAperture &&
+                                    browserSettings.externalAppLinksMode != ExternalAppLinksMode.ALWAYS,
+                                onOpenApp = { rememberAlways ->
+                                    pendingExternalAppPrompt = null
+                                    if (rememberAlways && !isPrivateAperture) {
+                                        bypassedExternalHosts.clear()
+                                        latestUpdateBrowserSettings(
+                                            latestBrowserSettings.copy(
+                                                externalAppLinksMode = ExternalAppLinksMode.ALWAYS,
+                                            ),
+                                        )
+                                    }
+                                    val launched = ExternalAppLinkResolver.launch(context, promptResolution)
+                                    if (!launched) {
+                                        externalAppPrompt.onStayInBrowser()
+                                    }
+                                },
+                                onStayInBrowser = {
+                                    pendingExternalAppPrompt = null
+                                    externalAppPrompt.onStayInBrowser()
+                                },
+                                onDismiss = {
+                                    pendingExternalAppPrompt = null
+                                },
+                            )
+                        }
+
                         // Explicit SAS & Relay Host Confirmation Sheet for focal-pair:// intents (P0-6)
                         val pairingRequest = pendingPairingRequest
                         if (pairingRequest != null) {
@@ -2142,6 +2347,11 @@ private fun FocalRootCoordinator(
         }
     }
 }
+
+private data class PendingExternalAppPrompt(
+    val resolution: ExternalAppResolution,
+    val onStayInBrowser: () -> Unit,
+)
 
 /**
  * Explicit user confirmation sheet for `focal-pair://` deep links (`P0-6`), preventing zero-click

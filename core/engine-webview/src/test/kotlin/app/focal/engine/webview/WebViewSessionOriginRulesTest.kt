@@ -31,4 +31,21 @@ class WebViewSessionOriginRulesTest {
         assertFalse(WebViewSession.isAllowedNavigationUrl("content://media/external/images"))
         assertFalse(WebViewSession.isAllowedNavigationUrl("intent://scan/#Intent;end"))
     }
+
+    @Test
+    fun `isBlockedExternalScheme blocks dangerous local schemes while permitting safe app links`() {
+        assertTrue(WebViewSession.isBlockedExternalScheme("javascript:alert(1)"))
+        assertTrue(WebViewSession.isBlockedExternalScheme("file:///etc/hosts"))
+        assertTrue(WebViewSession.isBlockedExternalScheme("content://media/external/1"))
+        assertTrue(WebViewSession.isBlockedExternalScheme("data:text/html,hello"))
+        assertTrue(WebViewSession.isBlockedExternalScheme("blob:https://example.com/1"))
+        assertTrue(WebViewSession.isBlockedExternalScheme("about:blank"))
+        assertTrue(WebViewSession.isBlockedExternalScheme("focal-pair://v1?secret=123"))
+
+        assertFalse(WebViewSession.isBlockedExternalScheme("market://details?id=org.cris.aikyam"))
+        assertFalse(WebViewSession.isBlockedExternalScheme("intent://details?id=org.cris.aikyam#Intent;scheme=market;end"))
+        assertFalse(WebViewSession.isBlockedExternalScheme("mailto:test@example.com"))
+        assertFalse(WebViewSession.isBlockedExternalScheme("tel:+15550100"))
+        assertFalse(WebViewSession.isBlockedExternalScheme("upi://pay?pa=user@upi"))
+    }
 }

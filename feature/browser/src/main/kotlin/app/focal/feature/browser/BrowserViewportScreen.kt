@@ -139,6 +139,8 @@ fun BrowserViewportScreen(
     predictiveBackSwipeEdgeState: IntState? = null,
     pullToRefreshProgressState: FloatState? = null,
     isPullRefreshing: Boolean = false,
+    openInAppLabel: String? = null,
+    onOpenInApp: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
@@ -497,7 +499,13 @@ fun BrowserViewportScreen(
                             mediaMiniPlayerInfo ?: sessionState.activeMedia
                         }
 
-                        if (activeMedia != null || (hasLoadedWebUrl && (sessionState.isReaderEligible || showTranslatePill))) {
+                        if (
+                            activeMedia != null ||
+                            (
+                                hasLoadedWebUrl &&
+                                (sessionState.isReaderEligible || showTranslatePill || !openInAppLabel.isNullOrBlank())
+                            )
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -527,6 +535,8 @@ fun BrowserViewportScreen(
                                     translationPhase = translationPhase,
                                     onOpenReader = onOpenReaderMode,
                                     onTriggerTranslate = onTranslatePage,
+                                    openInAppLabel = openInAppLabel,
+                                    onOpenInApp = onOpenInApp,
                                 )
                             }
                         }

@@ -47,6 +47,7 @@ import app.focal.engine.api.EngineSession
 import app.focal.engine.api.EngineSessionEvent
 import app.focal.engine.api.EngineSessionState
 import app.focal.engine.api.EngineTelemetryState
+import app.focal.engine.api.ExternalAppNavigationRequest
 import app.focal.engine.api.FindInPageState
 import app.focal.engine.api.IndexedDomParagraph
 import app.focal.engine.api.OriginOverrides
@@ -126,7 +127,7 @@ class WebViewSession internal constructor(
 
         /**
          * Permits only `https://`, `http://`, and `about:blank`, blocking `file://`,
-         * `content://`, `javascript:`, `data:`, and custom intent schemes.
+         * `content://`, `javascript:`, `data:`, and custom intent schemes from loading in WebView.
          */
         fun isAllowedNavigationUrl(rawUrl: String): Boolean {
             val trimmed = rawUrl.trim()
@@ -134,6 +135,29 @@ class WebViewSession internal constructor(
             if (trimmed.equals("about:blank", ignoreCase = true)) return true
             return trimmed.startsWith("https://", ignoreCase = true) ||
                 trimmed.startsWith("http://", ignoreCase = true)
+        }
+
+        private val BLOCKED_EXTERNAL_SCHEMES: Set<String> = setOf(
+            "javascript",
+            "file",
+            "content",
+            "data",
+            "blob",
+            "about",
+            "chrome",
+            "view-source",
+            "focal-pair",
+        )
+
+        /**
+         * Returns `true` for schemes that must never be forwarded to external Android apps.
+         */
+        fun isBlockedExternalScheme(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            val colonIdx = trimmed.indexOf(':')
+            if (colonIdx <= 0) return true
+            val scheme = trimmed.substring(0, colonIdx).lowercase(Locale.ROOT)
+            return scheme in BLOCKED_EXTERNAL_SCHEMES
         }
     }
 
@@ -204,6 +228,9 @@ class WebViewSession internal constructor(
 
     @Volatile
     private var gpcEnabled: Boolean = true
+
+    @Volatile
+    private var externalAppNavigationInterceptor: ((ExternalAppNavigationRequest) -> Boolean)? = null
 
     @Volatile
     private var bottomChromeInsetPx: Int = 0
@@ -642,8 +669,41 @@ class WebViewSession internal constructor(
                 request: WebResourceRequest?,
             ): Boolean {
                 val targetUrl = request?.url?.toString() ?: return true
-                // Block file://, content://, javascript:, data:, intent:, and unknown schemes
-                if (!isAllowedNavigationUrl(targetUrl)) return true
+                val isAllowedWeb = isAllowedNavigationUrl(targetUrl)
+                if (!isAllowedWeb) {
+                    if (request.isForMainFrame && !isBlockedExternalScheme(targetUrl)) {
+                        externalAppNavigationInterceptor?.invoke(
+                            ExternalAppNavigationRequest(
+                                url = targetUrl,
+                                currentUrl = _state.value.url,
+                                isCustomScheme = true,
+                                hasUserGesture = request.hasGesture(),
+                                isRedirect = request.isRedirect,
+                            ),
+                        )
+                    }
+                    // Never allow non-HTTP(S) schemes to render inside WebView
+                    return true
+                }
+
+                if (
+                    request.isForMainFrame &&
+                    !targetUrl.equals("about:blank", ignoreCase = true)
+                ) {
+                    val handledExternally = externalAppNavigationInterceptor?.invoke(
+                        ExternalAppNavigationRequest(
+                            url = targetUrl,
+                            currentUrl = _state.value.url,
+                            isCustomScheme = false,
+                            hasUserGesture = request.hasGesture(),
+                            isRedirect = request.isRedirect,
+                        ),
+                    ) == true
+                    if (handledExternally) {
+                        return true
+                    }
+                }
+
                 if (
                     request.isForMainFrame &&
                     !request.isRedirect &&
@@ -662,7 +722,21 @@ class WebViewSession internal constructor(
             @Deprecated("Deprecated in Java")
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                 val targetUrl = url ?: return true
-                return !isAllowedNavigationUrl(targetUrl)
+                if (!isAllowedNavigationUrl(targetUrl)) {
+                    if (!isBlockedExternalScheme(targetUrl)) {
+                        externalAppNavigationInterceptor?.invoke(
+                            ExternalAppNavigationRequest(
+                                url = targetUrl,
+                                currentUrl = _state.value.url,
+                                isCustomScheme = true,
+                                hasUserGesture = true,
+                                isRedirect = false,
+                            ),
+                        )
+                    }
+                    return true
+                }
+                return false
             }
 
             override fun shouldInterceptRequest(
@@ -1697,6 +1771,12 @@ class WebViewSession internal constructor(
         }
     }
 
+    override fun setExternalAppNavigationInterceptor(
+        interceptor: ((ExternalAppNavigationRequest) -> Boolean)?,
+    ) {
+        externalAppNavigationInterceptor = if (disposed.get()) null else interceptor
+    }
+
     override fun setElementZapperActive(active: Boolean) {
         if (disposed.get()) return
         _state.update { it.copy(isElementZapperActive = active) }
@@ -1820,6 +1900,7 @@ class WebViewSession internal constructor(
 
     override fun dispose() {
         if (!disposed.compareAndSet(false, true)) return
+        externalAppNavigationInterceptor = null
         translationGeneration.incrementAndGet()
         sessionScope.cancel()
         historyFrames.clear()

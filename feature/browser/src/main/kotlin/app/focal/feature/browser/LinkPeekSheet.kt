@@ -106,6 +106,8 @@ fun LinkPeekSheet(
     onCopyLink: ((url: String) -> Unit)? = null,
     onShareLink: ((url: String) -> Unit)? = null,
     onSaveImage: ((imageUrl: String) -> Unit)? = null,
+    openInAppLabel: String? = null,
+    onOpenInApp: ((url: String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val normalizedRawUrl = rawUrl.trim()
@@ -165,6 +167,8 @@ fun LinkPeekSheet(
                     onCopyLink = onCopyLink,
                     onShareLink = onShareLink,
                     onSaveImage = onSaveImage,
+                    openInAppLabel = openInAppLabel,
+                    onOpenInApp = onOpenInApp,
                     onDismiss = onDismiss,
                 )
             }
@@ -480,6 +484,8 @@ private fun LiveLinkPeekContent(
     onCopyLink: ((url: String) -> Unit)?,
     onShareLink: ((url: String) -> Unit)?,
     onSaveImage: ((imageUrl: String) -> Unit)?,
+    openInAppLabel: String? = null,
+    onOpenInApp: ((url: String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = FocalTheme.colors
@@ -682,7 +688,7 @@ private fun LiveLinkPeekContent(
             }
         }
 
-        // 3. Compact Action Cluster (`Background` · `Open` + optional `Private` · `Copy` · `Share` · `Save Image`)
+        // 3. Compact Action Cluster (`Background` · `Open` + optional `Open in App` + `Private` · `Copy` · `Share` · `Save Image`)
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -693,6 +699,43 @@ private fun LiveLinkPeekContent(
                 onExpandFullTab = onExpandFullTab,
                 useGlassBackgroundPill = true,
             )
+
+            if (!openInAppLabel.isNullOrBlank() && onOpenInApp != null) {
+                val barTint = rememberUpdatedState(colors.effectiveBarGlass)
+                SmokedGlassBox(
+                    shape = CircleShape,
+                    glassTintState = barTint,
+                    borderSpecular = colors.borderSpecular,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .clickable { onOpenInApp(cleanedResult.cleanUrl) }
+                        .consumeClicks(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = FocalGlyphs.ExternalArrow,
+                            contentDescription = null,
+                            tint = colors.inkPrimary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = openInAppLabel,
+                            style = typography.controlPillLabel,
+                            color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
 
             SecondaryLinkActionsRow(
                 targetUrl = cleanedResult.cleanUrl,

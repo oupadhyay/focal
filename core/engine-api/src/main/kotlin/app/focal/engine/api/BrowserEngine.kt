@@ -165,6 +165,19 @@ sealed interface EngineSessionEvent {
 }
 
 /**
+ * Main-frame navigation request offered synchronously to the host app so native Android App Links
+ * (e.g., Google Play Store, YouTube, Spotify) and safe external URI schemes (`market://`, `intent://`,
+ * `mailto:`, `tel:`) can be handed off cleanly before WebView renders a fallback page.
+ */
+data class ExternalAppNavigationRequest(
+    val url: String,
+    val currentUrl: String,
+    val isCustomScheme: Boolean,
+    val hasUserGesture: Boolean,
+    val isRedirect: Boolean,
+)
+
+/**
  * Dual-seam Browser Engine abstraction (`System WebView` in v1 -> `Mozilla GeckoView` in Phase 2).
  */
 interface BrowserEngine {
@@ -220,6 +233,7 @@ interface EngineSession {
     fun setGlobalPrivacyControl(enabled: Boolean) {}
     fun setBottomChromeInsetPx(insetPx: Int) {}
     fun setPullToRefreshEnabled(enabled: Boolean) {}
+    fun setExternalAppNavigationInterceptor(interceptor: ((ExternalAppNavigationRequest) -> Boolean)?) {}
     fun setElementZapperActive(active: Boolean) {}
     fun getHistoryBackPreview(): Bitmap? = null
     fun getHistoryForwardPreview(): Bitmap? = null

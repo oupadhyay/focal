@@ -459,6 +459,7 @@ class FocalEmulatorVerificationTest {
         composeRule.onNodeWithText("Kagi").assertIsDisplayed()
         composeRule.onNodeWithText("Global Privacy Control").assertIsDisplayed()
         composeRule.onNodeWithText("Hide Bar on Scroll").assertIsDisplayed()
+        composeRule.onNodeWithText("Open Links in Apps").assertIsDisplayed()
         SystemClock.sleep(300L)
         captureEmulatorScreenshot("07f_emulator_global_settings.png")
 

@@ -17,6 +17,18 @@ class FocalSettingsStoreTest {
         assertFalse(settings.biometricPrivateLockEnabled)
         assertTrue(settings.fullHideBottomBarOnScroll)
         assertTrue(settings.autoCheckUpdatesEnabled)
+        assertEquals(ExternalAppLinksMode.ASK, settings.externalAppLinksMode)
+    }
+
+    @Test
+    fun externalAppLinksMode_fromIdResolvesAllModesAndFallsBackToAsk() {
+        assertEquals(ExternalAppLinksMode.ASK, ExternalAppLinksMode.fromId(null))
+        assertEquals(ExternalAppLinksMode.ASK, ExternalAppLinksMode.fromId(""))
+        assertEquals(ExternalAppLinksMode.ASK, ExternalAppLinksMode.fromId("unknown"))
+        for (mode in ExternalAppLinksMode.entries) {
+            assertEquals(mode, ExternalAppLinksMode.fromId(mode.id))
+            assertEquals(mode, ExternalAppLinksMode.fromId(mode.id.uppercase()))
+        }
     }
 
     @Test
@@ -128,6 +140,7 @@ class FocalSettingsStoreTest {
             biometricPrivateLockEnabled = true,
             fullHideBottomBarOnScroll = false,
             autoCheckUpdatesEnabled = false,
+            externalAppLinksMode = ExternalAppLinksMode.ALWAYS,
         )
         store.write(updated)
         assertEquals(updated, store.read())

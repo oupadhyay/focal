@@ -1552,6 +1552,106 @@ class FocalComposeUiHarnessTest {
     }
 
     @Test
+    fun externalAppPromptSheet_rendersPlayStoreHandoffAndAlwaysToggleCleanly() {
+        var openedRememberAlways: Boolean? = null
+        var stayClicks = 0
+
+        composeRule.setContent {
+            FocalTheme(darkGlass = true, isPrivateAperture = false) {
+                ExternalAppPromptSheet(
+                    appName = "Google Play Store",
+                    displayUrl = "play.google.com/store/apps/details?id=org.cris.aikyam",
+                    isPrivateAperture = false,
+                    canRememberAlways = true,
+                    onOpenApp = { rememberAlways -> openedRememberAlways = rememberAlways },
+                    onStayInBrowser = { stayClicks += 1 },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("external_app_prompt_sheet").assertIsDisplayed()
+        composeRule.onNodeWithText("Open in Google Play Store?").assertIsDisplayed()
+        composeRule.onNodeWithText("play.google.com/store/apps/details?id=org.cris.aikyam").assertIsDisplayed()
+        composeRule.onNodeWithText("Always open links in apps").assertIsDisplayed()
+        composeRule.onNodeWithText("Stay in Focal").assertIsDisplayed()
+        composeRule.onNodeWithText("Open").assertIsDisplayed()
+
+        val snap = composeRule.captureSnapshotPng("19_external_app_prompt_sheet.png")
+        assertTrue(snap.length() > 1_000L)
+
+        composeRule.onNodeWithText("Always open links in apps").performClick()
+        composeRule.onNodeWithText("Open").performClick()
+        composeRule.waitForIdle()
+        assertEquals(true, openedRememberAlways)
+
+        composeRule.onNodeWithText("Stay in Focal").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, stayClicks)
+    }
+
+    @Test
+    fun openInAppSmartPillAndPageMenuRow_invokeExternalAppHandoffCleanly() {
+        var pillClicks = 0
+        var menuClicks = 0
+
+        composeRule.setContent {
+            var showMenu by remember { mutableStateOf(false) }
+            FocalTheme(darkGlass = true, isPrivateAperture = false) {
+                if (!showMenu) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        app.focal.feature.browser.SmartContextualPillsRow(
+                            visible = true,
+                            showReaderPill = false,
+                            showTranslatePill = false,
+                            onOpenReader = {},
+                            onTriggerTranslate = {},
+                            openInAppLabel = "Open in Play Store",
+                            onOpenInApp = {
+                                pillClicks += 1
+                                showMenu = true
+                            },
+                            modifier = Modifier.align(Alignment.BottomEnd),
+                        )
+                    }
+                } else {
+                    PageMenuAndSiteOverridesSheet(
+                        domain = "play.google.com",
+                        fullUrl = "https://play.google.com/store/apps/details?id=org.cris.aikyam",
+                        canGoBack = false,
+                        canGoForward = false,
+                        blockedCountInTab = 0L,
+                        overrides = OriginOverrides(origin = "play.google.com"),
+                        onGoBack = {},
+                        onGoForward = {},
+                        onReload = {},
+                        onCopyCleanLink = {},
+                        onShareCleanLink = {},
+                        onSaveBookmark = {},
+                        onOpenReaderMode = {},
+                        openInAppLabel = "Open in Google Play Store",
+                        onOpenInApp = { menuClicks += 1 },
+                        onUpdateSiteOverrides = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("smart_pill_open_in_app").assertIsDisplayed()
+        composeRule.onNodeWithText("Open in Play Store").assertIsDisplayed()
+        composeRule.onNodeWithTag("smart_pill_open_in_app").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, pillClicks)
+
+        composeRule.onNodeWithText("Open in Google Play Store").assertIsDisplayed()
+        composeRule.onNodeWithText("Open in Google Play Store").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, menuClicks)
+    }
+
+    @Test
     @Config(sdk = [34], application = FocalApplication::class, qualifiers = "w412dp-h915dp-xxhdpi")
     fun mainActivity_coldLaunch_mountsCalmCanvasWithoutCrash() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
