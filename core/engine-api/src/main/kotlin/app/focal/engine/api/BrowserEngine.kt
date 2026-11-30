@@ -190,6 +190,12 @@ interface BrowserEngine {
     /** Hints the engine to speculatively prefetch [url] for faster navigation. */
     fun prefetchUrl(url: String) {}
 
+    /** Pauses or resumes global JS/layout timers across all sessions when the app backgrounds without active media. */
+    fun setGlobalTimersPaused(paused: Boolean) {}
+
+    /** Releases standby pooled engine resources under Android memory pressure or backgrounding. */
+    fun trimMemory() {}
+
     /** Wipes ephemeral cookies, `localStorage`, IndexedDB, and HTTP cache for Private Aperture `◎`. */
     fun clearEphemeralData()
 

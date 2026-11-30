@@ -25,17 +25,7 @@ class AutoArchiveTabsWorker(
 
     override suspend fun doWork(): Result {
         return try {
-            val nowMs = System.currentTimeMillis()
-            val archiveCutoffMs = nowMs - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS
-            val purgeCutoffMs = nowMs - TabMetadataEntity.ARCHIVE_RETENTION_MS
-
-            val tabDao = FocalDatabase.getInstance(applicationContext).tabMetadataDao()
-            tabDao.autoArchiveIdleTabsExcludingDrafts(
-                cutoffEpochMs = archiveCutoffMs,
-                nowEpochMs = nowMs,
-            )
-            tabDao.purgeExpiredArchives(olderThanEpochMs = purgeCutoffMs)
-
+            runSweepNow(FocalDatabase.getInstance(applicationContext))
             Result.success()
         } catch (_: Exception) {
             Result.retry()
@@ -44,23 +34,41 @@ class AutoArchiveTabsWorker(
 
     companion object {
         const val UNIQUE_WORK_NAME = "focal_auto_archive_tabs_24h"
+        const val SWEEP_INTERVAL_HOURS = 12L
+        const val SWEEP_FLEX_HOURS = 2L
+
+        suspend fun runSweepNow(database: FocalDatabase) {
+            val nowMs = System.currentTimeMillis()
+            val archiveCutoffMs = nowMs - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS
+            val purgeCutoffMs = nowMs - TabMetadataEntity.ARCHIVE_RETENTION_MS
+
+            val tabDao = database.tabMetadataDao()
+            tabDao.autoArchiveIdleTabsExcludingDrafts(
+                cutoffEpochMs = archiveCutoffMs,
+                nowEpochMs = nowMs,
+            )
+            tabDao.purgeExpiredArchives(olderThanEpochMs = purgeCutoffMs)
+        }
 
         fun schedulePeriodicSweep(context: Context) {
             val constraints = Constraints.Builder()
                 .setRequiresBatteryNotLow(true)
+                .setRequiresDeviceIdle(true)
                 .build()
 
             val request = PeriodicWorkRequestBuilder<AutoArchiveTabsWorker>(
-                repeatInterval = 1,
+                repeatInterval = SWEEP_INTERVAL_HOURS,
                 repeatIntervalTimeUnit = TimeUnit.HOURS,
+                flexTimeInterval = SWEEP_FLEX_HOURS,
+                flexTimeIntervalUnit = TimeUnit.HOURS,
             )
-                .setInitialDelay(1, TimeUnit.HOURS)
+                .setInitialDelay(SWEEP_INTERVAL_HOURS, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .build()
 
             WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
                 UNIQUE_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request,
             )
         }

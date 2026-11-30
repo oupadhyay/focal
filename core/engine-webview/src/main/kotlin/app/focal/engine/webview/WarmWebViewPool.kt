@@ -20,6 +20,7 @@ import java.util.ArrayDeque
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Off-screen System `WebView` Zygote pre-warmer (`size = 1`).
@@ -55,6 +56,7 @@ class WarmWebViewPool(
 
     private val pool = ArrayDeque<WebView>(targetPoolSize)
     private val idleScheduled = AtomicBoolean(false)
+    private val poolGeneration = AtomicInteger(0)
     private val providerWarmupScheduled = AtomicBoolean(false)
     private val providerWarmed = AtomicBoolean(false)
     private val shutDown = AtomicBoolean(false)
@@ -126,34 +128,57 @@ class WarmWebViewPool(
     fun scheduleIdleWarmup(delayMs: Long = REPLENISH_WARMUP_DELAY_MS) {
         if (shutDown.get()) return
         if (!idleScheduled.compareAndSet(false, true)) return
+        val expectedGen = poolGeneration.get()
 
         mainHandler.postDelayed({
-            if (shutDown.get() || pool.size >= targetPoolSize) {
+            if (shutDown.get() || poolGeneration.get() != expectedGen || pool.size >= targetPoolSize) {
                 idleScheduled.set(false)
                 return@postDelayed
             }
-            enqueueIdleInflateOnMain()
+            enqueueIdleInflateOnMain(expectedGen)
         }, delayMs.coerceAtLeast(0L))
     }
 
-    private fun enqueueIdleInflateOnMain() {
+    private fun enqueueIdleInflateOnMain(expectedGen: Int) {
         mainHandler.post {
-            if (shutDown.get() || pool.size >= targetPoolSize) {
+            if (shutDown.get() || poolGeneration.get() != expectedGen || pool.size >= targetPoolSize) {
                 idleScheduled.set(false)
                 return@post
             }
             Looper.myQueue().addIdleHandler {
                 idleScheduled.set(false)
-                if (!shutDown.get() && pool.size < targetPoolSize) {
+                if (!shutDown.get() && poolGeneration.get() == expectedGen && pool.size < targetPoolSize) {
                     try {
                         WebViewCompat.getCurrentWebViewPackage(appContext)
-                        pool.addLast(createConfiguredWebView(MutableContextWrapper(appContext)))
+                        val standby = createConfiguredWebView(MutableContextWrapper(appContext))
+                        // Keep idle standby WebView paused until handed to a live tab
+                        runCatching { standby.onPause() }
+                        pool.addLast(standby)
                     } catch (_: Throwable) {
                         // Headless JVM test environments may not provide a system WebView APK
                     }
                 }
                 false
             }
+        }
+    }
+
+    /**
+     * Releases any idle standby WebViews from the pool under memory pressure or backgrounding.
+     */
+    fun trimPool() {
+        if (shutDown.get()) return
+        poolGeneration.incrementAndGet()
+        val task = Runnable {
+            idleScheduled.set(false)
+            while (pool.isNotEmpty()) {
+                runCatching { pool.pollFirst()?.destroy() }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run()
+        } else {
+            mainHandler.post(task)
         }
     }
 
@@ -170,6 +195,7 @@ class WarmWebViewPool(
                     wrapper.baseContext = unwrappedHost
                 }
             }
+            runCatching { warm.onResume() }
             scheduleIdleWarmup(delayMs = REPLENISH_WARMUP_DELAY_MS)
             return warm
         }

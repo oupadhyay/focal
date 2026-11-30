@@ -324,7 +324,9 @@ object FocalMediaBridge {
             current
         }
         if (future != null) {
-            MediaController.releaseFuture(future)
+            runCatching {
+                MediaController.releaseFuture(future)
+            }
         }
     }
 

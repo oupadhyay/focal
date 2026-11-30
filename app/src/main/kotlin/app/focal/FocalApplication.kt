@@ -19,15 +19,16 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Process-level container initializing Focal's 120Hz runtime graph:
- * - Native Rust `AdblockController` (`libfocal_adblock.so` + serialized DAT cache on `Dispatchers.IO`)
- * - `WebViewBrowserEngine` (`WarmWebViewPool` background Chromium warmup deferred past first-frame focus)
- * - Room `FocalDatabase` seeded with `Personal`, `Work`, and `Reading` Spaces
- * - 100% On-Device `LocalSummarizer` (`AICore` / `LiteRT-LM` / Offline RAM + `ParagraphGrounder`)
- * - Zero-Account E2EE `SyncRelaySessionManager` (lazy off-main-thread AndroidKeyStore hydration)
- * - `AutoArchiveTabsWorker` (lazy on-demand `WorkManager` via `Configuration.Provider`, deferred 10s post-launch)
+ * - Keeps `Application.onCreate()` ultra-lightweight so headless background wakeups (e.g.,
+ *   `AutoArchiveTabsWorker` or home-screen widget broadcasts) never boot Chromium WebView,
+ *   load `libfocal_adblock.so`, or open a sync WebSocket.
+ * - [ensureInteractiveServicesStarted] is invoked once by `MainActivity` to kick off deferred
+ *   Chromium warmup, off-main-thread Rust `.dat` deserialization, Room defaults seeding, a fast
+ *   foreground 24h archive sweep, and the 12h idle-only `AutoArchiveTabsWorker` registration.
  */
 class FocalApplication : Application(), Configuration.Provider {
 
@@ -37,6 +38,9 @@ class FocalApplication : Application(), Configuration.Provider {
             .build()
 
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val interactiveServicesStarted = AtomicBoolean(false)
+    private lateinit var nativeAdblockController: NativeAdblockController
 
     lateinit var adblockController: AdblockController
         private set
@@ -56,18 +60,28 @@ class FocalApplication : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
 
-        // Avoid synchronous main-thread rule compilation in Application.onCreate() (P2-2)
-        val nativeAdblock = NativeAdblockController(autoLoadNativeLibrary = false)
-        adblockController = nativeAdblock
+        // Zero heavy I/O, JNI, WebView startup, or socket connections on headless background wakeups
+        nativeAdblockController = NativeAdblockController(autoLoadNativeLibrary = false)
+        adblockController = nativeAdblockController
         database = FocalDatabase.getInstance(this)
         browserEngine = WebViewBrowserEngine(
             context = this,
             adblockController = adblockController,
-        ).also { it.warmup() }
-
+        )
         localSummarizer = OnDeviceSummarizer(appContext = this)
-        syncManager = SyncRelaySessionManager(context = this)
+        syncManager = SyncRelaySessionManager(
+            context = this,
+            autoConnectRestoredSession = false,
+        )
+    }
 
+    /**
+     * Starts interactive browsing services exactly once when `MainActivity` launches into foreground.
+     */
+    fun ensureInteractiveServicesStarted() {
+        if (!interactiveServicesStarted.compareAndSet(false, true)) return
+
+        browserEngine.warmup()
         applicationScope.launch(Dispatchers.IO) {
             launch {
                 FocalDatabaseDefaults.seedIfEmpty(database)
@@ -75,10 +89,17 @@ class FocalApplication : Application(), Configuration.Provider {
             launch {
                 // Keep Frame 1 + FocusEvent + Gboard reveal 100% uncontested on low-core devices
                 delay(450L)
-                nativeAdblock.initializeOrLoadCache(File(cacheDir, "focal_adblock_engine.dat"))
+                nativeAdblockController.initializeOrLoadCache(File(cacheDir, "focal_adblock_engine.dat"))
             }
             launch {
-                // Defer WorkManager DB init & JobScheduler registration well past cold launch
+                // Run a lightweight foreground 24h tidy sweep shortly after launch
+                delay(4_000L)
+                runCatching {
+                    AutoArchiveTabsWorker.runSweepNow(database)
+                }
+            }
+            launch {
+                // Defer WorkManager DB init & 12h idle-only JobScheduler registration past cold launch
                 delay(10_000L)
                 runCatching {
                     AutoArchiveTabsWorker.schedulePeriodicSweep(this@FocalApplication)

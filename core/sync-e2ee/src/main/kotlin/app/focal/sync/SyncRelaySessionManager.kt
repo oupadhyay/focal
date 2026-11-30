@@ -200,6 +200,7 @@ class SyncRelaySessionManager(
 ) {
     private companion object {
         const val PERSIST_DEBOUNCE_MS = 250L
+        const val BACKGROUND_DISCONNECT_GRACE_MS = 30_000L
     }
 
     private val okHttpClient: OkHttpClient by lazy {
@@ -244,7 +245,16 @@ class SyncRelaySessionManager(
     private var manualDisconnect: Boolean = false
 
     @Volatile
+    private var suspendedForBackground: Boolean = false
+
+    @Volatile
+    private var appInForeground: Boolean = true
+
+    @Volatile
     private var reconnectJob: Job? = null
+
+    @Volatile
+    private var backgroundDisconnectJob: Job? = null
 
     @Volatile
     private var debouncedPersistJob: Job? = null
@@ -514,10 +524,75 @@ class SyncRelaySessionManager(
 
     private fun connectWebSocket(relayBaseUrl: String, keys: DerivedFocalKeys) {
         manualDisconnect = false
+        suspendedForBackground = false
+        backgroundDisconnectJob?.cancel()
+        backgroundDisconnectJob = null
         activeRelayBaseUrl = relayBaseUrl
         reconnectAttempt.set(0)
         reconnectJob?.cancel()
         openWebSocketInternal(relayBaseUrl, keys)
+    }
+
+    /**
+     * Suspends the OkHttp WebSocket keepalive after [backgroundGraceMs] when Focal is backgrounded
+     * (eliminating 25s cellular/Wi-Fi radio wakeups while idle), and reconnects automatically when
+     * the user returns to foreground (only when already paired).
+     */
+    fun onAppForegroundChanged(
+        inForeground: Boolean,
+        backgroundGraceMs: Long = BACKGROUND_DISCONNECT_GRACE_MS,
+    ) {
+        appInForeground = inForeground
+        if (inForeground) {
+            backgroundDisconnectJob?.cancel()
+            backgroundDisconnectJob = null
+            scope.launch(Dispatchers.IO) {
+                initJob.join()
+                if (!appInForeground) return@launch
+                val (keys, relayUrl, shouldReconnect) = synchronized(stateLock) {
+                    val k = activeKeys
+                    val needConnect = k != null && !manualDisconnect && (suspendedForBackground || webSocket == null)
+                    Triple(k, activeRelayBaseUrl, needConnect)
+                }
+                if (shouldReconnect && keys != null) {
+                    connectWebSocket(relayUrl, keys)
+                }
+            }
+        } else {
+            backgroundDisconnectJob?.cancel()
+            backgroundDisconnectJob = null
+            if (backgroundGraceMs <= 0L) {
+                suspendForBackgroundNow()
+                return
+            }
+            val hasPairedSession = synchronized(stateLock) { activeKeys != null && !manualDisconnect }
+            if (!hasPairedSession) return
+            backgroundDisconnectJob = scope.launch(Dispatchers.IO) {
+                delay(backgroundGraceMs)
+                if (appInForeground) return@launch
+                suspendForBackgroundNow()
+            }
+        }
+    }
+
+    private fun suspendForBackgroundNow() {
+        val shouldSuspend = synchronized(stateLock) { activeKeys != null && !manualDisconnect }
+        if (!shouldSuspend) return
+        suspendedForBackground = true
+        connectionGeneration.incrementAndGet()
+        reconnectJob?.cancel()
+        reconnectJob = null
+        webSocket?.close(1000, "App backgrounded")
+        webSocket = null
+        _state.update { current ->
+            if (current.status == SyncConnectionStatus.CONNECTED ||
+                current.status == SyncConnectionStatus.CONNECTING
+            ) {
+                current.copy(status = SyncConnectionStatus.DISCONNECTED)
+            } else {
+                current
+            }
+        }
     }
 
     private fun openWebSocketInternal(relayBaseUrl: String, keys: DerivedFocalKeys) {
@@ -549,7 +624,7 @@ class SyncRelaySessionManager(
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                         if (connectionGeneration.get() != generation) return
                         _state.update { it.copy(status = SyncConnectionStatus.DISCONNECTED) }
-                        if (!manualDisconnect && code != 1000) {
+                        if (!manualDisconnect && !suspendedForBackground && code != 1000) {
                             scheduleExponentialBackoffReconnect(generation)
                         }
                     }
@@ -557,7 +632,7 @@ class SyncRelaySessionManager(
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                         if (connectionGeneration.get() != generation) return
                         _state.update { it.copy(status = SyncConnectionStatus.DISCONNECTED) }
-                        if (!manualDisconnect) {
+                        if (!manualDisconnect && !suspendedForBackground) {
                             scheduleExponentialBackoffReconnect(generation)
                         }
                     }
@@ -573,7 +648,7 @@ class SyncRelaySessionManager(
         reconnectJob?.cancel()
         reconnectJob = scope.launch(Dispatchers.IO) {
             delay(baseDelayMs + jitterMs)
-            if (!manualDisconnect && connectionGeneration.get() == expectedGeneration) {
+            if (!manualDisconnect && !suspendedForBackground && connectionGeneration.get() == expectedGeneration) {
                 val keys = activeKeys ?: return@launch
                 openWebSocketInternal(activeRelayBaseUrl, keys)
             }
@@ -584,9 +659,12 @@ class SyncRelaySessionManager(
         val hadPendingPersist: Boolean
         synchronized(stateLock) {
             manualDisconnect = true
+            suspendedForBackground = false
             hadPendingPersist = debouncedPersistJob?.isActive == true
         }
         connectionGeneration.incrementAndGet()
+        backgroundDisconnectJob?.cancel()
+        backgroundDisconnectJob = null
         reconnectJob?.cancel()
         reconnectJob = null
         webSocket?.close(1000, "Client closed")

@@ -41,7 +41,8 @@ class AdaptiveGlassController(
 
     companion object {
         const val SAMPLE_GRID_SIZE: Int = 16
-        const val SAMPLE_THROTTLE_MS: Long = 250L
+        const val SAMPLE_THROTTLE_MS: Long = 650L
+        const val HIDDEN_BAR_SKIP_THRESHOLD: Float = 0.70f
 
         /** Switch from Light Alabaster Glass -> Dark Smoked OLED Glass at or below `0.44f`. */
         const val LIGHT_TO_DARK_THRESHOLD: Float = 0.44f
@@ -54,6 +55,15 @@ class AdaptiveGlassController(
 
         /** Minimum median luminance delta required to emit when glass polarity and surface color are steady. */
         const val LUMINANCE_EMIT_DELTA_THRESHOLD: Float = 0.04f
+
+        /**
+         * Avoids GPU/SurfaceFlinger `PixelCopy` readbacks during scrolling whenever the floating
+         * bottom bar has scrolled mostly or completely off-screen.
+         */
+        fun shouldSampleOnScroll(
+            fullHideBottomBarOnScroll: Boolean,
+            bottomBarHideFraction: Float,
+        ): Boolean = !fullHideBottomBarOnScroll || bottomBarHideFraction < HIDDEN_BAR_SKIP_THRESHOLD
 
         /** Pure-JVM pixel rectangle for unit-testable sampling geometry. */
         data class SampleStripBounds(

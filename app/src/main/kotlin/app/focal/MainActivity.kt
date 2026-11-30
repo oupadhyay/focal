@@ -60,7 +60,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -69,6 +68,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.focal.adblock.AdblockController
 import app.focal.ai.GroundedPageSummary
@@ -148,6 +149,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -160,6 +164,7 @@ class MainActivity : ComponentActivity() {
     private var pendingExternalUri by mutableStateOf<String?>(null)
     private var pendingLaunchMode by mutableStateOf<String?>(null)
     private var isInPipModeState by mutableStateOf(false)
+    private var isAppInForegroundState by mutableStateOf(true)
     private var activeSessionVm: BrowserSessionViewModel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -185,6 +190,7 @@ class MainActivity : ComponentActivity() {
         }
         isInPipModeState = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         val focalApp = application as FocalApplication
+        focalApp.ensureInteractiveServicesStarted()
 
         setContent {
             val sessionVm: BrowserSessionViewModel = viewModel(
@@ -198,6 +204,7 @@ class MainActivity : ComponentActivity() {
                 database = focalApp.database,
                 localSummarizer = focalApp.localSummarizer,
                 syncManager = focalApp.syncManager,
+                isAppInForeground = isAppInForegroundState,
                 isInPictureInPictureMode = isInPipModeState,
                 externalIntentUri = pendingExternalUri,
                 onExternalUriConsumed = { pendingExternalUri = null },
@@ -208,14 +215,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
+    override fun onStart() {
+        super.onStart()
+        isAppInForegroundState = true
         activeSessionVm?.onAppForegroundChanged(inForeground = true)
+        (application as? FocalApplication)?.syncManager?.onAppForegroundChanged(inForeground = true)
     }
 
-    override fun onPause() {
+    override fun onStop() {
+        isAppInForegroundState = false
         activeSessionVm?.onAppForegroundChanged(inForeground = false)
-        super.onPause()
+        (application as? FocalApplication)?.syncManager?.onAppForegroundChanged(inForeground = false)
+        super.onStop()
     }
 
     override fun onTrimMemory(level: Int) {
@@ -264,6 +275,7 @@ private fun FocalRootCoordinator(
     database: FocalDatabase,
     localSummarizer: LocalSummarizer,
     syncManager: SyncRelaySessionManager,
+    isAppInForeground: Boolean,
     isInPictureInPictureMode: Boolean,
     externalIntentUri: String?,
     onExternalUriConsumed: () -> Unit,
@@ -278,41 +290,41 @@ private fun FocalRootCoordinator(
 
     // Off-thread 16x16 PixelCopy AdaptiveGlassController (0.44f / 0.52f hysteresis)
     val adaptiveGlass = remember { AdaptiveGlassController(initialDarkGlass = true) }
-    val glassState by adaptiveGlass.state.collectAsState()
+    val glassState by adaptiveGlass.state.collectAsStateWithLifecycle()
 
     DisposableEffect(adaptiveGlass) {
         onDispose { adaptiveGlass.close() }
     }
 
     // Configuration-surviving session state from BrowserSessionViewModel (P0-3)
-    val liveSessions by sessionVm.liveSessions.collectAsState()
-    val tabPreviews by sessionVm.tabPreviews.collectAsState()
-    val privateTabs by sessionVm.privateTabs.collectAsState()
-    val selectedTabId by sessionVm.selectedTabId.collectAsState()
-    val isPrivateAperture by sessionVm.isPrivateAperture.collectAsState()
-    val activeSpaceId by sessionVm.activeSpaceId.collectAsState()
-    val overlaySheet by sessionVm.overlaySheet.collectAsState()
-    val pendingNewTabInSearch by sessionVm.pendingNewTabInSearch.collectAsState()
-    val pendingPairingRequest by sessionVm.pendingPairingRequest.collectAsState()
-    val lastClosedTab by sessionVm.lastClosedTab.collectAsState()
+    val liveSessions by sessionVm.liveSessions.collectAsStateWithLifecycle()
+    val tabPreviews by sessionVm.tabPreviews.collectAsStateWithLifecycle()
+    val privateTabs by sessionVm.privateTabs.collectAsStateWithLifecycle()
+    val selectedTabId by sessionVm.selectedTabId.collectAsStateWithLifecycle()
+    val isPrivateAperture by sessionVm.isPrivateAperture.collectAsStateWithLifecycle()
+    val activeSpaceId by sessionVm.activeSpaceId.collectAsStateWithLifecycle()
+    val overlaySheet by sessionVm.overlaySheet.collectAsStateWithLifecycle()
+    val pendingNewTabInSearch by sessionVm.pendingNewTabInSearch.collectAsStateWithLifecycle()
+    val pendingPairingRequest by sessionVm.pendingPairingRequest.collectAsStateWithLifecycle()
+    val lastClosedTab by sessionVm.lastClosedTab.collectAsStateWithLifecycle()
 
     // Room reactive streams wrapped in remember { ... } so recompositions never re-query SQLite
     val spaces by remember(database) {
         database.spaceDao().observeSpaces()
-    }.collectAsState(initial = emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val allBookmarks by remember(database) {
         database.bookmarkDao().observeAllBookmarks()
-    }.collectAsState(initial = emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val quickSearchBookmarks by remember(database) {
         database.bookmarkDao().observeQuickSearchPins(limit = 5)
-    }.collectAsState(initial = emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val allActiveTabs by remember(database) {
         database.tabMetadataDao().observeAllActiveTabs()
-    }.collectAsState(initial = emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val activeTabsInSpace by remember(database, activeSpaceId) {
         database.tabMetadataDao().observeActiveTabsForSpace(activeSpaceId)
-    }.collectAsState(initial = emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val immutableSpaces = remember(spaces) { spaces.toImmutableList() }
     val immutableAllBookmarks = remember(allBookmarks) { allBookmarks.toImmutableList() }
@@ -323,20 +335,37 @@ private fun FocalRootCoordinator(
         allActiveTabs.groupingBy { it.spaceId }.eachCount().toImmutableMap()
     }
 
-    val syncUiState by syncManager.state.collectAsState()
-    val mediaBridgeState by FocalMediaBridge.activeMedia.collectAsState()
-    val dockMediaState by FocalMediaBridge.dockMedia.collectAsState()
-    val hasActiveMedia = mediaBridgeState != null
+    val syncUiState by syncManager.state.collectAsStateWithLifecycle()
+    val mediaBridgeState by FocalMediaBridge.activeMedia.collectAsStateWithLifecycle()
+    val dockMediaState by FocalMediaBridge.dockMedia.collectAsStateWithLifecycle()
+    val latestIsAppInForeground by rememberUpdatedState(isAppInForeground)
 
-    // Connect MediaSessionService lazily once background/foreground tab audio or video activates (P1-11)
-    LaunchedEffect(context, hasActiveMedia) {
-        if (hasActiveMedia) {
-            FocalMediaBridge.ensureServiceConnected(context)
+    // Connect MediaSessionService lazily when tab audio/video activates, and unbind cleanly once
+    // media clears (5s grace) or remains paused in background (60s grace) so Android stops the service.
+    LaunchedEffect(context) {
+        combine(
+            FocalMediaBridge.activeMedia,
+            snapshotFlow { latestIsAppInForeground },
+        ) { media, inFg ->
+            Triple(media != null, media?.media?.isPlaying == true, inFg)
         }
+            .distinctUntilChanged()
+            .collectLatest { (hasMedia, isPlaying, inFg) ->
+                if (hasMedia) {
+                    FocalMediaBridge.ensureServiceConnected(context)
+                    if (!isPlaying && !inFg) {
+                        delay(60_000L)
+                        FocalMediaBridge.releaseServiceConnection()
+                    }
+                } else {
+                    delay(5_000L)
+                    FocalMediaBridge.releaseServiceConnection()
+                }
+            }
     }
 
     val activeSession: EngineSession? = selectedTabId?.let { liveSessions[it] }
-    val activeSessionState = activeSession?.state?.collectAsState()?.value
+    val activeSessionState = activeSession?.state?.collectAsStateWithLifecycle()?.value
 
     // Global browser settings (default search engine, GPC, biometric private lock, full scroll-hide)
     val settingsStore = remember(context) { FocalSettingsStore(context) }
@@ -594,7 +623,7 @@ private fun FocalRootCoordinator(
         } else {
             database.originOverrideDao().observeOverrideForOrigin(currentOrigin)
         }
-    }.collectAsState(initial = null)
+    }.collectAsStateWithLifecycle(initialValue = null)
     var privateOverridesByOrigin by remember(isPrivateAperture) {
         mutableStateOf<Map<String, OriginOverrides>>(emptyMap())
     }
@@ -1124,7 +1153,7 @@ private fun FocalRootCoordinator(
             settleSampleJob?.cancel()
             adaptiveGlass.resetToDarkOled()
         } else if (overlaySheet == ActiveOverlaySheet.None && !isInPictureInPictureMode) {
-            scheduleSettledGlassSamples(longArrayOf(220L, 550L))
+            scheduleSettledGlassSamples(longArrayOf(220L))
         }
     }
 
@@ -1184,7 +1213,11 @@ private fun FocalRootCoordinator(
                     if (
                         latestOverlaySheet == ActiveOverlaySheet.None &&
                         !latestIsInPip &&
-                        latestHasLoadedWebUrl
+                        latestHasLoadedWebUrl &&
+                        AdaptiveGlassController.shouldSampleOnScroll(
+                            fullHideBottomBarOnScroll = latestBrowserSettings.fullHideBottomBarOnScroll,
+                            bottomBarHideFraction = bottomBarScrollHideState.floatValue,
+                        )
                     ) {
                         computeCleanWebSampleRect()?.let { rect ->
                             adaptiveGlass.onViewportScrolled(activity.window, rect)
@@ -1248,8 +1281,8 @@ private fun FocalRootCoordinator(
                 is EngineSessionEvent.NavigationCommitted -> {
                     isWebViewTouchScrolling = false
                     revealBottomBarSmoothly()
-                    // Delay past WebView's transient white blank-canvas flash before first read
-                    scheduleSettledGlassSamples(longArrayOf(180L, 550L))
+                    // Single post-paint sample past WebView's transient white blank-canvas flash
+                    scheduleSettledGlassSamples(longArrayOf(220L))
                 }
                 is EngineSessionEvent.PageLoaded -> {
                     sessionVm.recordHistoryVisit(
@@ -1257,14 +1290,14 @@ private fun FocalRootCoordinator(
                         title = session.state.value.title,
                         isPrivate = session.isPrivate,
                     )
-                    // Re-sample after DOM/CSS load and late SPA hydration (e.g., Next.js/Tailwind themes)
-                    scheduleSettledGlassSamples(longArrayOf(80L, 420L, 1_000L))
+                    // Single settled re-sample after DOM/CSS/SPA hydration
+                    scheduleSettledGlassSamples(longArrayOf(250L))
                     val loadedTabId = sessionVm.selectedTabId.value
                     if (loadedTabId != null) {
                         scope.launch {
                             delay(280L)
                             if (sessionVm.selectedTabId.value == loadedTabId && latestOverlaySheet == ActiveOverlaySheet.None) {
-                                sessionVm.capturePreviewForTab(loadedTabId)
+                                sessionVm.capturePreviewForTabIfStale(loadedTabId)
                             }
                         }
                     }
@@ -1668,7 +1701,7 @@ private fun FocalRootCoordinator(
                                     } else {
                                         database.historyDao().observeRecentHistory(limit = 200)
                                     }
-                                }.collectAsState(initial = emptyList())
+                                }.collectAsStateWithLifecycle(initialValue = emptyList())
                                 val immutableSearchHistory = remember(searchHistory) {
                                     searchHistory.toImmutableList()
                                 }
@@ -1776,7 +1809,7 @@ private fun FocalRootCoordinator(
                                 val archivedTabs by remember(database) {
                                     val retentionStart = System.currentTimeMillis() - TabMetadataEntity.ARCHIVE_RETENTION_MS
                                     database.tabMetadataDao().observeArchivedTabs(retentionStart)
-                                }.collectAsState(initial = emptyList())
+                                }.collectAsStateWithLifecycle(initialValue = emptyList())
                                 val immutableArchivedTabs = remember(archivedTabs) {
                                     archivedTabs.toImmutableList()
                                 }
@@ -1862,7 +1895,7 @@ private fun FocalRootCoordinator(
                                         }
                                     }
                                 }
-                                val sessionTelemetry = activeSession?.telemetry?.collectAsState()?.value
+                                val sessionTelemetry = activeSession?.telemetry?.collectAsStateWithLifecycle()?.value
                                 PageMenuAndSiteOverridesSheet(
                                     domain = activeSessionState?.domain.orEmpty(),
                                     fullUrl = rawUrl,
@@ -1987,7 +2020,7 @@ private fun FocalRootCoordinator(
                             ActiveOverlaySheet.History -> {
                                 val recentHistory by remember(database) {
                                     database.historyDao().observeRecentHistory(limit = 200)
-                                }.collectAsState(initial = emptyList())
+                                }.collectAsStateWithLifecycle(initialValue = emptyList())
                                 val immutableHistory = remember(recentHistory) {
                                     recentHistory.toImmutableList()
                                 }
@@ -2020,7 +2053,7 @@ private fun FocalRootCoordinator(
                             ActiveOverlaySheet.Downloads -> {
                                 val recentDownloads by remember(database) {
                                     database.downloadRecordDao().observeRecentDownloads(limit = 100)
-                                }.collectAsState(initial = emptyList())
+                                }.collectAsStateWithLifecycle(initialValue = emptyList())
                                 val immutableDownloads = remember(recentDownloads) {
                                     recentDownloads.toImmutableList()
                                 }

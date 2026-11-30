@@ -177,4 +177,46 @@ class AdaptiveGlassControllerTest {
         assertFalse(flippedToLight.isDarkGlass)
         assertFalse(flippedToLight.lightStatusBarIcons)
     }
+
+    @Test
+    fun scrollSamplingGate_skipsPixelCopyWhenBottomBarHiddenAndRespectsThrottle() {
+        assertTrue(
+            "Scroll PixelCopy throttle should be at least 600ms to cut GPU readbacks",
+            AdaptiveGlassController.SAMPLE_THROTTLE_MS >= 600L,
+        )
+
+        // When full-hide bottom bar is active, skip PixelCopy once bar is >= 70% hidden
+        assertTrue(
+            AdaptiveGlassController.shouldSampleOnScroll(
+                fullHideBottomBarOnScroll = true,
+                bottomBarHideFraction = 0.0f,
+            ),
+        )
+        assertTrue(
+            AdaptiveGlassController.shouldSampleOnScroll(
+                fullHideBottomBarOnScroll = true,
+                bottomBarHideFraction = 0.69f,
+            ),
+        )
+        assertFalse(
+            AdaptiveGlassController.shouldSampleOnScroll(
+                fullHideBottomBarOnScroll = true,
+                bottomBarHideFraction = 0.70f,
+            ),
+        )
+        assertFalse(
+            AdaptiveGlassController.shouldSampleOnScroll(
+                fullHideBottomBarOnScroll = true,
+                bottomBarHideFraction = 1.0f,
+            ),
+        )
+
+        // When bar stays partially visible (compact pill mode), keep sampling
+        assertTrue(
+            AdaptiveGlassController.shouldSampleOnScroll(
+                fullHideBottomBarOnScroll = false,
+                bottomBarHideFraction = 1.0f,
+            ),
+        )
+    }
 }

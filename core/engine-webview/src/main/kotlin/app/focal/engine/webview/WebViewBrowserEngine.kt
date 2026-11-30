@@ -30,7 +30,14 @@ class WebViewBrowserEngine(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val warmPool = WarmWebViewPool(appContext, targetPoolSize = 1)
+    private val activeSessions = ConcurrentHashMap<String, WebViewSession>()
     private val activePrivateSessionIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    @Volatile
+    private var globalTimersPaused: Boolean = false
+
+    @Volatile
+    private var nativeTimersActuallyPaused: Boolean = false
 
     override fun warmup() {
         warmPool.scheduleBackgroundProviderWarmup()
@@ -55,6 +62,14 @@ class WebViewBrowserEngine(
             onSessionDisposed = ::handleSessionDisposed,
         )
 
+        activeSessions[session.sessionId] = session
+        if (globalTimersPaused || nativeTimersActuallyPaused) {
+            globalTimersPaused = false
+            nativeTimersActuallyPaused = false
+            runOnMainSyncOrPost {
+                runCatching { session.webView.resumeTimers() }
+            }
+        }
         if (isPrivate) {
             activePrivateSessionIds.add(session.sessionId)
         }
@@ -62,11 +77,38 @@ class WebViewBrowserEngine(
     }
 
     override fun prefetchUrl(url: String) {
-        if (activePrivateSessionIds.isNotEmpty()) return
+        if (activePrivateSessionIds.isNotEmpty() || globalTimersPaused) return
         warmPool.prefetchUrl(url)
     }
 
+    override fun setGlobalTimersPaused(paused: Boolean) {
+        globalTimersPaused = paused
+        val anchorSession = activeSessions.values.firstOrNull() ?: return
+        if (paused) {
+            if (nativeTimersActuallyPaused) return
+            nativeTimersActuallyPaused = true
+            runOnMainSyncOrPost {
+                if (globalTimersPaused) {
+                    runCatching { anchorSession.webView.pauseTimers() }
+                }
+            }
+        } else {
+            if (!nativeTimersActuallyPaused) return
+            nativeTimersActuallyPaused = false
+            runOnMainSyncOrPost {
+                if (!globalTimersPaused) {
+                    runCatching { anchorSession.webView.resumeTimers() }
+                }
+            }
+        }
+    }
+
+    override fun trimMemory() {
+        warmPool.trimPool()
+    }
+
     private fun handleSessionDisposed(session: WebViewSession) {
+        activeSessions.remove(session.sessionId)
         if (session.isPrivate) {
             activePrivateSessionIds.remove(session.sessionId)
             if (activePrivateSessionIds.isEmpty()) {
@@ -96,6 +138,8 @@ class WebViewBrowserEngine(
     }
 
     override fun shutdown() {
+        setGlobalTimersPaused(false)
+        activeSessions.clear()
         warmPool.shutdown()
         if (activePrivateSessionIds.isNotEmpty()) {
             activePrivateSessionIds.clear()

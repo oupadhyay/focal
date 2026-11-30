@@ -178,4 +178,37 @@ class FocalSyncCryptoTest {
         manager2.handleIncomingEncryptedWireFrame(staleHandoffWire)
         assertEquals(null, manager2.state.value.incomingHandoff)
     }
+
+    @Test
+    fun `SyncRelaySessionManager handles background suspend cleanly for unpaired and paired sessions`() {
+        val unpairedStore = InMemorySyncStateStore()
+        val unpairedManager = SyncRelaySessionManager(
+            stateStore = unpairedStore,
+            autoConnectRestoredSession = false,
+        )
+        assertEquals(SyncConnectionStatus.UNPAIRED, unpairedManager.state.value.status)
+
+        // Unpaired session must remain strictly UNPAIRED on background/foreground transitions
+        unpairedManager.onAppForegroundChanged(inForeground = false, backgroundGraceMs = 0L)
+        assertEquals(SyncConnectionStatus.UNPAIRED, unpairedManager.state.value.status)
+        unpairedManager.onAppForegroundChanged(inForeground = true)
+        assertEquals(SyncConnectionStatus.UNPAIRED, unpairedManager.state.value.status)
+
+        // Paired session keeps keys intact on zero-grace background suspend without unpairing
+        val pairedStore = InMemorySyncStateStore()
+        val pairedManager = SyncRelaySessionManager(
+            stateStore = pairedStore,
+            autoConnectRestoredSession = false,
+        )
+        val keys = pairedManager.bootstrapPairingSession(connectRelay = false)
+        assertEquals(SyncConnectionStatus.PAIRING_READY, pairedManager.state.value.status)
+
+        pairedManager.onAppForegroundChanged(inForeground = false, backgroundGraceMs = 0L)
+        assertEquals(keys.sas, pairedManager.state.value.sasVerificationCode)
+        assertEquals(keys.roomId.take(12), pairedManager.state.value.roomIdShort)
+        assertEquals(SyncConnectionStatus.PAIRING_READY, pairedManager.state.value.status)
+
+        pairedManager.disconnect()
+        assertEquals(SyncConnectionStatus.DISCONNECTED, pairedManager.state.value.status)
+    }
 }

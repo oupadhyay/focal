@@ -100,6 +100,7 @@ class BrowserSessionViewModel(
     private val database: FocalDatabase,
     private val syncManager: SyncRelaySessionManager,
     private val thumbnailDiskCache: TabThumbnailDiskCache? = null,
+    private val monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : ViewModel() {
 
     private val sessionLock = Any()
@@ -109,6 +110,7 @@ class BrowserSessionViewModel(
     private val sessionJobs = ConcurrentHashMap<String, Job>()
     private val tabSpaceIds = ConcurrentHashMap<String, String>()
     private val persistedNonPrivateTabIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val lastPreviewCapturedAtMs = ConcurrentHashMap<String, Long>()
     private val thumbnailsHydrated = AtomicBoolean(false)
 
     @Volatile
@@ -402,21 +404,29 @@ class BrowserSessionViewModel(
     }
 
     /**
-     * Coordinates WebView `onResume`/`onPause` and Chromium renderer priority when the app moves
-     * between foreground and background (preserving background audio/video playback).
+     * Coordinates WebView `onResume`/`onPause`, global JS timers (`pauseTimers`/`resumeTimers`),
+     * and Chromium renderer priority when the app moves between foreground and background
+     * (preserving background audio/video playback).
      */
     fun onAppForegroundChanged(inForeground: Boolean) {
         appInForeground = inForeground
+        if (!inForeground) {
+            capturePreviewForTabIfStale(_selectedTabId.value, minIntervalMs = 5_000L)
+        }
         syncForegroundSession(activeTabId = if (inForeground) _selectedTabId.value else null)
     }
 
     /**
-     * Reclaims native Chromium renderer and bitmap memory under Android memory pressure.
+     * Reclaims native Chromium renderer, standby pooled WebViews, and bitmap memory under
+     * Android memory pressure.
      */
     fun onTrimMemory(level: Int) {
         val live = synchronized(sessionLock) { sessionMap.values.toList() }
         for (session in live) {
             session.trimMemory()
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            browserEngine.trimMemory()
         }
         val targetCap = when {
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> 1
@@ -444,15 +454,20 @@ class BrowserSessionViewModel(
     }
 
     fun prefetchUrl(url: String) {
-        if (_isPrivateAperture.value) return
+        if (_isPrivateAperture.value || !appInForeground) return
         browserEngine.prefetchUrl(url)
     }
 
     private fun syncForegroundSession(activeTabId: String?) {
         val snapshot = synchronized(sessionLock) { sessionMap.entries.toList() }
+        var hasPlayingMedia = FocalMediaBridge.activeMedia.value?.media?.isPlaying == true
         for ((id, session) in snapshot) {
+            if (session.state.value.activeMedia?.isPlaying == true) {
+                hasPlayingMedia = true
+            }
             session.setForegroundActive(appInForeground && id == activeTabId)
         }
+        browserEngine.setGlobalTimersPaused(paused = !appInForeground && !hasPlayingMedia)
     }
 
     private fun hibernateExcessBackgroundSessions(
@@ -485,9 +500,22 @@ class BrowserSessionViewModel(
         }
     }
 
+    fun capturePreviewForTabIfStale(
+        tabId: String?,
+        minIntervalMs: Long = PAGE_LOADED_PREVIEW_THROTTLE_MS,
+    ) {
+        if (tabId.isNullOrBlank()) return
+        val nowMs = monotonicClockMs()
+        val hasExisting = synchronized(previewLock) { previewMap.containsKey(tabId) }
+        val lastMs = lastPreviewCapturedAtMs[tabId] ?: 0L
+        if (hasExisting && (nowMs - lastMs) < minIntervalMs) return
+        capturePreviewForTab(tabId)
+    }
+
     fun capturePreviewForTab(tabId: String?) {
         if (tabId.isNullOrBlank()) return
         val session = getSession(tabId) ?: return
+        lastPreviewCapturedAtMs[tabId] = monotonicClockMs()
         session.capturePreviewBitmap(maxWidthPx = 540) { bmp ->
             if (bmp != null) {
                 putPreviewBitmap(tabId, bmp)
@@ -939,6 +967,7 @@ class BrowserSessionViewModel(
     fun clearBrowsingData(context: Context) {
         _lastClosedTab.value = null
         hibernatedStates.clear()
+        lastPreviewCapturedAtMs.clear()
         synchronized(previewLock) {
             previewMap.clear()
             _tabPreviews.value = emptyMap()
@@ -1066,6 +1095,9 @@ class BrowserSessionViewModel(
                     .distinctUntilChanged()
                     .collect { mediaInfo ->
                         FocalMediaBridge.updateActiveMedia(fixedTabId, mediaInfo)
+                        if (!appInForeground) {
+                            syncForegroundSession(activeTabId = null)
+                        }
                     }
             }
 
@@ -1215,6 +1247,7 @@ class BrowserSessionViewModel(
     }
 
     private fun removePreviewBitmap(tabId: String) {
+        lastPreviewCapturedAtMs.remove(tabId)
         synchronized(previewLock) {
             if (previewMap.remove(tabId) != null) {
                 _tabPreviews.value = LinkedHashMap(previewMap)
@@ -1235,12 +1268,14 @@ class BrowserSessionViewModel(
         sessionJobs.clear()
         tabSpaceIds.clear()
         hibernatedStates.clear()
+        lastPreviewCapturedAtMs.clear()
 
         synchronized(previewLock) {
             previewMap.clear()
             _tabPreviews.value = emptyMap()
         }
 
+        browserEngine.setGlobalTimersPaused(paused = false)
         val sessionsToDispose = synchronized(sessionLock) {
             val all = sessionMap.values.toList()
             sessionMap.clear()
@@ -1251,12 +1286,14 @@ class BrowserSessionViewModel(
             session.dispose()
         }
         FocalMediaBridge.clearAll()
+        FocalMediaBridge.releaseServiceConnection()
         super.onCleared()
     }
 
     companion object {
         private const val MAX_CACHED_TAB_PREVIEWS = 16
         private const val MAX_LIVE_WEBVIEW_SESSIONS = 4
+        const val PAGE_LOADED_PREVIEW_THROTTLE_MS = 15_000L
 
         fun factory(app: FocalApplication): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
