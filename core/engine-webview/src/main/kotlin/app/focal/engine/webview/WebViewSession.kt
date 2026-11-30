@@ -236,6 +236,7 @@ class WebViewSession internal constructor(
     private var bottomChromeInsetPx: Int = 0
     private var lastAppliedBottomInsetPx: Int = -1
     private var hasInjectedLiveOverrides: Boolean = false
+    private var hasInjectedDarkReader: Boolean = false
     private var lastHistorySnapshotUrl: String = ""
     private var lastHistorySnapshotAtMs: Long = 0L
 
@@ -797,6 +798,7 @@ class WebViewSession internal constructor(
                 val nextDomain = extractHostDomain(safeUrl)
                 lastAppliedBottomInsetPx = -1
                 hasInjectedLiveOverrides = false
+                hasInjectedDarkReader = false
                 cancelAndResetTranslation(resetState = false)
                 sessionBlockedCount.set(0L)
                 _telemetry.update {
@@ -852,7 +854,7 @@ class WebViewSession internal constructor(
                 if (_state.value.isElementZapperActive) {
                     _state.update { it.copy(isElementZapperActive = false) }
                 }
-                applyLiveOverridesJs(view)
+                applyLiveOverridesJs(view, safeUrl)
                 applyHiddenSelectorsForPage(view, safeUrl, onlyIfNonEmpty = true)
                 if (bottomChromeInsetPx > 0) {
                     applyBottomChromeInsetJs(view, bottomChromeInsetPx)
@@ -900,6 +902,7 @@ class WebViewSession internal constructor(
             override fun onPageFinished(view: WebView?, url: String?) {
                 val safeUrl = url ?: view?.url.orEmpty()
                 val totalBlocked = sessionBlockedCount.get()
+                applyLiveOverridesJs(view, safeUrl)
                 applyHiddenSelectorsForPage(view, safeUrl, onlyIfNonEmpty = false)
                 val insetPx = bottomChromeInsetPx
                 if (insetPx > 0 || lastAppliedBottomInsetPx > 0) {
@@ -1218,21 +1221,41 @@ class WebViewSession internal constructor(
                 runCatching {
                     WebSettingsCompat.setAlgorithmicDarkeningAllowed(
                         webView.settings,
-                        overrides.forceDarkWebSurface,
+                        FocalDarkReaderEngine.shouldUseNativeAlgorithmicDarkening(
+                            forceDarkWebSurface = overrides.forceDarkWebSurface,
+                            javascriptEnabled = overrides.javascriptEnabled,
+                        ),
                     )
                 }
             }
-            applyLiveOverridesJs(webView)
+            applyLiveOverridesJs(webView, webView.url)
             applyHiddenSelectorsJs(webView, overrides.hiddenCssSelectors)
         }
     }
 
-    private fun applyLiveOverridesJs(view: WebView?) {
+    private fun applyLiveOverridesJs(view: WebView?, pageUrl: String? = null) {
         val target = view ?: return
         val ov = currentOverrides
-        val needsDark = ov.forceDarkWebSurface
-        val needsFonts = ov.overridePublisherFonts
-        if (!needsDark && !needsFonts) {
+        val effectiveUrl = pageUrl?.takeIf { it.isNotBlank() } ?: target.url.orEmpty()
+        val pageDomain = extractHostDomain(effectiveUrl)
+        val matchesOrigin = ov.origin.isBlank() ||
+            pageDomain.isBlank() ||
+            ov.origin.equals(pageDomain, ignoreCase = true)
+
+        val needsDark = matchesOrigin && ov.forceDarkWebSurface && ov.javascriptEnabled
+        val needsFonts = matchesOrigin && ov.overridePublisherFonts
+
+        // 1. Dynamic Dark Reader HSL engine (cleanly reversible without page reload)
+        if (needsDark) {
+            hasInjectedDarkReader = true
+            target.evaluateJavascript(FocalDarkReaderEngine.buildEnableScript(), null)
+        } else if (hasInjectedDarkReader) {
+            hasInjectedDarkReader = false
+            target.evaluateJavascript(FocalDarkReaderEngine.buildDisableScript(), null)
+        }
+
+        // 2. Editorial Font overrides (independent stylesheet so toggling fonts never disturbs dark mode)
+        if (!needsFonts) {
             if (!hasInjectedLiveOverrides) return
             hasInjectedLiveOverrides = false
             val clearJs = """
@@ -1255,15 +1278,10 @@ class WebViewSession internal constructor(
                 (document.head || document.documentElement).appendChild(style);
               }
               let css = '';
-              if ($needsDark) {
-                css += 'html { color-scheme: dark !important; background: #0E0F12 !important; color: #F4F5F7 !important; } ';
-              }
-              if ($needsFonts) {
-                css += "@font-face { font-family: 'FocalAllo'; src: url('https://$ASSET_LOADER_DOMAIN/res/font/allo_variable.ttf') format('truetype'); font-weight: 100 900; font-display: swap; } ";
-                css += "@font-face { font-family: 'FocalSwitzer'; src: url('https://$ASSET_LOADER_DOMAIN/res/font/switzer_variable.ttf') format('truetype'); font-weight: 100 900; font-display: swap; } ";
-                css += "h1, h2, h3, h4, h5, h6 { font-family: 'FocalAllo', system-ui, -apple-system, sans-serif !important; font-variation-settings: 'ROND' 0, 'opsz' 28 !important; letter-spacing: -0.02em !important; } ";
-                css += "body, p, li, article, blockquote { font-family: 'FocalSwitzer', system-ui, -apple-system, sans-serif !important; line-height: 1.62 !important; } ";
-              }
+              css += "@font-face { font-family: 'FocalAllo'; src: url('https://$ASSET_LOADER_DOMAIN/res/font/allo_variable.ttf') format('truetype'); font-weight: 100 900; font-display: swap; } ";
+              css += "@font-face { font-family: 'FocalSwitzer'; src: url('https://$ASSET_LOADER_DOMAIN/res/font/switzer_variable.ttf') format('truetype'); font-weight: 100 900; font-display: swap; } ";
+              css += "h1, h2, h3, h4, h5, h6 { font-family: 'FocalAllo', system-ui, -apple-system, sans-serif !important; font-variation-settings: 'ROND' 0, 'opsz' 28 !important; letter-spacing: -0.02em !important; } ";
+              css += "body, p, li, article, blockquote { font-family: 'FocalSwitzer', system-ui, -apple-system, sans-serif !important; line-height: 1.62 !important; } ";
               style.textContent = css;
             })();
         """.trimIndent()

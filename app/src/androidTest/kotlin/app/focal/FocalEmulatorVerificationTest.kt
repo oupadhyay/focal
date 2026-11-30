@@ -7,6 +7,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
@@ -24,7 +26,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.focal.adblock.NativeAdblockController
 import app.focal.design.AppChromeTheme
 import app.focal.design.FocalAppearanceStore
+import app.focal.engine.webview.FocalDarkReaderEngine
 import app.focal.feature.search.LaunchKeyboardStore
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -33,6 +37,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * End-to-end Android Emulator verification suite running on a real KVM-accelerated API 34 device.
@@ -517,6 +524,158 @@ class FocalEmulatorVerificationTest {
             composeRule.onAllNodesWithText("example.com").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("example.com").assertIsDisplayed()
+    }
+
+    @Test
+    fun darkWebPages_dynamicallyDarkensLightPageAndRestoresCleanly() {
+        val loadedLatch = CountDownLatch(1)
+        val webViewRef = AtomicReference<WebView?>(null)
+        val lightHtml = """
+            <!doctype html>
+            <html>
+            <head>
+              <meta charset="utf-8" />
+              <style>
+                body { background-color: #ffffff; color: #111827; margin: 0; padding: 16px; }
+                #card { background-color: #f3f4f6; border: 1px solid #e5e7eb; padding: 12px; }
+                #link { color: #1d4ed8; }
+              </style>
+            </head>
+            <body>
+              <svg width="24" height="24"><path id="logo" d="M0 0h24v24H0z" fill="#000000" /></svg>
+              <div id="card">
+                <p id="copy">Bright light article body</p>
+                <a id="link" href="https://example.com">Read more</a>
+                <img id="photo" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="10" height="10" />
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val rootGroup = composeRule.activity.window.decorView as android.view.ViewGroup
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val wv = WebView(composeRule.activity).apply {
+                settings.javaScriptEnabled = true
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        loadedLatch.countDown()
+                    }
+                }
+            }
+            webViewRef.set(wv)
+            rootGroup.addView(
+                wv,
+                android.view.ViewGroup.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            wv.loadDataWithBaseURL("https://light-fixture.focal.test/", lightHtml, "text/html", "UTF-8", null)
+        }
+        try {
+            assertTrue("Light fixture page failed to load in Chromium WebView", loadedLatch.await(15, TimeUnit.SECONDS))
+            val wv = webViewRef.get()!!
+
+            fun evalJson(script: String): JSONObject {
+                val resLatch = CountDownLatch(1)
+                val rawRef = AtomicReference<String>("")
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    wv.evaluateJavascript(script) { raw ->
+                        rawRef.set(raw ?: "")
+                        resLatch.countDown()
+                    }
+                }
+                assertTrue("evaluateJavascript timed out", resLatch.await(10, TimeUnit.SECONDS))
+                val unquoted = org.json.JSONTokener(rawRef.get()).nextValue().toString()
+                return JSONObject(unquoted)
+            }
+
+            fun parseRgb(css: String): Triple<Int, Int, Int> {
+                val m = Regex("""rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)""").find(css)
+                    ?: throw AssertionError("Unexpected CSS color: $css")
+                return Triple(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
+            }
+
+            // 1. Enable FocalDarkReaderEngine on bright white page
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                wv.evaluateJavascript(FocalDarkReaderEngine.buildEnableScript(), null)
+            }
+            // Wait 350ms to confirm dark styles STAY applied and never flash-and-revert to white
+            SystemClock.sleep(350L)
+
+            // Append a late SPA node to verify MutationObserver darkens dynamic content too
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                wv.evaluateJavascript(
+                    "var d=document.createElement('div');d.id='late';d.style.backgroundColor='#ffffff';d.style.color='#000000';d.textContent='SPA';document.body.appendChild(d);",
+                    null,
+                )
+            }
+            SystemClock.sleep(160L)
+
+            val darkProbe = evalJson(
+                """
+                (function() {
+                  return JSON.stringify({
+                    bodyBg: getComputedStyle(document.body).backgroundColor,
+                    cardBg: getComputedStyle(document.getElementById('card')).backgroundColor,
+                    copyColor: getComputedStyle(document.getElementById('copy')).color,
+                    linkColor: getComputedStyle(document.getElementById('link')).color,
+                    logoFill: getComputedStyle(document.getElementById('logo')).fill,
+                    imgFilter: getComputedStyle(document.getElementById('photo')).filter,
+                    lateBg: getComputedStyle(document.getElementById('late')).backgroundColor
+                  });
+                })();
+                """.trimIndent(),
+            )
+
+            val (br, bg, bb) = parseRgb(darkProbe.getString("bodyBg"))
+            assertTrue("Body background must remain dark (got ${darkProbe.getString("bodyBg")})", br < 40 && bg < 40 && bb < 40)
+
+            val (cr, cg, cb) = parseRgb(darkProbe.getString("cardBg"))
+            assertTrue("Card background must be dark charcoal (got ${darkProbe.getString("cardBg")})", cr < 55 && cg < 55 && cb < 55)
+
+            val (tr, tg, tb) = parseRgb(darkProbe.getString("copyColor"))
+            assertTrue("Body text must be crisp light (got ${darkProbe.getString("copyColor")})", tr > 180 && tg > 180 && tb > 180)
+
+            val (lr, _, lb) = parseRgb(darkProbe.getString("linkColor"))
+            assertTrue("Blue link must brighten while staying blue (got ${darkProbe.getString("linkColor")})", lb > lr && lb > 180)
+
+            val (sr, sg, sb) = parseRgb(darkProbe.getString("logoFill"))
+            assertTrue("Black SVG logo fill must lighten on dark canvas (got ${darkProbe.getString("logoFill")})", sr > 180 && sg > 180 && sb > 180)
+
+            assertEquals("Images must never be filter-inverted", "none", darkProbe.getString("imgFilter"))
+
+            val (mr, mg, mb) = parseRgb(darkProbe.getString("lateBg"))
+            assertTrue("SPA dynamically added light div must darken via MutationObserver (got ${darkProbe.getString("lateBg")})", mr < 40 && mg < 40 && mb < 40)
+
+            captureEmulatorScreenshot("07h_emulator_dark_web_page.png")
+
+            // 2. Disable FocalDarkReaderEngine and verify exact original white background is restored cleanly
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                wv.evaluateJavascript(FocalDarkReaderEngine.buildDisableScript(), null)
+            }
+            SystemClock.sleep(150L)
+
+            val restoredProbe = evalJson(
+                """
+                (function() {
+                  return JSON.stringify({
+                    bodyBg: getComputedStyle(document.body).backgroundColor,
+                    hasBaseStyle: !!document.getElementById('${FocalDarkReaderEngine.BASE_STYLE_ID}')
+                  });
+                })();
+                """.trimIndent(),
+            )
+            assertEquals("rgb(255, 255, 255)", restoredProbe.getString("bodyBg"))
+            assertFalse(restoredProbe.getBoolean("hasBaseStyle"))
+        } finally {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                webViewRef.get()?.let { wv ->
+                    rootGroup.removeView(wv)
+                    wv.destroy()
+                }
+            }
+        }
     }
 
     private fun captureEmulatorScreenshot(fileName: String) {
