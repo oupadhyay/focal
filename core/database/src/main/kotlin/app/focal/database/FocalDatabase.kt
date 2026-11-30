@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         HistoryEntryEntity::class,
         DownloadRecordEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class FocalDatabase : RoomDatabase() {
@@ -122,6 +122,18 @@ abstract class FocalDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration adding per-category (`SpaceEntity.autoTidyEnabled`) opt-out
+         * for 24h automatic tab tidying without losing existing spaces, tabs, or bookmarks.
+         */
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE spaces ADD COLUMN autoTidyEnabled INTEGER NOT NULL DEFAULT 1",
+                )
+            }
+        }
+
         @Volatile
         private var instance: FocalDatabase? = null
 
@@ -132,7 +144,7 @@ abstract class FocalDatabase : RoomDatabase() {
                     FocalDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

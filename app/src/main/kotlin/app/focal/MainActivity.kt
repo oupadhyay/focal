@@ -132,6 +132,7 @@ import app.focal.feature.reader.PageMenuAndSiteOverridesSheet
 import app.focal.feature.reader.ReaderDefaultsStore
 import app.focal.feature.reader.ReaderModeView
 import app.focal.feature.reader.ReaderSitePreferencesResolver
+import app.focal.feature.reader.SettingsSubPage
 import app.focal.feature.reader.UpdateBannerState
 import app.focal.feature.search.DefaultSearchSquirclePins
 import app.focal.feature.search.QuickSquirclePin
@@ -1362,6 +1363,13 @@ private fun FocalRootCoordinator(
     // Lease-based exclusivity across tab scrub, Pinch-to-Summarize, sheet drags, and Predictive Back
     val gestureLeaseController = remember { GestureLeaseController() }
 
+    var settingsSubPage by remember { mutableStateOf(SettingsSubPage.Root) }
+    LaunchedEffect(overlaySheet) {
+        if (overlaySheet != ActiveOverlaySheet.GlobalSettings) {
+            settingsSubPage = SettingsSubPage.Root
+        }
+    }
+
     // Android 14–16 Predictive Back Handler: shrinks & translates active sheet or web page 1:1 with finger (P1-5)
     val canInterceptBack = pendingPairingRequest != null ||
         pendingSitePermission != null ||
@@ -1382,6 +1390,9 @@ private fun FocalRootCoordinator(
                 pendingPairingRequest != null -> sessionVm.dismissPendingPairing()
                 pendingSitePermission != null -> resolvePendingSitePermission(false)
                 pendingExternalAppPrompt != null -> pendingExternalAppPrompt = null
+                overlaySheet == ActiveOverlaySheet.GlobalSettings && settingsSubPage != SettingsSubPage.Root -> {
+                    settingsSubPage = SettingsSubPage.Root
+                }
                 overlaySheet == ActiveOverlaySheet.TabSwitcher -> {
                     sessionVm.dismissTabSwitcher(immutableActiveTabs)
                 }
@@ -1834,6 +1845,9 @@ private fun FocalRootCoordinator(
                                             sessionVm.setPrivateAperture(priv)
                                         }
                                     },
+                                    onToggleSpaceAutoTidy = { spaceId, enabled ->
+                                        sessionVm.setSpaceAutoTidyEnabled(spaceId, enabled)
+                                    },
                                     onSelectTab = { tabId ->
                                         sessionVm.selectTab(tabId, immutableActiveTabs)
                                     },
@@ -2103,10 +2117,16 @@ private fun FocalRootCoordinator(
                                     totalBlockedTrackers = totalBlockedTrackers,
                                     biometricAvailable = biometricAvailable,
                                     updateState = updateBannerState,
+                                    spaces = immutableSpaces,
+                                    currentSubPage = settingsSubPage,
+                                    onSubPageChange = { settingsSubPage = it },
                                     onUpdateSettings = updateBrowserSettings,
                                     onUpdateAppTheme = { nextTheme ->
                                         appChromeTheme = nextTheme
                                         appearanceStore.writeTheme(nextTheme)
+                                    },
+                                    onToggleSpaceAutoTidy = { spaceId, enabled ->
+                                        sessionVm.setSpaceAutoTidyEnabled(spaceId, enabled)
                                     },
                                     onClearBrowsingData = {
                                         sessionVm.clearBrowsingData(context)

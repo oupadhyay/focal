@@ -1,6 +1,15 @@
 package app.focal.feature.reader
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -64,6 +73,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.focal.database.SpaceEntity
 import app.focal.design.AppChromeTheme
 import app.focal.design.ExternalAppLinksMode
 import app.focal.design.FocalBrowserSettings
@@ -80,6 +90,7 @@ import app.focal.design.GestureLeaseOwner
 import app.focal.design.GestureLeaseToken
 import app.focal.design.LocalGestureLeaseController
 import app.focal.design.SearchEnginePreset
+import app.focal.design.SpaceAmbientPalette
 import app.focal.design.consumeClicks
 import app.focal.design.focalSheetEntrance
 import app.focal.design.shaders.SmokedGlassBox
@@ -115,13 +126,25 @@ sealed interface UpdateBannerState {
 }
 
 /**
+ * Navigation destinations inside [GlobalSettingsSheet], keeping the root Settings hub compact
+ * with dedicated sub-pages for Search Engine, Appearance, Privacy & Security, and About.
+ */
+enum class SettingsSubPage(val title: String) {
+    Root("Settings"),
+    SearchEngine("Search Engine"),
+    Appearance("Appearance"),
+    PrivacyAndSecurity("Privacy & Security"),
+    About("About"),
+}
+
+/**
  * Global Browser Settings Smoked Glass Sheet.
  *
- * Groups Search Engine presets & custom URL template, Appearance & Chrome controls,
- * Privacy & Security toggles (GPC, Private Aperture biometric lock, Clear Browsing Data),
- * and native in-app GitHub Releases self-updates inside borderless [FocalGroupedCard] containers.
+ * Displays a compact root hub (`Search Engine`, `Appearance`, `Privacy & Security`, `About`) that
+ * transitions smoothly into dedicated sub-pages for search engine presets & custom template,
+ * chrome theme / scroll-hide / external app links / per-category tab tidying, privacy controls,
+ * and About + native in-app GitHub Releases self-updates.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GlobalSettingsSheet(
     settings: FocalBrowserSettings,
@@ -130,8 +153,13 @@ fun GlobalSettingsSheet(
     totalBlockedTrackers: Long = 0L,
     biometricAvailable: Boolean = true,
     updateState: UpdateBannerState = UpdateBannerState.Idle,
+    spaces: List<SpaceEntity> = emptyList(),
+    currentSubPage: SettingsSubPage? = null,
+    onSubPageChange: ((SettingsSubPage) -> Unit)? = null,
+    initialSubPage: SettingsSubPage = SettingsSubPage.Root,
     onUpdateSettings: (FocalBrowserSettings) -> Unit,
     onUpdateAppTheme: (AppChromeTheme) -> Unit,
+    onToggleSpaceAutoTidy: (spaceId: String, enabled: Boolean) -> Unit = { _, _ -> },
     onClearBrowsingData: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -142,10 +170,19 @@ fun GlobalSettingsSheet(
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
-    val focusManager = LocalFocusManager.current
     val gestureLease = LocalGestureLeaseController.current
     val sheetGlassTint = rememberUpdatedState(colors.effectiveSheetGlass)
     val latestOnDismiss by rememberUpdatedState(onDismiss)
+
+    var internalSubPage by remember(initialSubPage) { mutableStateOf(initialSubPage) }
+    val activeSubPage = currentSubPage ?: internalSubPage
+    val navigateSubPage: (SettingsSubPage) -> Unit = { target ->
+        if (onSubPageChange != null) {
+            onSubPageChange(target)
+        } else {
+            internalSubPage = target
+        }
+    }
 
     var internalDismissDragPx by remember { mutableFloatStateOf(0f) }
     val dismissSettleScope = rememberCoroutineScope()
@@ -266,7 +303,7 @@ fun GlobalSettingsSheet(
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
 
-                // Header Row (`Settings` · `Done`)
+                // Header Row (`Settings` or `← SubPageTitle` · `Done`)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -277,19 +314,43 @@ fun GlobalSettingsSheet(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Icon(
-                            imageVector = FocalGlyphs.Sliders,
-                            contentDescription = null,
-                            tint = colors.inkPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        if (activeSubPage == SettingsSubPage.Root) {
+                            Icon(
+                                imageVector = FocalGlyphs.Sliders,
+                                contentDescription = null,
+                                tint = colors.inkPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.inkPrimary.copy(alpha = 0.08f))
+                                    .testTag("settings_subpage_back")
+                                    .clickable { navigateSubPage(SettingsSubPage.Root) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = FocalGlyphs.ArrowLeft,
+                                    contentDescription = "Back",
+                                    tint = colors.inkPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
                         Text(
-                            text = "Settings",
+                            text = activeSubPage.title,
                             style = typography.sheetTitle,
                             color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+
+                    Spacer(Modifier.width(8.dp))
 
                     SettingsPillButton(
                         label = "Done",
@@ -298,860 +359,1241 @@ fun GlobalSettingsSheet(
                     )
                 }
 
-                // Scrollable Borderless Grouped Settings Sections
+                // Animated Hub <-> Sub-Page Body
+                AnimatedContent(
+                    targetState = activeSubPage,
+                    transitionSpec = {
+                        val enteringSubPage = targetState != SettingsSubPage.Root
+                        if (enteringSubPage) {
+                            (slideInHorizontally(
+                                animationSpec = tween(190, easing = FastOutSlowInEasing),
+                                initialOffsetX = { it / 5 },
+                            ) + fadeIn(tween(160))) togetherWith
+                                (slideOutHorizontally(
+                                    animationSpec = tween(150, easing = FastOutSlowInEasing),
+                                    targetOffsetX = { -it / 6 },
+                                ) + fadeOut(tween(115)))
+                        } else {
+                            (slideInHorizontally(
+                                animationSpec = tween(190, easing = FastOutSlowInEasing),
+                                initialOffsetX = { -it / 5 },
+                            ) + fadeIn(tween(160))) togetherWith
+                                (slideOutHorizontally(
+                                    animationSpec = tween(150, easing = FastOutSlowInEasing),
+                                    targetOffsetX = { it / 6 },
+                                ) + fadeOut(tween(115)))
+                        } using SizeTransform(clip = false)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    label = "FocalSettingsSubPage",
+                ) { page ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        when (page) {
+                            SettingsSubPage.Root -> {
+                                SettingsRootHub(
+                                    settings = settings,
+                                    appTheme = appTheme,
+                                    currentVersionName = currentVersionName,
+                                    biometricAvailable = biometricAvailable,
+                                    updateState = updateState,
+                                    spaces = spaces,
+                                    onSelectPage = navigateSubPage,
+                                )
+                            }
+
+                            SettingsSubPage.SearchEngine -> {
+                                SearchEngineSubPage(
+                                    settings = settings,
+                                    onUpdateSettings = onUpdateSettings,
+                                )
+                            }
+
+                            SettingsSubPage.Appearance -> {
+                                AppearanceSubPage(
+                                    settings = settings,
+                                    appTheme = appTheme,
+                                    spaces = spaces,
+                                    onUpdateSettings = onUpdateSettings,
+                                    onUpdateAppTheme = onUpdateAppTheme,
+                                    onToggleSpaceAutoTidy = onToggleSpaceAutoTidy,
+                                )
+                            }
+
+                            SettingsSubPage.PrivacyAndSecurity -> {
+                                PrivacyAndSecuritySubPage(
+                                    settings = settings,
+                                    biometricAvailable = biometricAvailable,
+                                    showClearedConfirmation = showClearedConfirmation,
+                                    onUpdateSettings = onUpdateSettings,
+                                    onClearBrowsingData = {
+                                        onClearBrowsingData()
+                                        clearedGeneration += 1
+                                    },
+                                )
+                            }
+
+                            SettingsSubPage.About -> {
+                                AboutSubPage(
+                                    settings = settings,
+                                    currentVersionName = currentVersionName,
+                                    totalBlockedTrackers = totalBlockedTrackers,
+                                    updateState = updateState,
+                                    onUpdateSettings = onUpdateSettings,
+                                    onCheckForUpdates = onCheckForUpdates,
+                                    onInstallUpdate = onInstallUpdate,
+                                    onCancelUpdate = onCancelUpdate,
+                                    onGrantInstallPermission = onGrantInstallPermission,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsRootHub(
+    settings: FocalBrowserSettings,
+    appTheme: AppChromeTheme,
+    currentVersionName: String,
+    biometricAvailable: Boolean,
+    updateState: UpdateBannerState,
+    spaces: List<SpaceEntity>,
+    onSelectPage: (SettingsSubPage) -> Unit,
+) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+
+    val appearanceSummary = remember(appTheme, settings.externalAppLinksMode, spaces) {
+        val disabledTidyCount = spaces.count { !it.autoTidyEnabled }
+        when {
+            spaces.isNotEmpty() && disabledTidyCount > 0 -> {
+                val tidyNote = if (disabledTidyCount == spaces.size) {
+                    "Auto-tidy off"
+                } else {
+                    "Custom tidying"
+                }
+                "${appTheme.label} · $tidyNote"
+            }
+            else -> "${appTheme.label} · ${settings.externalAppLinksMode.label} app links"
+        }
+    }
+
+    val privacySummary = remember(
+        settings.globalPrivacyControlEnabled,
+        settings.biometricPrivateLockEnabled,
+        biometricAvailable,
+    ) {
+        buildString {
+            append(if (settings.globalPrivacyControlEnabled) "GPC on" else "GPC off")
+            if (biometricAvailable && settings.biometricPrivateLockEnabled) {
+                append(" · Private lock")
+            }
+        }
+    }
+
+    val aboutSubtitle = remember(currentVersionName, updateState) {
+        when (updateState) {
+            is UpdateBannerState.Available -> "Focal v$currentVersionName · ${updateState.tagName} available"
+            is UpdateBannerState.Downloading -> {
+                val pct = (updateState.progress.coerceIn(0f, 1f) * 100f).toInt()
+                "Downloading ${updateState.tagName} · $pct%"
+            }
+            is UpdateBannerState.Verifying -> "Verifying ${updateState.tagName}…"
+            is UpdateBannerState.Installing -> "Installing ${updateState.tagName}…"
+            is UpdateBannerState.PermissionRequired -> "Focal v$currentVersionName · Install permission needed"
+            is UpdateBannerState.UpToDate -> "Focal v$currentVersionName · Up to date"
+            else -> "Focal v$currentVersionName"
+        }
+    }
+
+    val aboutBadgeLabel = when (updateState) {
+        is UpdateBannerState.Available -> "Update"
+        is UpdateBannerState.PermissionRequired -> "Action"
+        is UpdateBannerState.Downloading -> "${(updateState.progress.coerceIn(0f, 1f) * 100f).toInt()}%"
+        else -> null
+    }
+
+    FocalGroupedCard {
+        FocalMenuRow(
+            title = SettingsSubPage.SearchEngine.title,
+            subtitle = settings.searchEngine.displayName,
+            icon = FocalGlyphs.Search,
+            showChevron = true,
+            onClick = { onSelectPage(SettingsSubPage.SearchEngine) },
+            modifier = Modifier.testTag("settings_row_search_engine"),
+        )
+
+        FocalHairlineDivider()
+
+        FocalMenuRow(
+            title = SettingsSubPage.Appearance.title,
+            subtitle = appearanceSummary,
+            icon = FocalGlyphs.Moon,
+            showChevron = true,
+            onClick = { onSelectPage(SettingsSubPage.Appearance) },
+            modifier = Modifier.testTag("settings_row_appearance"),
+        )
+
+        FocalHairlineDivider()
+
+        FocalMenuRow(
+            title = SettingsSubPage.PrivacyAndSecurity.title,
+            subtitle = privacySummary,
+            icon = FocalGlyphs.Shield,
+            showChevron = true,
+            onClick = { onSelectPage(SettingsSubPage.PrivacyAndSecurity) },
+            modifier = Modifier.testTag("settings_row_privacy_security"),
+        )
+
+        FocalHairlineDivider()
+
+        FocalMenuRow(
+            title = SettingsSubPage.About.title,
+            subtitle = aboutSubtitle,
+            icon = FocalGlyphs.Aperture,
+            showChevron = true,
+            onClick = { onSelectPage(SettingsSubPage.About) },
+            trailingContent = if (aboutBadgeLabel != null) {
+                {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.surfacePillActive)
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = aboutBadgeLabel,
+                            style = typography.captionMetadata.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkOnPillActive,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+            modifier = Modifier.testTag("settings_row_about"),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchEngineSubPage(
+    settings: FocalBrowserSettings,
+    onUpdateSettings: (FocalBrowserSettings) -> Unit,
+) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+    val focusManager = LocalFocusManager.current
+
+    SettingsSectionGroup(title = "Default Search Engine") {
+        FocalGroupedCard {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    SearchEnginePreset.entries.forEach { preset ->
+                        val selected = settings.searchEngine == preset
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) {
+                                        colors.surfacePillActive
+                                    } else {
+                                        colors.inkPrimary.copy(alpha = 0.07f)
+                                    },
+                                )
+                                .clickable {
+                                    onUpdateSettings(settings.copy(searchEngine = preset))
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = preset.displayName,
+                                style = typography.controlPillLabel,
+                                color = if (selected) {
+                                    colors.inkOnPillActive
+                                } else {
+                                    colors.inkPrimary
+                                },
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                if (settings.searchEngine == SearchEnginePreset.CUSTOM) {
+                    val template = settings.customSearchTemplate
+                    val isValidTemplate = FocalBrowserSettings.isValidCustomTemplate(template)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.canvasBackground.copy(alpha = 0.42f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (template.isEmpty()) {
+                                Text(
+                                    text = "https://example.com/search?q=%s",
+                                    style = typography.bodyCompact,
+                                    color = colors.inkFaint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = template,
+                                onValueChange = { updated ->
+                                    onUpdateSettings(settings.copy(customSearchTemplate = updated))
+                                },
+                                singleLine = true,
+                                textStyle = typography.bodyCompact.copy(color = colors.inkPrimary),
+                                cursorBrush = SolidColor(colors.inkPrimary),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.None,
+                                    autoCorrectEnabled = false,
+                                    keyboardType = KeyboardType.Uri,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { focusManager.clearFocus() },
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        if (template.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePillSubtle)
+                                    .clickable {
+                                        onUpdateSettings(settings.copy(customSearchTemplate = ""))
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = FocalGlyphs.Close,
+                                    contentDescription = "Clear custom template",
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (isValidTemplate) {
+                            Icon(
+                                imageVector = FocalGlyphs.Check,
+                                contentDescription = null,
+                                tint = colors.inkPrimary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "Valid search template",
+                                style = typography.captionMetadata,
+                                color = colors.inkPrimary,
+                            )
+                        } else {
+                            Text(
+                                text = if (template.isBlank()) {
+                                    "Use https://… and include %s where your query goes"
+                                } else {
+                                    "Must start with http(s)://, contain %s, and have no spaces"
+                                },
+                                style = typography.captionMetadata.copy(
+                                    fontWeight = if (template.isBlank()) {
+                                        FontWeight.Normal
+                                    } else {
+                                        FontWeight.Medium
+                                    },
+                                ),
+                                color = colors.inkSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceSubPage(
+    settings: FocalBrowserSettings,
+    appTheme: AppChromeTheme,
+    spaces: List<SpaceEntity>,
+    onUpdateSettings: (FocalBrowserSettings) -> Unit,
+    onUpdateAppTheme: (AppChromeTheme) -> Unit,
+    onToggleSpaceAutoTidy: (spaceId: String, enabled: Boolean) -> Unit,
+) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+
+    SettingsSectionGroup(title = "Chrome & Links") {
+        FocalGroupedCard {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier.size(20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = FocalGlyphs.Moon,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = "App Theme",
+                        style = typography.bodyCompact.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                        ),
+                        color = colors.inkPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "Tabs & menus",
+                        style = typography.captionMetadata,
+                        color = colors.inkSecondary,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .background(colors.surfacePillSubtle)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    AppChromeTheme.entries.forEach { option ->
+                        val selected = appTheme == option
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) colors.surfacePillActive else Color.Transparent,
+                                )
+                                .clickable { onUpdateAppTheme(option) }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = option.label,
+                                style = typography.controlPillLabel,
+                                color = if (selected) {
+                                    colors.inkOnPillActive
+                                } else {
+                                    colors.inkSecondary
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            FocalHairlineDivider()
+
+            FocalMenuRow(
+                title = "Hide Bar on Scroll",
+                icon = FocalGlyphs.ChevronDown,
+                onClick = {
+                    onUpdateSettings(
+                        settings.copy(
+                            fullHideBottomBarOnScroll = !settings.fullHideBottomBarOnScroll,
+                        ),
+                    )
+                },
+                trailingContent = {
+                    FocalSwitch(
+                        checked = settings.fullHideBottomBarOnScroll,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings(settings.copy(fullHideBottomBarOnScroll = checked))
+                        },
+                    )
+                },
+            )
+
+            FocalHairlineDivider()
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier.size(20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = FocalGlyphs.ExternalArrow,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = "Open Links in Apps",
+                        style = typography.bodyCompact.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                        ),
+                        color = colors.inkPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "Private always asks",
+                        style = typography.captionMetadata,
+                        color = colors.inkSecondary,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .background(colors.surfacePillSubtle)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ExternalAppLinksMode.entries.forEach { mode ->
+                        val selected = settings.externalAppLinksMode == mode
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) colors.surfacePillActive else Color.Transparent,
+                                )
+                                .clickable {
+                                    onUpdateSettings(settings.copy(externalAppLinksMode = mode))
+                                }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = typography.controlPillLabel,
+                                color = if (selected) {
+                                    colors.inkOnPillActive
+                                } else {
+                                    colors.inkSecondary
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (spaces.isNotEmpty()) {
+        SettingsSectionGroup(title = "Tab Tidying") {
+            FocalGroupedCard {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    // 1. Search Engine
-                    SettingsSectionGroup(title = "Search Engine") {
-                        FocalGroupedCard {
-                            Column(
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier.size(20.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = FocalGlyphs.Clock,
+                                contentDescription = null,
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Text(
+                            text = "Auto-Tidy by Category",
+                            style = typography.bodyCompact.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 15.sp,
+                                lineHeight = 20.sp,
+                            ),
+                            color = colors.inkPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "24h · Kept 30d",
+                            style = typography.captionMetadata,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                    Text(
+                        text = "Idle tabs move to Tidied after 24h and stay restorable for 30 days. Turn off a category to keep its tabs open.",
+                        style = typography.captionMetadata,
+                        color = colors.inkSecondary,
+                        modifier = Modifier.padding(start = 34.dp),
+                    )
+                }
+
+                spaces.forEach { space ->
+                    FocalHairlineDivider()
+                    val dotColor = SpaceAmbientPalette.fromKeyOrHex(space.id, space.ambientHex).dotColor
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auto_tidy_space_row_${space.id}")
+                            .clickable {
+                                onToggleSpaceAutoTidy(space.id, !space.autoTidyEnabled)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier.size(20.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            Text(
+                                text = space.name,
+                                style = typography.bodyCompact.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp,
+                                ),
+                                color = colors.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (space.autoTidyEnabled) {
+                                    "Tidies after 24h"
+                                } else {
+                                    "Kept open"
+                                },
+                                style = typography.captionMetadata,
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        FocalSwitch(
+                            checked = space.autoTidyEnabled,
+                            onCheckedChange = { checked ->
+                                onToggleSpaceAutoTidy(space.id, checked)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrivacyAndSecuritySubPage(
+    settings: FocalBrowserSettings,
+    biometricAvailable: Boolean,
+    showClearedConfirmation: Boolean,
+    onUpdateSettings: (FocalBrowserSettings) -> Unit,
+    onClearBrowsingData: () -> Unit,
+) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+
+    FocalGroupedCard {
+        FocalMenuRow(
+            title = "Global Privacy Control",
+            subtitle = "Sec-GPC: 1",
+            icon = FocalGlyphs.Shield,
+            onClick = {
+                onUpdateSettings(
+                    settings.copy(
+                        globalPrivacyControlEnabled = !settings.globalPrivacyControlEnabled,
+                    ),
+                )
+            },
+            trailingContent = {
+                FocalSwitch(
+                    checked = settings.globalPrivacyControlEnabled,
+                    onCheckedChange = { checked ->
+                        onUpdateSettings(settings.copy(globalPrivacyControlEnabled = checked))
+                    },
+                )
+            },
+        )
+
+        FocalHairlineDivider()
+
+        FocalMenuRow(
+            title = "Lock Private Aperture",
+            subtitle = if (biometricAvailable) {
+                null
+            } else {
+                "Requires device lock or biometrics"
+            },
+            icon = FocalGlyphs.Fingerprint,
+            enabled = biometricAvailable,
+            onClick = if (biometricAvailable) {
+                {
+                    onUpdateSettings(
+                        settings.copy(
+                            biometricPrivateLockEnabled = !settings.biometricPrivateLockEnabled,
+                        ),
+                    )
+                }
+            } else {
+                null
+            },
+            trailingContent = {
+                FocalSwitch(
+                    checked = biometricAvailable && settings.biometricPrivateLockEnabled,
+                    onCheckedChange = { checked ->
+                        if (biometricAvailable) {
+                            onUpdateSettings(
+                                settings.copy(biometricPrivateLockEnabled = checked),
+                            )
+                        }
+                    },
+                    modifier = Modifier.alpha(if (biometricAvailable) 1f else 0.42f),
+                )
+            },
+        )
+
+        FocalHairlineDivider()
+
+        FocalMenuRow(
+            title = "Clear Browsing Data",
+            icon = FocalGlyphs.Trash,
+            showChevron = !showClearedConfirmation,
+            onClick = onClearBrowsingData,
+            trailingContent = if (showClearedConfirmation) {
+                {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.inkPrimary.copy(alpha = 0.08f))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = FocalGlyphs.Check,
+                            contentDescription = null,
+                            tint = colors.inkPrimary,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = "Cleared",
+                            style = typography.controlPillLabel,
+                            color = colors.inkPrimary,
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+        )
+    }
+}
+
+@Composable
+private fun AboutSubPage(
+    settings: FocalBrowserSettings,
+    currentVersionName: String,
+    totalBlockedTrackers: Long,
+    updateState: UpdateBannerState,
+    onUpdateSettings: (FocalBrowserSettings) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onCancelUpdate: () -> Unit,
+    onGrantInstallPermission: () -> Unit,
+) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+
+    SettingsSectionGroup(title = "Focal Updates") {
+        FocalGroupedCard {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = FocalGlyphs.Aperture,
+                                contentDescription = null,
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Focal v$currentVersionName",
+                                style = typography.bodyCompact.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp,
+                                ),
+                                color = colors.inkPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (updateState is UpdateBannerState.UpToDate) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .testTag("settings_update_up_to_date_inline"),
                                 ) {
-                                    SearchEnginePreset.entries.forEach { preset ->
-                                        val selected = settings.searchEngine == preset
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (selected) {
-                                                        colors.surfacePillActive
-                                                    } else {
-                                                        colors.inkPrimary.copy(alpha = 0.07f)
-                                                    },
-                                                )
-                                                .clickable {
-                                                    onUpdateSettings(settings.copy(searchEngine = preset))
-                                                }
-                                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = preset.displayName,
-                                                style = typography.controlPillLabel,
-                                                color = if (selected) {
-                                                    colors.inkOnPillActive
-                                                } else {
-                                                    colors.inkPrimary
-                                                },
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
+                                    Text(
+                                        text = "·",
+                                        style = typography.captionMetadata,
+                                        color = colors.inkSecondary.copy(alpha = 0.6f),
+                                        maxLines = 1,
+                                    )
+                                    Icon(
+                                        imageVector = FocalGlyphs.Check,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "Up to date",
+                                        style = typography.captionMetadata.copy(
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = colors.inkSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
-
-                                if (settings.searchEngine == SearchEnginePreset.CUSTOM) {
-                                    val template = settings.customSearchTemplate
-                                    val isValidTemplate = FocalBrowserSettings.isValidCustomTemplate(template)
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(colors.canvasBackground.copy(alpha = 0.42f))
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.weight(1f),
-                                            contentAlignment = Alignment.CenterStart,
-                                        ) {
-                                            if (template.isEmpty()) {
-                                                Text(
-                                                    text = "https://example.com/search?q=%s",
-                                                    style = typography.bodyCompact,
-                                                    color = colors.inkFaint,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            BasicTextField(
-                                                value = template,
-                                                onValueChange = { updated ->
-                                                    onUpdateSettings(settings.copy(customSearchTemplate = updated))
-                                                },
-                                                singleLine = true,
-                                                textStyle = typography.bodyCompact.copy(color = colors.inkPrimary),
-                                                cursorBrush = SolidColor(colors.inkPrimary),
-                                                keyboardOptions = KeyboardOptions(
-                                                    capitalization = KeyboardCapitalization.None,
-                                                    autoCorrectEnabled = false,
-                                                    keyboardType = KeyboardType.Uri,
-                                                    imeAction = ImeAction.Done,
-                                                ),
-                                                keyboardActions = KeyboardActions(
-                                                    onDone = { focusManager.clearFocus() },
-                                                ),
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                        }
-
-                                        if (template.isNotEmpty()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(20.dp)
-                                                    .clip(CircleShape)
-                                                    .background(colors.surfacePillSubtle)
-                                                    .clickable {
-                                                        onUpdateSettings(settings.copy(customSearchTemplate = ""))
-                                                    },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = FocalGlyphs.Close,
-                                                    contentDescription = "Clear custom template",
-                                                    tint = colors.inkSecondary,
-                                                    modifier = Modifier.size(11.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        if (isValidTemplate) {
-                                            Icon(
-                                                imageVector = FocalGlyphs.Check,
-                                                contentDescription = null,
-                                                tint = colors.inkPrimary,
-                                                modifier = Modifier.size(13.dp),
-                                            )
-                                            Text(
-                                                text = "Valid search template",
-                                                style = typography.captionMetadata,
-                                                color = colors.inkPrimary,
-                                            )
-                                        } else {
-                                            Text(
-                                                text = if (template.isBlank()) {
-                                                    "Use https://… and include %s where your query goes"
-                                                } else {
-                                                    "Must start with http(s)://, contain %s, and have no spaces"
-                                                },
-                                                style = typography.captionMetadata.copy(
-                                                    fontWeight = if (template.isBlank()) {
-                                                        FontWeight.Normal
-                                                    } else {
-                                                        FontWeight.Medium
-                                                    },
-                                                ),
-                                                color = colors.inkSecondary,
-                                            )
-                                        }
-                                    }
-                                }
+                            }
+                        }
+                        if (totalBlockedTrackers > 0L) {
+                            val formattedCount = remember(totalBlockedTrackers) {
+                                String.format(Locale.getDefault(), "%,d", totalBlockedTrackers)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = FocalGlyphs.Shield,
+                                    contentDescription = null,
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = if (totalBlockedTrackers == 1L) {
+                                        "1 tracker blocked"
+                                    } else {
+                                        "$formattedCount trackers blocked"
+                                    },
+                                    style = typography.captionMetadata,
+                                    color = colors.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
 
-                    // 2. Appearance & Chrome
-                    SettingsSectionGroup(title = "Appearance & Chrome") {
-                        FocalGroupedCard {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    when (updateState) {
+                        UpdateBannerState.Idle -> {
+                            Spacer(Modifier.width(8.dp))
+                            SettingsPillButton(
+                                label = "Check for Updates",
+                                active = false,
+                                onClick = onCheckForUpdates,
+                            )
+                        }
+
+                        UpdateBannerState.Checking -> {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Checking GitHub…",
+                                style = typography.controlPillLabel,
+                                color = colors.inkSecondary,
+                            )
+                        }
+
+                        is UpdateBannerState.UpToDate -> {
+                            Spacer(Modifier.width(8.dp))
+                            SettingsPillButton(
+                                label = "Check Again",
+                                active = false,
+                                onClick = onCheckForUpdates,
+                            )
+                        }
+
+                        is UpdateBannerState.Available,
+                        is UpdateBannerState.Downloading,
+                        is UpdateBannerState.Verifying,
+                        is UpdateBannerState.PermissionRequired,
+                        is UpdateBannerState.Installing,
+                        is UpdateBannerState.Error,
+                        -> Unit
+                    }
+                }
+
+                when (updateState) {
+                    UpdateBannerState.Idle,
+                    UpdateBannerState.Checking,
+                    is UpdateBannerState.UpToDate,
+                    -> Unit
+
+                    is UpdateBannerState.Available -> {
+                        FocalHairlineDivider(insetStart = 0.dp)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Text(
+                                    text = "Update ${updateState.tagName}",
+                                    style = typography.cardTitle,
+                                    color = colors.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                val metaLabel = remember(
+                                    updateState.releaseName,
+                                    updateState.tagName,
+                                    updateState.sizeBytes,
                                 ) {
-                                    Box(
-                                        modifier = Modifier.size(20.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = FocalGlyphs.Moon,
-                                            contentDescription = null,
-                                            tint = colors.inkSecondary,
-                                            modifier = Modifier.size(19.dp),
+                                    when {
+                                        updateState.sizeBytes > 0L -> String.format(
+                                            Locale.US,
+                                            "%.1f MB",
+                                            updateState.sizeBytes / (1024.0 * 1024.0),
                                         )
+                                        updateState.releaseName.isNotBlank() &&
+                                            !updateState.releaseName.equals(updateState.tagName, ignoreCase = true) -> {
+                                            updateState.releaseName
+                                        }
+                                        else -> ""
                                     }
-                                    Spacer(Modifier.width(14.dp))
+                                }
+                                if (metaLabel.isNotBlank()) {
+                                    Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = "App Theme",
-                                        style = typography.bodyCompact.copy(
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 15.sp,
-                                            lineHeight = 20.sp,
-                                        ),
-                                        color = colors.inkPrimary,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        text = "Tabs & menus",
+                                        text = metaLabel,
                                         style = typography.captionMetadata,
                                         color = colors.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(CircleShape)
-                                        .background(colors.surfacePillSubtle)
-                                        .padding(3.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    AppChromeTheme.entries.forEach { option ->
-                                        val selected = appTheme == option
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (selected) colors.surfacePillActive else Color.Transparent,
-                                                )
-                                                .clickable { onUpdateAppTheme(option) }
-                                                .padding(vertical = 7.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = option.label,
-                                                style = typography.controlPillLabel,
-                                                color = if (selected) {
-                                                    colors.inkOnPillActive
-                                                } else {
-                                                    colors.inkSecondary
-                                                },
-                                            )
-                                        }
-                                    }
                                 }
                             }
 
-                            FocalHairlineDivider()
+                            val cleanNotes = remember(updateState.notes) {
+                                updateState.notes
+                                    .replace("**", "")
+                                    .lineSequence()
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .joinToString(" · ")
+                            }
+                            if (cleanNotes.isNotBlank()) {
+                                Text(
+                                    text = cleanNotes,
+                                    style = typography.captionMetadata,
+                                    color = colors.inkSecondary,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
 
-                            FocalMenuRow(
-                                title = "Hide Bar on Scroll",
-                                icon = FocalGlyphs.ChevronDown,
-                                onClick = {
-                                    onUpdateSettings(
-                                        settings.copy(
-                                            fullHideBottomBarOnScroll = !settings.fullHideBottomBarOnScroll,
-                                        ),
-                                    )
-                                },
-                                trailingContent = {
-                                    FocalSwitch(
-                                        checked = settings.fullHideBottomBarOnScroll,
-                                        onCheckedChange = { checked ->
-                                            onUpdateSettings(settings.copy(fullHideBottomBarOnScroll = checked))
-                                        },
-                                    )
-                                },
-                            )
-
-                            FocalHairlineDivider()
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                SettingsPillButton(
+                                    label = if (updateState.isDownloading) {
+                                        "Downloading…"
+                                    } else {
+                                        "Update Now"
+                                    },
+                                    active = true,
+                                    enabled = !updateState.isDownloading,
+                                    onClick = onInstallUpdate,
+                                )
+                            }
+                        }
+                    }
+
+                    is UpdateBannerState.Downloading -> {
+                        FocalHairlineDivider(insetStart = 0.dp)
+                        val clampedProgress = updateState.progress.coerceIn(0f, 1f)
+                        val percent = (clampedProgress * 100f).toInt()
+                        val progressLabel = remember(
+                            updateState.downloadedBytes,
+                            updateState.totalBytes,
+                            percent,
+                        ) {
+                            val dlMb = updateState.downloadedBytes / (1024.0 * 1024.0)
+                            if (updateState.totalBytes > 0L) {
+                                val totalMb = updateState.totalBytes / (1024.0 * 1024.0)
+                                String.format(Locale.US, "%.1f / %.1f MB · %d%%", dlMb, totalMb, percent)
+                            } else {
+                                String.format(Locale.US, "%.1f MB", dlMb)
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_update_downloading"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier.size(20.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = FocalGlyphs.ExternalArrow,
-                                            contentDescription = null,
-                                            tint = colors.inkSecondary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                    Spacer(Modifier.width(14.dp))
                                     Text(
-                                        text = "Open Links in Apps",
-                                        style = typography.bodyCompact.copy(
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 15.sp,
-                                            lineHeight = 20.sp,
-                                        ),
+                                        text = "Downloading ${updateState.tagName}",
+                                        style = typography.cardTitle,
                                         color = colors.inkPrimary,
-                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = "Private always asks",
+                                        text = progressLabel,
                                         style = typography.captionMetadata,
                                         color = colors.inkSecondary,
+                                        maxLines = 1,
                                     )
                                 }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(CircleShape)
-                                        .background(colors.surfacePillSubtle)
-                                        .padding(3.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    ExternalAppLinksMode.entries.forEach { mode ->
-                                        val selected = settings.externalAppLinksMode == mode
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (selected) colors.surfacePillActive else Color.Transparent,
-                                                )
-                                                .clickable {
-                                                    onUpdateSettings(settings.copy(externalAppLinksMode = mode))
-                                                }
-                                                .padding(vertical = 7.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = mode.label,
-                                                style = typography.controlPillLabel,
-                                                color = if (selected) {
-                                                    colors.inkOnPillActive
-                                                } else {
-                                                    colors.inkSecondary
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
+                                Spacer(Modifier.width(10.dp))
+                                SettingsPillButton(
+                                    label = "Cancel",
+                                    active = false,
+                                    onClick = onCancelUpdate,
+                                )
                             }
-                        }
-                    }
-
-                    // 3. Privacy & Security
-                    SettingsSectionGroup(title = "Privacy & Security") {
-                        FocalGroupedCard {
-                            FocalMenuRow(
-                                title = "Global Privacy Control",
-                                subtitle = "Sec-GPC: 1",
-                                icon = FocalGlyphs.Shield,
-                                onClick = {
-                                    onUpdateSettings(
-                                        settings.copy(
-                                            globalPrivacyControlEnabled = !settings.globalPrivacyControlEnabled,
-                                        ),
-                                    )
-                                },
-                                trailingContent = {
-                                    FocalSwitch(
-                                        checked = settings.globalPrivacyControlEnabled,
-                                        onCheckedChange = { checked ->
-                                            onUpdateSettings(settings.copy(globalPrivacyControlEnabled = checked))
-                                        },
-                                    )
-                                },
-                            )
-
-                            FocalHairlineDivider()
-
-                            FocalMenuRow(
-                                title = "Lock Private Aperture",
-                                subtitle = if (biometricAvailable) {
-                                    null
-                                } else {
-                                    "Requires device lock or biometrics"
-                                },
-                                icon = FocalGlyphs.Fingerprint,
-                                enabled = biometricAvailable,
-                                onClick = if (biometricAvailable) {
-                                    {
-                                        onUpdateSettings(
-                                            settings.copy(
-                                                biometricPrivateLockEnabled = !settings.biometricPrivateLockEnabled,
-                                            ),
-                                        )
-                                    }
-                                } else {
-                                    null
-                                },
-                                trailingContent = {
-                                    FocalSwitch(
-                                        checked = biometricAvailable && settings.biometricPrivateLockEnabled,
-                                        onCheckedChange = { checked ->
-                                            if (biometricAvailable) {
-                                                onUpdateSettings(
-                                                    settings.copy(biometricPrivateLockEnabled = checked),
-                                                )
-                                            }
-                                        },
-                                        modifier = Modifier.alpha(if (biometricAvailable) 1f else 0.42f),
-                                    )
-                                },
-                            )
-
-                            FocalHairlineDivider()
-
-                            FocalMenuRow(
-                                title = "Clear Browsing Data",
-                                icon = FocalGlyphs.Trash,
-                                showChevron = !showClearedConfirmation,
-                                onClick = {
-                                    onClearBrowsingData()
-                                    clearedGeneration += 1
-                                },
-                                trailingContent = if (showClearedConfirmation) {
-                                    {
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(colors.inkPrimary.copy(alpha = 0.08f))
-                                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = FocalGlyphs.Check,
-                                                contentDescription = null,
-                                                tint = colors.inkPrimary,
-                                                modifier = Modifier.size(12.dp),
-                                            )
-                                            Text(
-                                                text = "Cleared",
-                                                style = typography.controlPillLabel,
-                                                color = colors.inkPrimary,
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    null
-                                },
-                            )
-                        }
-                    }
-
-                    // 4. Focal Updates
-                    SettingsSectionGroup(title = "Focal Updates") {
-                        FocalGroupedCard {
-                            Column(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    .height(5.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePillSubtle),
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = FocalGlyphs.Aperture,
-                                                contentDescription = null,
-                                                tint = colors.inkSecondary,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Text(
-                                                text = "Focal v$currentVersionName",
-                                                style = typography.bodyCompact.copy(
-                                                    fontWeight = FontWeight.Medium,
-                                                    fontSize = 15.sp,
-                                                    lineHeight = 20.sp,
-                                                ),
-                                                color = colors.inkPrimary,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (updateState is UpdateBannerState.UpToDate) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                    modifier = Modifier
-                                                        .weight(1f, fill = false)
-                                                        .testTag("settings_update_up_to_date_inline"),
-                                                ) {
-                                                    Text(
-                                                        text = "·",
-                                                        style = typography.captionMetadata,
-                                                        color = colors.inkSecondary.copy(alpha = 0.6f),
-                                                        maxLines = 1,
-                                                    )
-                                                    Icon(
-                                                        imageVector = FocalGlyphs.Check,
-                                                        contentDescription = null,
-                                                        tint = colors.inkSecondary,
-                                                        modifier = Modifier.size(13.dp),
-                                                    )
-                                                    Text(
-                                                        text = "Up to date",
-                                                        style = typography.captionMetadata.copy(
-                                                            fontWeight = FontWeight.Medium,
-                                                        ),
-                                                        color = colors.inkSecondary,
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        if (totalBlockedTrackers > 0L) {
-                                            val formattedCount = remember(totalBlockedTrackers) {
-                                                String.format(Locale.getDefault(), "%,d", totalBlockedTrackers)
-                                            }
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = FocalGlyphs.Shield,
-                                                    contentDescription = null,
-                                                    tint = colors.inkSecondary,
-                                                    modifier = Modifier.size(12.dp),
-                                                )
-                                                Text(
-                                                    text = if (totalBlockedTrackers == 1L) {
-                                                        "1 tracker blocked"
-                                                    } else {
-                                                        "$formattedCount trackers blocked"
-                                                    },
-                                                    style = typography.captionMetadata,
-                                                    color = colors.inkSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    when (updateState) {
-                                        UpdateBannerState.Idle -> {
-                                            Spacer(Modifier.width(8.dp))
-                                            SettingsPillButton(
-                                                label = "Check for Updates",
-                                                active = false,
-                                                onClick = onCheckForUpdates,
-                                            )
-                                        }
-
-                                        UpdateBannerState.Checking -> {
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                text = "Checking GitHub…",
-                                                style = typography.controlPillLabel,
-                                                color = colors.inkSecondary,
-                                            )
-                                        }
-
-                                        is UpdateBannerState.UpToDate -> {
-                                            Spacer(Modifier.width(8.dp))
-                                            SettingsPillButton(
-                                                label = "Check Again",
-                                                active = false,
-                                                onClick = onCheckForUpdates,
-                                            )
-                                        }
-
-                                        is UpdateBannerState.Available,
-                                        is UpdateBannerState.Downloading,
-                                        is UpdateBannerState.Verifying,
-                                        is UpdateBannerState.PermissionRequired,
-                                        is UpdateBannerState.Installing,
-                                        is UpdateBannerState.Error,
-                                        -> Unit
-                                    }
-                                }
-
-                                when (updateState) {
-                                    UpdateBannerState.Idle,
-                                    UpdateBannerState.Checking,
-                                    is UpdateBannerState.UpToDate,
-                                    -> Unit
-
-                                    is UpdateBannerState.Available -> {
-                                        FocalHairlineDivider(insetStart = 0.dp)
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Text(
-                                                    text = "Update ${updateState.tagName}",
-                                                    style = typography.cardTitle,
-                                                    color = colors.inkPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                val metaLabel = remember(updateState.releaseName, updateState.tagName, updateState.sizeBytes) {
-                                                    when {
-                                                        updateState.sizeBytes > 0L -> String.format(
-                                                            Locale.US,
-                                                            "%.1f MB",
-                                                            updateState.sizeBytes / (1024.0 * 1024.0),
-                                                        )
-                                                        updateState.releaseName.isNotBlank() &&
-                                                            !updateState.releaseName.equals(updateState.tagName, ignoreCase = true) -> {
-                                                            updateState.releaseName
-                                                        }
-                                                        else -> ""
-                                                    }
-                                                }
-                                                if (metaLabel.isNotBlank()) {
-                                                    Spacer(Modifier.width(8.dp))
-                                                    Text(
-                                                        text = metaLabel,
-                                                        style = typography.captionMetadata,
-                                                        color = colors.inkSecondary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            }
-
-                                            val cleanNotes = remember(updateState.notes) {
-                                                updateState.notes
-                                                    .lineSequence()
-                                                    .map { it.trim() }
-                                                    .filter { it.isNotEmpty() }
-                                                    .joinToString(" · ")
-                                            }
-                                            if (cleanNotes.isNotBlank()) {
-                                                Text(
-                                                    text = cleanNotes,
-                                                    style = typography.captionMetadata,
-                                                    color = colors.inkSecondary,
-                                                    maxLines = 3,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.End,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                SettingsPillButton(
-                                                    label = if (updateState.isDownloading) {
-                                                        "Downloading…"
-                                                    } else {
-                                                        "Update Now"
-                                                    },
-                                                    active = true,
-                                                    enabled = !updateState.isDownloading,
-                                                    onClick = onInstallUpdate,
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    is UpdateBannerState.Downloading -> {
-                                        FocalHairlineDivider(insetStart = 0.dp)
-                                        val clampedProgress = updateState.progress.coerceIn(0f, 1f)
-                                        val percent = (clampedProgress * 100f).toInt()
-                                        val progressLabel = remember(updateState.downloadedBytes, updateState.totalBytes, percent) {
-                                            val dlMb = updateState.downloadedBytes / (1024.0 * 1024.0)
-                                            if (updateState.totalBytes > 0L) {
-                                                val totalMb = updateState.totalBytes / (1024.0 * 1024.0)
-                                                String.format(Locale.US, "%.1f / %.1f MB · %d%%", dlMb, totalMb, percent)
-                                            } else {
-                                                String.format(Locale.US, "%.1f MB", dlMb)
-                                            }
-                                        }
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("settings_update_downloading"),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier.weight(1f),
-                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                                ) {
-                                                    Text(
-                                                        text = "Downloading ${updateState.tagName}",
-                                                        style = typography.cardTitle,
-                                                        color = colors.inkPrimary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                    Text(
-                                                        text = progressLabel,
-                                                        style = typography.captionMetadata,
-                                                        color = colors.inkSecondary,
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                                Spacer(Modifier.width(10.dp))
-                                                SettingsPillButton(
-                                                    label = "Cancel",
-                                                    active = false,
-                                                    onClick = onCancelUpdate,
-                                                )
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(5.dp)
-                                                    .clip(CircleShape)
-                                                    .background(colors.surfacePillSubtle),
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth(clampedProgress.coerceAtLeast(0.03f))
-                                                        .fillMaxHeight()
-                                                        .clip(CircleShape)
-                                                        .background(colors.inkPrimary),
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    is UpdateBannerState.Verifying -> {
-                                        FocalHairlineDivider(insetStart = 0.dp)
-                                        Text(
-                                            text = "Verifying ${updateState.tagName} signature & SHA-256…",
-                                            style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.inkSecondary,
-                                        )
-                                    }
-
-                                    is UpdateBannerState.PermissionRequired -> {
-                                        FocalHairlineDivider(insetStart = 0.dp)
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("settings_update_permission_required"),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = "Allow Focal to install updates once in Android Settings",
-                                                style = typography.captionMetadata,
-                                                color = colors.inkSecondary,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            Spacer(Modifier.width(10.dp))
-                                            SettingsPillButton(
-                                                label = "Allow Installs",
-                                                active = true,
-                                                onClick = onGrantInstallPermission,
-                                            )
-                                        }
-                                    }
-
-                                    is UpdateBannerState.Installing -> {
-                                        FocalHairlineDivider(insetStart = 0.dp)
-                                        Text(
-                                            text = "Installing ${updateState.tagName}…",
-                                            style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.inkPrimary,
-                                        )
-                                    }
-
-                                    is UpdateBannerState.Error -> {
-                                        FocalHairlineDivider(insetStart = 0.dp)
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = updateState.message.ifBlank { "Update check failed" },
-                                                style = typography.captionMetadata,
-                                                color = colors.inkSecondary,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            Spacer(Modifier.width(10.dp))
-                                            SettingsPillButton(
-                                                label = "Retry",
-                                                active = false,
-                                                onClick = onCheckForUpdates,
-                                            )
-                                        }
-                                    }
-                                }
-
-                                FocalHairlineDivider(insetStart = 0.dp)
-
-                                Row(
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            onClick = {
-                                                onUpdateSettings(
-                                                    settings.copy(
-                                                        autoCheckUpdatesEnabled = !settings.autoCheckUpdatesEnabled,
-                                                    ),
-                                                )
-                                            },
-                                        )
-                                        .padding(vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = "Auto-Check for Updates",
-                                            style = typography.cardTitle,
-                                            color = colors.inkPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "Checks GitHub Releases daily",
-                                            style = typography.captionMetadata,
-                                            color = colors.inkSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(12.dp))
-                                    FocalSwitch(
-                                        checked = settings.autoCheckUpdatesEnabled,
-                                        onCheckedChange = { checked ->
-                                            onUpdateSettings(settings.copy(autoCheckUpdatesEnabled = checked))
-                                        },
-                                    )
-                                }
+                                        .fillMaxWidth(clampedProgress.coerceAtLeast(0.03f))
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .background(colors.inkPrimary),
+                                )
                             }
                         }
                     }
+
+                    is UpdateBannerState.Verifying -> {
+                        FocalHairlineDivider(insetStart = 0.dp)
+                        Text(
+                            text = "Verifying ${updateState.tagName} signature & SHA-256…",
+                            style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
+                            color = colors.inkSecondary,
+                        )
+                    }
+
+                    is UpdateBannerState.PermissionRequired -> {
+                        FocalHairlineDivider(insetStart = 0.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_update_permission_required"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Allow Focal to install updates once in Android Settings",
+                                style = typography.captionMetadata,
+                                color = colors.inkSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            SettingsPillButton(
+                                label = "Allow Installs",
+                                active = true,
+                                onClick = onGrantInstallPermission,
+                            )
+                        }
+                    }
+
+                    is UpdateBannerState.Installing -> {
+                        FocalHairlineDivider(insetStart = 0.dp)
+                        Text(
+                            text = "Installing ${updateState.tagName}…",
+                            style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
+                            color = colors.inkPrimary,
+                        )
+                    }
+
+                    is UpdateBannerState.Error -> {
+                        FocalHairlineDivider(insetStart = 0.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = updateState.message.ifBlank { "Update check failed" },
+                                style = typography.captionMetadata,
+                                color = colors.inkSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            SettingsPillButton(
+                                label = "Retry",
+                                active = false,
+                                onClick = onCheckForUpdates,
+                            )
+                        }
+                    }
+                }
+
+                FocalHairlineDivider(insetStart = 0.dp)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {
+                                onUpdateSettings(
+                                    settings.copy(
+                                        autoCheckUpdatesEnabled = !settings.autoCheckUpdatesEnabled,
+                                    ),
+                                )
+                            },
+                        )
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Auto-Check for Updates",
+                            style = typography.cardTitle,
+                            color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Checks GitHub Releases daily",
+                            style = typography.captionMetadata,
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    FocalSwitch(
+                        checked = settings.autoCheckUpdatesEnabled,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings(settings.copy(autoCheckUpdatesEnabled = checked))
+                        },
+                    )
                 }
             }
         }

@@ -137,6 +137,32 @@ class FocalDatabaseSchemaTest {
             updatedAtEpochMs = 1_700_000_000_000L,
         )
         assertNull(override.hiddenCssSelectorsJson)
+
+        val space = SpaceEntity(
+            id = "reading",
+            name = "Reading",
+            ambientHex = "#4ADE80",
+            sortOrder = 2,
+            updatedAtEpochMs = 1_700_000_000_000L,
+        )
+        assertTrue("SpaceEntity.autoTidyEnabled must default to true", space.autoTidyEnabled)
+    }
+
+    @Test
+    fun migration4To5_addsAutoTidyEnabledToSpacesNonDestructively() {
+        assertEquals(4, FocalDatabase.MIGRATION_4_5.startVersion)
+        assertEquals(5, FocalDatabase.MIGRATION_4_5.endVersion)
+
+        val statements = captureMigrationSql { FocalDatabase.MIGRATION_4_5.migrate(it) }
+        assertEquals(1, statements.size)
+        assertEquals(
+            "ALTER TABLE spaces ADD COLUMN autoTidyEnabled INTEGER NOT NULL DEFAULT 1",
+            statements.single().trim(),
+        )
+        assertTrue(
+            "MIGRATION_4_5 must remain non-destructive",
+            statements.none { it.contains("DROP TABLE", ignoreCase = true) },
+        )
     }
 
     private fun captureMigrationSql(block: (SupportSQLiteDatabase) -> Unit): List<String> {

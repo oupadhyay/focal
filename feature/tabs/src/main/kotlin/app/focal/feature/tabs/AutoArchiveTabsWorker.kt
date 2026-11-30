@@ -16,7 +16,9 @@ import java.util.concurrent.TimeUnit
  *
  * Moves idle tabs (`lastActiveEpochMs <= now - 24h`) into the zero-RAM Tidied Tray while
  * **strictly excluding** any tab with `hasUnsentFormDraft == true` (`<input>`, `<textarea>`,
- * or `[contenteditable]` modified by the user). Also prunes archived metadata older than 30 days.
+ * or `[contenteditable]` modified by the user) and any category/space with
+ * `SpaceEntity.autoTidyEnabled == false`. Tidied tabs remain restorable for 30 days
+ * (`TabMetadataEntity.ARCHIVE_RETENTION_MS`) before automatic pruning.
  */
 class AutoArchiveTabsWorker(
     appContext: Context,

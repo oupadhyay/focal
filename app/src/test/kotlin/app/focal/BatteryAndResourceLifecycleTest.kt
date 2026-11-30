@@ -221,6 +221,134 @@ class BatteryAndResourceLifecycleTest {
         assertEquals(listOf("tab-draft"), activeIds)
     }
 
+    @Test
+    fun autoArchiveTabsWorker_skipsOptedOutCategoriesAndKeepsTidiedTabsFor30Days() = runBlocking(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        database.spaceDao().upsertAll(
+            listOf(
+                SpaceEntity(
+                    id = "personal",
+                    name = "Personal",
+                    ambientHex = "#F4725E",
+                    sortOrder = 0,
+                    updatedAtEpochMs = now,
+                    autoTidyEnabled = true,
+                ),
+                SpaceEntity(
+                    id = "reading",
+                    name = "Reading",
+                    ambientHex = "#4ADE80",
+                    sortOrder = 1,
+                    updatedAtEpochMs = now,
+                    autoTidyEnabled = false,
+                ),
+            ),
+        )
+        val fortyEightHoursAgo = now - (48L * 60L * 60L * 1000L)
+        val twoDaysAgo = now - (2L * 24L * 60L * 60L * 1000L)
+        val thirtyOneDaysAgo = now - (31L * 24L * 60L * 60L * 1000L)
+
+        database.tabMetadataDao().upsertAll(
+            listOf(
+                TabMetadataEntity(
+                    id = "tab-personal-idle",
+                    spaceId = "personal",
+                    url = "https://news.example.com",
+                    domain = "news.example.com",
+                    title = "Idle Personal Tab",
+                    lastActiveEpochMs = fortyEightHoursAgo,
+                    createdAtEpochMs = fortyEightHoursAgo,
+                ),
+                TabMetadataEntity(
+                    id = "tab-reading-kept",
+                    spaceId = "reading",
+                    url = "https://longread.example.com",
+                    domain = "longread.example.com",
+                    title = "Long Read",
+                    lastActiveEpochMs = fortyEightHoursAgo,
+                    createdAtEpochMs = fortyEightHoursAgo,
+                ),
+                TabMetadataEntity(
+                    id = "tab-tidied-2d",
+                    spaceId = "personal",
+                    url = "https://two-days.example.com",
+                    domain = "two-days.example.com",
+                    title = "Tidied 2 Days Ago",
+                    lastActiveEpochMs = twoDaysAgo,
+                    createdAtEpochMs = twoDaysAgo,
+                    isArchived = true,
+                    archivedAtEpochMs = twoDaysAgo,
+                ),
+                TabMetadataEntity(
+                    id = "tab-tidied-31d",
+                    spaceId = "personal",
+                    url = "https://expired.example.com",
+                    domain = "expired.example.com",
+                    title = "Expired 31 Days Ago",
+                    lastActiveEpochMs = thirtyOneDaysAgo,
+                    createdAtEpochMs = thirtyOneDaysAgo,
+                    isArchived = true,
+                    archivedAtEpochMs = thirtyOneDaysAgo,
+                ),
+            ),
+        )
+
+        AutoArchiveTabsWorker.runSweepNow(database)
+
+        // Reading tab stays open; Personal idle tab was moved to Tidied
+        val activeIds = database.tabMetadataDao().observeAllActiveTabs().first().map { it.id }
+        assertEquals(listOf("tab-reading-kept"), activeIds)
+
+        // Tidied tabs older than 1 day (2 days old) stay recoverable; only > 30 days is purged
+        val archivedIds = database.tabMetadataDao()
+            .observeArchivedTabs(now - TabMetadataEntity.ARCHIVE_RETENTION_MS)
+            .first()
+            .map { it.id }
+            .toSet()
+        assertTrue("Newly tidied tab must appear in Tidied tray", "tab-personal-idle" in archivedIds)
+        assertTrue("2-day-old tidied tab must remain recoverable for 30 days", "tab-tidied-2d" in archivedIds)
+        assertFalse("31-day-old tidied tab must be purged past 30-day retention", "tab-tidied-31d" in archivedIds)
+    }
+
+    @Test
+    fun setSpaceAutoTidyEnabled_reEnablingGrantsFresh24hGraceWindow() = runBlocking {
+        val now = System.currentTimeMillis()
+        val threeDaysAgo = now - (3L * 24L * 60L * 60L * 1000L)
+        database.spaceDao().upsertSpace(
+            SpaceEntity(
+                id = "reading",
+                name = "Reading",
+                ambientHex = "#4ADE80",
+                sortOrder = 0,
+                updatedAtEpochMs = threeDaysAgo,
+                autoTidyEnabled = false,
+            ),
+        )
+        database.tabMetadataDao().upsertTab(
+            TabMetadataEntity(
+                id = "tab-old-reading",
+                spaceId = "reading",
+                url = "https://essay.example.com",
+                domain = "essay.example.com",
+                title = "Saved Essay",
+                lastActiveEpochMs = threeDaysAgo,
+                createdAtEpochMs = threeDaysAgo,
+            ),
+        )
+
+        val vm = createViewModel()
+        vm.setSpaceAutoTidyEnabled("reading", enabled = true)
+        delay(120L)
+
+        // Space flag persisted, and an immediate sweep must NOT archive the tab yet (fresh 24h window)
+        val updatedSpace = database.spaceDao().getAllSpacesOnce().single { it.id == "reading" }
+        assertTrue(updatedSpace.autoTidyEnabled)
+
+        AutoArchiveTabsWorker.runSweepNow(database)
+        val activeIds = database.tabMetadataDao().observeAllActiveTabs().first().map { it.id }
+        assertEquals(listOf("tab-old-reading"), activeIds)
+    }
+
     private fun createViewModel(): BrowserSessionViewModel = BrowserSessionViewModel(
         browserEngine = engine,
         database = database,

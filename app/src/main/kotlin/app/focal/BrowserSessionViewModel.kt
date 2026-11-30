@@ -266,8 +266,10 @@ class BrowserSessionViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             syncManager.incomingSpacesSnapshots.collect { snapshot ->
                 suppressSnapshotEchoUntilMs = System.currentTimeMillis() + 2_500L
+                val existingById = database.spaceDao().getAllSpacesOnce().associateBy { it.id }
                 val spaceEntities = snapshot.spaces.mapIndexed { idx, space ->
-                    val defaultHex = when (space.id.lowercase()) {
+                    val existing = existingById[space.id]
+                    val defaultHex = existing?.ambientHex ?: when (space.id.lowercase()) {
                         "personal" -> "#F4725E"
                         "work" -> "#94A3B8"
                         "reading" -> "#4ADE80"
@@ -279,6 +281,7 @@ class BrowserSessionViewModel(
                         ambientHex = defaultHex,
                         sortOrder = idx,
                         updatedAtEpochMs = snapshot.updatedAtMs,
+                        autoTidyEnabled = existing?.autoTidyEnabled ?: true,
                     )
                 }
                 val bookmarkEntities = snapshot.spaces.flatMap { space ->
@@ -575,6 +578,31 @@ class BrowserSessionViewModel(
     fun selectSpace(spaceId: String) {
         _isPrivateAperture.value = false
         _activeSpaceId.value = spaceId
+    }
+
+    /**
+     * Enables or disables automatic 24h tab tidying for a specific category ([spaceId]).
+     *
+     * When turning auto-tidy back on, active tabs in that category have their `lastActiveEpochMs`
+     * refreshed so long-open tabs receive a fresh 24-hour grace period instead of being archived
+     * immediately on the next sweep.
+     */
+    fun setSpaceAutoTidyEnabled(spaceId: String, enabled: Boolean) {
+        if (spaceId.isBlank()) return
+        val now = System.currentTimeMillis()
+        viewModelScope.launch(Dispatchers.IO) {
+            database.spaceDao().updateAutoTidyEnabled(
+                spaceId = spaceId,
+                enabled = enabled,
+                nowEpochMs = now,
+            )
+            if (enabled) {
+                database.tabMetadataDao().touchActiveTabsInSpace(
+                    spaceId = spaceId,
+                    nowEpochMs = now,
+                )
+            }
+        }
     }
 
     /**

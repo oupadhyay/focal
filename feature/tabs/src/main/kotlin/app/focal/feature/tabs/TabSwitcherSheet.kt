@@ -301,6 +301,7 @@ fun TabSwitcherSheet(
     nowEpochMs: Long = -1L,
     onSelectSpace: (String) -> Unit = {},
     onTogglePrivateMode: (Boolean) -> Unit = {},
+    onToggleSpaceAutoTidy: ((spaceId: String, enabled: Boolean) -> Unit)? = null,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onMoveTabToSpace: (tabId: String, targetSpaceId: String) -> Unit = { _, _ -> },
@@ -449,12 +450,18 @@ fun TabSwitcherSheet(
                     },
                 )
 
-                // Contextual sub-strip ONLY when Private has open tabs (Close All) or Tidied archive exists
-                if (activeTabDrag == null && ((isPrivateAperture && privateTabs.isNotEmpty()) || (!isPrivateAperture && archivedTabs.isNotEmpty()))) {
+                // Contextual sub-strip for Tidied archive, Private Close All, and 1-tap category auto-tidy toggle.
+                // Uses alpha instead of removing from layout during card drag so the deck never shifts under the finger.
+                val canToggleActiveSpaceTidy = !isPrivateAperture && activeSpace != null && onToggleSpaceAutoTidy != null
+                val showSubStrip = (isPrivateAperture && privateTabs.isNotEmpty()) ||
+                    (!isPrivateAperture && (archivedTabs.isNotEmpty() || canToggleActiveSpaceTidy))
+                if (showSubStrip) {
+                    val isDraggingNow = activeTabDrag != null
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp),
+                            .padding(horizontal = 18.dp)
+                            .graphicsLayer { alpha = if (isDraggingNow) 0f else 1f },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -463,7 +470,7 @@ fun TabSwitcherSheet(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(colors.surfacePillSubtle)
-                                    .clickable { archiveExpanded = !archiveExpanded }
+                                    .clickable(enabled = !isDraggingNow) { archiveExpanded = !archiveExpanded }
                                     .padding(horizontal = 11.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -495,7 +502,7 @@ fun TabSwitcherSheet(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(colors.surfacePillSubtle)
-                                    .clickable(onClick = onCloseAllPrivateTabs)
+                                    .clickable(enabled = !isDraggingNow, onClick = onCloseAllPrivateTabs)
                                     .padding(horizontal = 12.dp, vertical = 5.dp),
                             ) {
                                 Text(
@@ -504,11 +511,43 @@ fun TabSwitcherSheet(
                                     color = colors.inkPrimary,
                                 )
                             }
+                        } else if (canToggleActiveSpaceTidy) {
+                            val currentSpace = activeSpace!!
+                            val tidyOn = currentSpace.autoTidyEnabled
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (tidyOn) colors.surfacePillSubtle else colors.surfacePillActive,
+                                    )
+                                    .testTag("tab_switcher_auto_tidy_toggle")
+                                    .clickable(enabled = !isDraggingNow) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleSpaceAutoTidy?.invoke(currentSpace.id, !tidyOn)
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (tidyOn) FocalGlyphs.Clock else FocalGlyphs.Pin,
+                                    contentDescription = null,
+                                    tint = if (tidyOn) colors.inkSecondary else colors.inkOnPillActive,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = if (tidyOn) "Auto-tidy · 24h" else "Auto-tidy off",
+                                    style = typography.captionMetadata.copy(
+                                        fontWeight = if (tidyOn) FontWeight.Normal else FontWeight.Medium,
+                                    ),
+                                    color = if (tidyOn) colors.inkSecondary else colors.inkOnPillActive,
+                                )
+                            }
                         }
                     }
 
                     AnimatedVisibility(
-                        visible = !isPrivateAperture && archiveExpanded && archivedTabs.isNotEmpty(),
+                        visible = !isPrivateAperture && !isDraggingNow && archiveExpanded && archivedTabs.isNotEmpty(),
                         enter = fadeIn(animationSpec = tween(150)) +
                             expandVertically(
                                 animationSpec = FocalMotion.menuSubtabSpring(),
@@ -524,7 +563,13 @@ fun TabSwitcherSheet(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    archivedTabs.take(6).forEach { archived ->
+                                    Text(
+                                        text = "Tidied after 24h · Kept for 30 days",
+                                        style = typography.captionMetadata,
+                                        color = colors.inkFaint,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                    )
+                                    archivedTabs.take(8).forEach { archived ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -688,6 +733,7 @@ fun TabSwitcherSheet(
                                         isFrontCard = pageIndex == frontCardIndex,
                                         isSelectedTab = tab.id == selectedTabId,
                                         isPrivateAperture = isPrivateAperture,
+                                        autoTidyEnabled = activeSpace?.autoTidyEnabled ?: true,
                                         canDragBetweenGroups = canDragBetweenGroups,
                                         isThisTabBeingDragged = activeTabDrag?.tab?.id == tab.id,
                                         previewBitmap = tabPreviews[tab.id],
@@ -1477,6 +1523,7 @@ private fun TabDeckCard(
     isFrontCard: Boolean,
     isSelectedTab: Boolean,
     isPrivateAperture: Boolean,
+    autoTidyEnabled: Boolean = true,
     canDragBetweenGroups: Boolean,
     isThisTabBeingDragged: Boolean,
     previewBitmap: Bitmap?,
@@ -1660,6 +1707,7 @@ private fun TabDeckCard(
                     tab = tab,
                     nowEpochMs = effectiveNowEpochMs,
                     isPrivate = isPrivateAperture,
+                    autoTidyEnabled = autoTidyEnabled,
                 )
             }
         }
@@ -1886,6 +1934,7 @@ private fun OpticalFallbackTabCard(
     tab: TabMetadataEntity,
     nowEpochMs: Long,
     isPrivate: Boolean,
+    autoTidyEnabled: Boolean = true,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
@@ -1964,6 +2013,7 @@ private fun OpticalFallbackTabCard(
                 tab = tab,
                 nowEpochMs = nowEpochMs,
                 isPrivate = isPrivate,
+                autoTidyEnabled = autoTidyEnabled,
             )
         }
     }
@@ -1974,6 +2024,7 @@ private fun TabTtlOrDraftBadge(
     tab: TabMetadataEntity,
     nowEpochMs: Long,
     isPrivate: Boolean = false,
+    autoTidyEnabled: Boolean = true,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
@@ -1981,11 +2032,13 @@ private fun TabTtlOrDraftBadge(
     val icon = when {
         isPrivate -> FocalGlyphs.Aperture
         tab.hasUnsentFormDraft -> FocalGlyphs.Lock
+        !autoTidyEnabled -> FocalGlyphs.Pin
         else -> FocalGlyphs.Clock
     }
     val label = when {
         isPrivate -> "Ephemeral"
         tab.hasUnsentFormDraft -> "Draft"
+        !autoTidyEnabled -> "Kept"
         else -> {
             val remHours = (tab.remainingTtlMs(nowEpochMs) / (60L * 60L * 1000L)).coerceIn(1L, 24L)
             "${remHours}h"

@@ -446,28 +446,48 @@ class FocalEmulatorVerificationTest {
             composeRule.onAllNodesWithText("Today").fetchSemanticsNodes().isEmpty()
         }
 
-        // 10. Open Global Settings via Page Menu (Search Engine picker, GPC, Scroll-Hide, Opt-In Updates)
+        // 10. Open Global Settings via Page Menu (compact 4-row hub -> Appearance & Tab Tidying -> Back)
         composeRule.onNodeWithContentDescription("Page Menu").performClick()
         composeRule.waitUntil(timeoutMillis = 8_000L) {
             composeRule.onAllNodesWithText("Settings").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Settings").performClick()
         composeRule.waitUntil(timeoutMillis = 8_000L) {
-            composeRule.onAllNodesWithText("Global Privacy Control").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Privacy & Security").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("DuckDuckGo").assertIsDisplayed()
-        composeRule.onNodeWithText("Kagi").assertIsDisplayed()
-        composeRule.onNodeWithText("Global Privacy Control").assertIsDisplayed()
-        composeRule.onNodeWithText("Hide Bar on Scroll").assertIsDisplayed()
-        composeRule.onNodeWithText("Open Links in Apps").assertIsDisplayed()
+        composeRule.onNodeWithText("Search Engine").assertIsDisplayed()
+        composeRule.onNodeWithText("Appearance").assertIsDisplayed()
+        composeRule.onNodeWithText("Privacy & Security").assertIsDisplayed()
+        composeRule.onNodeWithText("About").assertIsDisplayed()
         SystemClock.sleep(300L)
         captureEmulatorScreenshot("07f_emulator_global_settings.png")
 
+        // Drill into Appearance sub-page to verify Theme, Scroll-Hide, App Links, and Tab Tidying
+        composeRule.onNodeWithText("Appearance").performClick()
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithText("Hide Bar on Scroll").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Hide Bar on Scroll").assertIsDisplayed()
+        composeRule.onNodeWithText("Open Links in Apps").assertIsDisplayed()
+        composeRule.onNodeWithText("Auto-Tidy by Category").assertIsDisplayed()
+        SystemClock.sleep(300L)
+        captureEmulatorScreenshot("07f2_emulator_settings_appearance.png")
+
+        // First Back pops Appearance sub-page back to Root Settings hub
         composeRule.runOnIdle {
             composeRule.activity.onBackPressedDispatcher.onBackPressed()
         }
         composeRule.waitUntil(timeoutMillis = 8_000L) {
-            composeRule.onAllNodesWithText("Global Privacy Control").fetchSemanticsNodes().isEmpty()
+            composeRule.onAllNodesWithText("Search Engine").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Search Engine").assertIsDisplayed()
+
+        // Second Back dismisses Global Settings sheet cleanly
+        composeRule.runOnIdle {
+            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        }
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithText("Search Engine").fetchSemanticsNodes().isEmpty()
         }
 
         // 11. Open Find in Page over live example.com WebView, search "Domain", and close cleanly

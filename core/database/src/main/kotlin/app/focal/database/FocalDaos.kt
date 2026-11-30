@@ -14,6 +14,9 @@ interface SpaceDao {
     @Query("SELECT * FROM spaces ORDER BY sortOrder ASC")
     fun observeSpaces(): Flow<List<SpaceEntity>>
 
+    @Query("SELECT * FROM spaces ORDER BY sortOrder ASC")
+    suspend fun getAllSpacesOnce(): List<SpaceEntity>
+
     @Query("SELECT COUNT(*) FROM spaces")
     suspend fun countSpaces(): Int
 
@@ -22,6 +25,9 @@ interface SpaceDao {
 
     @Upsert
     suspend fun upsertAll(spaces: List<SpaceEntity>)
+
+    @Query("UPDATE spaces SET autoTidyEnabled = :enabled, updatedAtEpochMs = :nowEpochMs WHERE id = :spaceId")
+    suspend fun updateAutoTidyEnabled(spaceId: String, enabled: Boolean, nowEpochMs: Long)
 
     @Query("DELETE FROM spaces WHERE id = :spaceId")
     suspend fun deleteSpace(spaceId: String)
@@ -102,7 +108,8 @@ interface TabMetadataDao {
 
     /**
      * Finds tabs idle past [cutoffEpochMs] (`now - 24h`) while strictly excluding any tab
-     * where `hasUnsentFormDraft == 1` (`true`).
+     * where `hasUnsentFormDraft == 1` (`true`) or whose category (`spaces.autoTidyEnabled == 0`)
+     * has tab tidying turned off.
      */
     @Query(
         """
@@ -110,6 +117,7 @@ interface TabMetadataDao {
         WHERE isArchived = 0
           AND hasUnsentFormDraft = 0
           AND lastActiveEpochMs <= :cutoffEpochMs
+          AND spaceId NOT IN (SELECT id FROM spaces WHERE autoTidyEnabled = 0)
         ORDER BY lastActiveEpochMs ASC
         """,
     )
@@ -118,7 +126,7 @@ interface TabMetadataDao {
     /**
      * Atomically sweeps idle tabs (`lastActiveEpochMs <= :cutoffEpochMs`) into the 24h Tidied Tray
      * while **never** auto-closing tabs with unsent `<input>/<textarea>/[contenteditable]` drafts
-     * (`hasUnsentFormDraft == 0`).
+     * (`hasUnsentFormDraft == 0`) or tabs in categories with `autoTidyEnabled == 0`.
      */
     @Query(
         """
@@ -128,6 +136,7 @@ interface TabMetadataDao {
         WHERE isArchived = 0
           AND hasUnsentFormDraft = 0
           AND lastActiveEpochMs <= :cutoffEpochMs
+          AND spaceId NOT IN (SELECT id FROM spaces WHERE autoTidyEnabled = 0)
         """,
     )
     suspend fun autoArchiveIdleTabsExcludingDrafts(
@@ -163,6 +172,17 @@ interface TabMetadataDao {
         """,
     )
     suspend fun touchTab(tabId: String, nowEpochMs: Long)
+
+    @Query(
+        """
+        UPDATE tab_metadata
+        SET lastActiveEpochMs = :nowEpochMs
+        WHERE spaceId = :spaceId
+          AND isArchived = 0
+          AND lastActiveEpochMs < :nowEpochMs
+        """,
+    )
+    suspend fun touchActiveTabsInSpace(spaceId: String, nowEpochMs: Long)
 
     @Query(
         """

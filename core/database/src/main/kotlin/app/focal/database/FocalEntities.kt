@@ -13,6 +13,8 @@ data class SpaceEntity(
     val ambientHex: String,
     val sortOrder: Int,
     val updatedAtEpochMs: Long,
+    @ColumnInfo(defaultValue = "1")
+    val autoTidyEnabled: Boolean = true,
 )
 
 @Entity(

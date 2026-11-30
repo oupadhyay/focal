@@ -1089,30 +1089,48 @@ class FocalComposeUiHarnessTest {
     }
 
     @Test
-    fun globalSettingsSheet_rendersSearchEngines_privacyToggles_andUpdateBanner() {
+    fun globalSettingsSheet_subPages_searchEngine_appearanceTabTidying_andPrivacy() {
+        val now = 1_760_000_000_000L
         var latestSettings = FocalBrowserSettings()
         var clearDataCount = 0
         var installClicked = false
+        val toggledSpaces = mutableListOf<Pair<String, Boolean>>()
 
         composeRule.setContent {
             var currentSettings by remember { mutableStateOf(latestSettings) }
+            var currentSpaces by remember {
+                mutableStateOf(
+                    listOf(
+                        SpaceEntity("personal", "Personal", "#F4725E", 0, now, autoTidyEnabled = true),
+                        SpaceEntity("work", "Work", "#94A3B8", 1, now, autoTidyEnabled = true),
+                        SpaceEntity("reading", "Reading", "#4ADE80", 2, now, autoTidyEnabled = true),
+                    ),
+                )
+            }
             FocalTheme(darkGlass = true, isPrivateAperture = false) {
                 GlobalSettingsSheet(
                     settings = currentSettings,
                     appTheme = AppChromeTheme.DARK,
-                    currentVersionName = "0.1.62",
+                    currentVersionName = "0.1.80",
                     totalBlockedTrackers = 128L,
                     biometricAvailable = true,
                     updateState = UpdateBannerState.Available(
-                        tagName = "v0.1.63",
-                        releaseName = "Focal 0.1.63",
-                        notes = "Faster tab switcher + Element Zapper polish",
+                        tagName = "v0.1.81",
+                        releaseName = "Focal 0.1.81",
+                        notes = "Sub-page Settings + per-category tab tidying",
                     ),
+                    spaces = currentSpaces,
                     onUpdateSettings = {
                         currentSettings = it
                         latestSettings = it
                     },
                     onUpdateAppTheme = {},
+                    onToggleSpaceAutoTidy = { spaceId, enabled ->
+                        toggledSpaces += spaceId to enabled
+                        currentSpaces = currentSpaces.map { sp ->
+                            if (sp.id == spaceId) sp.copy(autoTidyEnabled = enabled) else sp
+                        }
+                    },
                     onClearBrowsingData = { clearDataCount++ },
                     onCheckForUpdates = {},
                     onInstallUpdate = { installClicked = true },
@@ -1122,15 +1140,50 @@ class FocalComposeUiHarnessTest {
         }
 
         composeRule.waitForIdle()
+        // Root hub displays the four compact sub-page rows
         composeRule.onNodeWithText("Settings").assertIsDisplayed()
-        composeRule.onNodeWithText("DuckDuckGo").assertIsDisplayed()
-        composeRule.onNodeWithText("Kagi").assertIsDisplayed()
+        composeRule.onNodeWithText("Search Engine").assertIsDisplayed()
+        composeRule.onNodeWithText("Appearance").assertIsDisplayed()
+        composeRule.onNodeWithText("Privacy & Security").assertIsDisplayed()
+        composeRule.onNodeWithText("About").assertIsDisplayed()
         val snap = composeRule.captureSnapshotPng("14_global_settings_sheet.png")
         assertTrue(snap.length() > 1_000L)
 
+        // 1. Navigate into Search Engine sub-page and select Kagi
+        composeRule.onNodeWithTag("settings_row_search_engine").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("DuckDuckGo").assertIsDisplayed()
+        composeRule.onNodeWithText("Kagi").assertIsDisplayed()
         composeRule.onNodeWithText("Kagi").performClick()
         composeRule.waitForIdle()
         assertEquals(SearchEnginePreset.KAGI, latestSettings.searchEngine)
+
+        // Back to Root hub -> Navigate into Appearance & verify per-category Tab Tidying
+        composeRule.onNodeWithTag("settings_subpage_back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_row_appearance").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("App Theme").assertIsDisplayed()
+        composeRule.onNodeWithText("Hide Bar on Scroll").assertIsDisplayed()
+        composeRule.onNodeWithText("Open Links in Apps").assertIsDisplayed()
+        composeRule.onNodeWithText("Auto-Tidy by Category").assertIsDisplayed()
+        composeRule.onNodeWithText("24h · Kept 30d").assertIsDisplayed()
+        composeRule.onNodeWithTag("auto_tidy_space_row_reading").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("reading" to false), toggledSpaces)
+        composeRule.onNodeWithText("Kept open").assertIsDisplayed()
+        val appearanceSnap = composeRule.captureSnapshotPng("20_settings_appearance_tab_tidying.png")
+        assertTrue(appearanceSnap.length() > 1_000L)
+
+        // Back to Root hub -> Navigate into Privacy & Security
+        composeRule.onNodeWithTag("settings_subpage_back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_row_privacy_security").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Global Privacy Control").assertIsDisplayed()
+        composeRule.onNodeWithText("Clear Browsing Data").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, clearDataCount)
     }
 
     @Test
@@ -1186,6 +1239,10 @@ class FocalComposeUiHarnessTest {
         }
 
         composeRule.waitForIdle()
+        // Open About sub-page inside Settings so update details & progress are visible alongside floating pill
+        composeRule.onNodeWithTag("settings_row_about").performClick()
+        composeRule.waitForIdle()
+
         composeRule.onNodeWithTag("floating_update_pill").assertIsDisplayed()
         composeRule.onNodeWithText("Focal v0.1.72 ready").assertIsDisplayed()
         composeRule.onNodeWithText("Update").performClick()
@@ -1219,7 +1276,7 @@ class FocalComposeUiHarnessTest {
         composeRule.waitForIdle()
         assertEquals("v0.1.72", dismissedTag)
 
-        // Toggle Auto-Check for Updates switch off in Settings
+        // Toggle Auto-Check for Updates switch off in About sub-page
         composeRule.onNodeWithText("Auto-Check for Updates").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertFalse(latestSettings.autoCheckUpdatesEnabled)
@@ -1251,6 +1308,83 @@ class FocalComposeUiHarnessTest {
             "Expected Focal version and 'Check Again' pill to share a single header row (versionCenterY=${versionBounds.center.y}, checkAgainCenterY=${checkAgainBounds.center.y})",
             kotlin.math.abs(versionBounds.center.y - checkAgainBounds.center.y) < 48f,
         )
+    }
+
+    @Test
+    fun tabSwitcher_categoryAutoTidyToggleAndTidied30DayCaption() {
+        val now = 1_760_000_000_000L
+        val toggled = mutableListOf<Pair<String, Boolean>>()
+        val archived = persistentListOf(
+            TabMetadataEntity(
+                id = "arch-1",
+                spaceId = "personal",
+                url = "https://developer.android.com",
+                domain = "developer.android.com",
+                title = "Android Developers",
+                lastActiveEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                createdAtEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                isArchived = true,
+                archivedAtEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS,
+            ),
+        )
+        val active = persistentListOf(
+            TabMetadataEntity(
+                id = "t-read-1",
+                spaceId = "reading",
+                url = "https://lwn.net",
+                domain = "lwn.net",
+                title = "Kernel Notes",
+                lastActiveEpochMs = now - 3_600_000L,
+                createdAtEpochMs = now - 3_600_000L,
+            ),
+        )
+
+        composeRule.setContent {
+            var spaces by remember {
+                mutableStateOf(
+                    listOf(
+                        SpaceEntity("personal", "Personal", "#F4725E", 0, now, autoTidyEnabled = true),
+                        SpaceEntity("reading", "Reading", "#4ADE80", 1, now, autoTidyEnabled = true),
+                    ).toImmutableList(),
+                )
+            }
+            FocalTheme(darkGlass = true, isPrivateAperture = false) {
+                TabSwitcherSheet(
+                    activeTabs = active,
+                    archivedTabs = archived,
+                    selectedTabId = "t-read-1",
+                    spaces = spaces,
+                    activeSpaceId = "reading",
+                    tabCountBySpace = persistentMapOf("reading" to 1),
+                    isPrivateAperture = false,
+                    nowEpochMs = now,
+                    onToggleSpaceAutoTidy = { spaceId, enabled ->
+                        toggled += spaceId to enabled
+                        spaces = spaces.map { sp ->
+                            if (sp.id == spaceId) sp.copy(autoTidyEnabled = enabled) else sp
+                        }.toImmutableList()
+                    },
+                    onSelectTab = {},
+                    onCloseTab = {},
+                    onRestoreArchivedTab = {},
+                    onNewSearch = {},
+                    onDone = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Auto-tidy · 24h").assertIsDisplayed()
+        composeRule.onNodeWithTag("tab_switcher_auto_tidy_toggle").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("reading" to false), toggled)
+        composeRule.onNodeWithText("Auto-tidy off").assertIsDisplayed()
+        composeRule.onNodeWithText("Kept").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Tidied (1)").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Tidied after 24h · Kept for 30 days").assertIsDisplayed()
     }
 
     @Test
