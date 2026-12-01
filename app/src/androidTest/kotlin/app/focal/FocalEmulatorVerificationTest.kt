@@ -27,11 +27,20 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.focal.adblock.NativeAdblockController
 import app.focal.design.AppChromeTheme
 import app.focal.design.FocalAppearanceStore
+import app.focal.engine.api.EngineSessionEvent
 import app.focal.engine.webview.FocalDarkReaderEngine
+import app.focal.engine.webview.WebViewSession
 import app.focal.feature.search.LaunchKeyboardStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -40,7 +49,9 @@ import java.io.File
 import java.io.FileOutputStream
 import org.junit.FixMethodOrder
 import org.junit.runners.MethodSorters
+import java.util.Base64
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -726,6 +737,207 @@ class FocalEmulatorVerificationTest {
         }
         SystemClock.sleep(350L)
         captureEmulatorScreenshot("07i_emulator_network_error_recovery.png")
+    }
+
+    @Test
+    fun zz_blobAndDataEncryptedPdfDownloads_saveBitForBitToMediaStore() {
+        val app = composeRule.activity.application as FocalApplication
+        val context = composeRule.activity
+
+        // 0. Ensure native Rust adblock engine never blocks UIDAI myAadhaar / Tathya API endpoints
+        val uidaiDecision = app.adblockController.checkNetworkRequest(
+            requestUrl = "https://tathya.uidai.gov.in/downloadAadhaarService/api/aadhaar/download",
+            sourceUrl = "https://myaadhaar.uidai.gov.in/",
+            resourceType = "xmlhttprequest",
+        )
+        assertFalse(
+            "Native adblock-rs must not block UIDAI Aadhaar download API",
+            uidaiDecision.matched,
+        )
+
+        // Build deterministic 420 KiB encrypted-style PDF (> 384 KiB chunk size to test multi-chunk transfer)
+        val header = "%PDF-1.7\n1 0 obj<</Filter/Standard/V 4/R 4>>endobj\n".toByteArray(Charsets.ISO_8859_1)
+        val footer = "\n%%EOF".toByteArray(Charsets.ISO_8859_1)
+        val expectedBlobPdf = ByteArray(420_000) { idx ->
+            when {
+                idx < header.size -> header[idx]
+                idx >= 420_000 - footer.size -> footer[idx - (420_000 - footer.size)]
+                else -> ((idx * 31 + 7) and 0xFF).toByte()
+            }
+        }
+        val expectedWindowOpenPdf = "%PDF-1.6\n1 0 obj<</Encrypt 2 0 R /WindowOpen true>>endobj\n%%EOF"
+            .toByteArray(Charsets.ISO_8859_1)
+        val expectedDataUriPdf = "%PDF-1.7\n1 0 obj<</Encrypt 3 0 R /DataUri true>>endobj\n%%EOF"
+            .toByteArray(Charsets.ISO_8859_1)
+
+        val windowOpenB64 = Base64.getEncoder().encodeToString(expectedWindowOpenPdf)
+        val dataUriB64 = Base64.getEncoder().encodeToString(expectedDataUriPdf)
+
+        val sessionRef = AtomicReference<WebViewSession?>()
+        val pageLoadedLatch = CountDownLatch(1)
+        val inlineReadyQueue = LinkedBlockingQueue<EngineSessionEvent.InlineDownloadReady>()
+        val downloadRequestedQueue = LinkedBlockingQueue<EngineSessionEvent.DownloadRequested>()
+        val failedQueue = LinkedBlockingQueue<EngineSessionEvent.DownloadFailed>()
+        val eventScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val createdUris = mutableListOf<Uri>()
+
+        val fixtureHtml = """
+            <!doctype html>
+            <html>
+            <head><meta charset="utf-8"><title>UIDAI Encrypted PDF Fixture</title></head>
+            <body><h1>e-Aadhaar Download Fixture</h1></body>
+            </html>
+        """.trimIndent()
+
+        val rootGroup = composeRule.activity.window.decorView as android.view.ViewGroup
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val created = app.browserEngine.createSession(isPrivate = false) as WebViewSession
+                sessionRef.set(created)
+                eventScope.launch {
+                    created.events.collect { ev ->
+                        when (ev) {
+                            is EngineSessionEvent.PageLoaded -> pageLoadedLatch.countDown()
+                            is EngineSessionEvent.InlineDownloadReady -> inlineReadyQueue.offer(ev)
+                            is EngineSessionEvent.DownloadRequested -> downloadRequestedQueue.offer(ev)
+                            is EngineSessionEvent.DownloadFailed -> failedQueue.offer(ev)
+                            else -> Unit
+                        }
+                    }
+                }
+                rootGroup.addView(
+                    created.webView,
+                    android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+                created.webView.loadDataWithBaseURL(
+                    "https://myaadhaar.uidai.gov.in/",
+                    fixtureHtml,
+                    "text/html",
+                    "UTF-8",
+                    null,
+                )
+            }
+
+            assertTrue("UIDAI fixture page failed to load", pageLoadedLatch.await(15, TimeUnit.SECONDS))
+            // Allow doc_start bridge registration to settle on main looper
+            SystemClock.sleep(250L)
+            val session = requireNotNull(sessionRef.get())
+
+            // Case 1: Exact myaadhaar.uidai.gov.in pattern — 420 KiB encrypted PDF Blob + a.click() + immediate URL.revokeObjectURL()
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                session.webView.evaluateJavascript(
+                    """
+                    (function() {
+                      var hdr = "%PDF-1.7\n1 0 obj<</Filter/Standard/V 4/R 4>>endobj\n";
+                      var ftr = "\n%%EOF";
+                      var bytes = new Uint8Array(420000);
+                      for (var i = 0; i < 420000; i++) {
+                        if (i < hdr.length) bytes[i] = hdr.charCodeAt(i);
+                        else if (i >= 420000 - ftr.length) bytes[i] = ftr.charCodeAt(i - (420000 - ftr.length));
+                        else bytes[i] = (i * 31 + 7) & 0xFF;
+                      }
+                      var blob = new Blob([bytes], { type: 'application/pdf' });
+                      var u = URL.createObjectURL(blob);
+                      var a = document.createElement('a');
+                      a.href = u;
+                      a.download = 'EAadhaar_Sim_2026.pdf';
+                      a.click();
+                      URL.revokeObjectURL(u);
+                    })();
+                    """.trimIndent(),
+                    null,
+                )
+            }
+
+            val blobReady = inlineReadyQueue.poll(15, TimeUnit.SECONDS)
+            assertNotNull("Expected InlineDownloadReady for revoked 420 KiB blob PDF (failed=${failedQueue.peek()})", blobReady)
+            assertEquals("myaadhaar.uidai.gov.in", blobReady!!.originDomain)
+            val blobOutcome = BrowserDownloadManager.handleInlineBlobReady(context, blobReady)
+            assertTrue("Expected Completed MediaStore save for blob PDF, got $blobOutcome", blobOutcome is BrowserDownloadOutcome.Completed)
+            val blobRecord = (blobOutcome as BrowserDownloadOutcome.Completed).record
+            val blobContentUri = Uri.parse(blobRecord.url)
+            createdUris += blobContentUri
+            assertEquals("application/pdf", blobRecord.mimeType)
+            assertTrue("Expected EAadhaar_Sim_2026 filename, got ${blobRecord.fileName}", blobRecord.fileName.startsWith("EAadhaar_Sim_2026"))
+            val savedBlobBytes = context.contentResolver.openInputStream(blobContentUri)?.use { it.readBytes() }
+            assertNotNull("Saved blob PDF content URI must be readable", savedBlobBytes)
+            assertArrayEquals("Saved 420 KiB encrypted PDF bytes must match bit-for-bit", expectedBlobPdf, savedBlobBytes)
+
+            // Case 2: Async window.open(pdfBlobUrl, '_blank') without user gesture
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                session.webView.evaluateJavascript(
+                    """
+                    setTimeout(function() {
+                      var bin = atob('$windowOpenB64');
+                      var bytes = new Uint8Array(bin.length);
+                      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                      var blob = new Blob([bytes], { type: 'application/pdf' });
+                      var u = URL.createObjectURL(blob);
+                      window.open(u, '_blank');
+                    }, 20);
+                    """.trimIndent(),
+                    null,
+                )
+            }
+
+            val winOpenReady = inlineReadyQueue.poll(15, TimeUnit.SECONDS)
+            assertNotNull("Expected InlineDownloadReady for async window.open(pdfBlobUrl)", winOpenReady)
+            val winOpenOutcome = BrowserDownloadManager.handleInlineBlobReady(context, winOpenReady!!)
+            assertTrue("Expected Completed save for window.open blob PDF, got $winOpenOutcome", winOpenOutcome is BrowserDownloadOutcome.Completed)
+            val winOpenRecord = (winOpenOutcome as BrowserDownloadOutcome.Completed).record
+            val winOpenUri = Uri.parse(winOpenRecord.url)
+            createdUris += winOpenUri
+            assertEquals("application/pdf", winOpenRecord.mimeType)
+            val savedWinOpenBytes = context.contentResolver.openInputStream(winOpenUri)?.use { it.readBytes() }
+            assertArrayEquals(expectedWindowOpenPdf, savedWinOpenBytes)
+
+            // Case 3: data:application/pdf;base64,... download via <a download>
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                session.webView.evaluateJavascript(
+                    """
+                    (function() {
+                      var a = document.createElement('a');
+                      a.href = 'data:application/pdf;base64,$dataUriB64';
+                      a.download = 'EAadhaar_DataUri.pdf';
+                      a.click();
+                    })();
+                    """.trimIndent(),
+                    null,
+                )
+            }
+
+            val dataReq = downloadRequestedQueue.poll(15, TimeUnit.SECONDS)
+            assertNotNull("Expected DownloadRequested for data:application/pdf;base64,... click", dataReq)
+            assertTrue(dataReq!!.url.startsWith("data:application/pdf;base64,"))
+            val dataOutcome = BrowserDownloadManager.handleDownloadRequest(
+                context = context,
+                event = dataReq,
+                cookieProvider = { session.getCookieHeader(it) },
+                isPrivateSession = false,
+            )
+            assertTrue("Expected Completed save for data: PDF, got $dataOutcome", dataOutcome is BrowserDownloadOutcome.Completed)
+            val dataRecord = (dataOutcome as BrowserDownloadOutcome.Completed).record
+            val dataUri = Uri.parse(dataRecord.url)
+            createdUris += dataUri
+            assertEquals("application/pdf", dataRecord.mimeType)
+            assertTrue("Expected EAadhaar_DataUri filename, got ${dataRecord.fileName}", dataRecord.fileName.startsWith("EAadhaar_DataUri"))
+            val savedDataBytes = context.contentResolver.openInputStream(dataUri)?.use { it.readBytes() }
+            assertArrayEquals(expectedDataUriPdf, savedDataBytes)
+        } finally {
+            eventScope.cancel()
+            createdUris.forEach { uri ->
+                runCatching { context.contentResolver.delete(uri, null, null) }
+            }
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                sessionRef.get()?.let { s ->
+                    runCatching { rootGroup.removeView(s.webView) }
+                    s.dispose()
+                }
+            }
+        }
     }
 
     private fun captureEmulatorScreenshot(fileName: String) {

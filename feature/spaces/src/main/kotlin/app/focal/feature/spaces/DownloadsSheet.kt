@@ -409,11 +409,17 @@ private fun DownloadRecordRow(
     }
     val displayDomain = remember(record.originDomain, record.url) {
         record.originDomain.ifBlank {
-            record.url
-                .removePrefix("https://")
-                .removePrefix("http://")
-                .removePrefix("www.")
-                .substringBefore('/')
+            if (record.url.startsWith("http://", ignoreCase = true) ||
+                record.url.startsWith("https://", ignoreCase = true)
+            ) {
+                record.url
+                    .removePrefix("https://")
+                    .removePrefix("http://")
+                    .removePrefix("www.")
+                    .substringBefore('/')
+            } else {
+                ""
+            }
         }
     }
     val relativeTime = remember(record.createdAtEpochMs, nowEpochMs) {

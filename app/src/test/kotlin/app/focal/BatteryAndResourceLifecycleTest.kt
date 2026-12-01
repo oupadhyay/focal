@@ -59,6 +59,7 @@ class BatteryAndResourceLifecycleTest {
         )
             .allowMainThreadQueries()
             .build()
+        database.openHelper.writableDatabase
         engine = RecordingBrowserEngine()
         syncManager = SyncRelaySessionManager(
             stateStore = InMemorySyncStateStore(),

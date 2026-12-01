@@ -1095,6 +1095,42 @@ class FocalComposeUiHarnessTest {
     }
 
     @Test
+    fun focalDownloadStartedPill_savedPdfShowsOneTapOpenAction() {
+        val savedRecord = DownloadRecordEntity(
+            id = "dl-aadhaar",
+            url = "content://media/external/downloads/999",
+            fileName = "EAadhaar_1234.pdf",
+            mimeType = "application/pdf",
+            originDomain = "myaadhaar.uidai.gov.in",
+            downloadManagerId = -1L,
+            createdAtEpochMs = System.currentTimeMillis(),
+        )
+        var openedRecord: DownloadRecordEntity? = null
+
+        composeRule.setContent {
+            FocalTheme(darkGlass = true, isPrivateAperture = false) {
+                FocalDownloadStartedPill(
+                    notice = DownloadBannerNotice(
+                        fileName = savedRecord.fileName,
+                        isCompleted = true,
+                        savedRecord = savedRecord,
+                    ),
+                    showDownloadsButton = true,
+                    onOpenFile = { openedRecord = it },
+                    onOpenDownloads = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Saved EAadhaar_1234.pdf").assertIsDisplayed()
+        composeRule.onNodeWithTag("download_open_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(savedRecord, openedRecord)
+    }
+
+    @Test
     fun globalSettingsSheet_subPages_searchEngine_appearanceTabTidying_andPrivacy() {
         val now = 1_760_000_000_000L
         var latestSettings = FocalBrowserSettings()

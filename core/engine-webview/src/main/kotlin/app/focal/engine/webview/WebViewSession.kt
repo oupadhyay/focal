@@ -65,6 +65,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -76,6 +77,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.lang.ref.WeakReference
 import java.net.URI
 import java.util.Locale
@@ -256,6 +258,13 @@ class WebViewSession internal constructor(
     private val lastUserCancelledGeneration = AtomicLong(-1L)
     private val failedLoadGeneration = AtomicLong(-1L)
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val blobIoDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val blobTransferAssembler = BlobTransferAssembler(
+        tempDir = File(appContext.cacheDir, "focal-blob-downloads"),
+    )
+    private val activeBridgeReplies = LinkedHashMap<String, JavaScriptReplyProxy>()
+    private val dataUriFileNameHints = LinkedHashMap<String, String>()
+    private val recentBlobDownloadAtMs = LinkedHashMap<String, Long>()
     private val translationGeneration = AtomicLong(0L)
     private var activeTranslationJob: Job? = null
     private val translationEngine: OnDeviceTranslationEngine by lazy { MlKitTranslationEngine() }
@@ -290,6 +299,9 @@ class WebViewSession internal constructor(
 
     @Volatile
     private var multiProfileBound: Boolean = false
+
+    @Volatile
+    private var sessionCookieManager: CookieManager? = null
 
     @Volatile
     private var isWebViewPaused: Boolean = false
@@ -372,11 +384,14 @@ class WebViewSession internal constructor(
                 view.settings.databaseEnabled = true
                 runCatching {
                     val profile = ProfileStore.getInstance().getProfile(EPHEMERAL_PROFILE_NAME)
-                    profile?.cookieManager?.setAcceptThirdPartyCookies(view, false)
+                    val cm = profile?.cookieManager
+                    sessionCookieManager = cm
+                    cm?.setAcceptThirdPartyCookies(view, false)
                 }
             } else {
                 // Pre-MULTI_PROFILE fallback: disable persistent DOM/WebSQL storage on this
                 // private WebView so regular user profile storage is never polluted or wiped.
+                sessionCookieManager = null
                 view.settings.domStorageEnabled = false
                 view.settings.databaseEnabled = false
                 runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(view, false) }
@@ -387,7 +402,11 @@ class WebViewSession internal constructor(
         } else {
             multiProfileBound = false
             view.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_YES
-            runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(view, false) }
+            runCatching {
+                val cm = CookieManager.getInstance()
+                sessionCookieManager = cm
+                cm.setAcceptThirdPartyCookies(view, false)
+            }
         }
     }
 
@@ -416,6 +435,20 @@ class WebViewSession internal constructor(
                 }
 
                 val raw = message.data ?: return@addWebMessageListener
+
+                // Offload chunked `blob:` download frames off the main thread onto a FIFO IO dispatcher
+                // so large encrypted PDFs (e.g., e-Aadhaar) never stall UI rendering and preserve order.
+                if (
+                    raw.contains("\"blob_chunk\"") ||
+                    raw.contains("\"blob_error\"") ||
+                    raw.contains("\"blob_skip\"") ||
+                    raw.contains("\"blob_miss\"")
+                ) {
+                    sessionScope.launch(blobIoDispatcher) {
+                        handleBlobBridgeMessage(raw)
+                    }
+                    return@addWebMessageListener
+                }
 
                 // Offload parsing of large `dom_classes_ids` JSON payloads off the main thread.
                 if (raw.contains("\"dom_classes_ids\"")) {
@@ -465,6 +498,17 @@ class WebViewSession internal constructor(
                     }
                     when (json.optString("type")) {
                         "doc_start" -> {
+                            val frameId = json.optString("frameId", "").trim()
+                                .ifEmpty { if (isMainFrame) "main" else UUID.randomUUID().toString() }
+                            if (isMainFrame) {
+                                activeBridgeReplies.clear()
+                            } else if (activeBridgeReplies.size >= 12) {
+                                activeBridgeReplies.keys.firstOrNull { it != "main" }?.let {
+                                    activeBridgeReplies.remove(it)
+                                }
+                            }
+                            activeBridgeReplies[frameId] = replyProxy
+
                             val verifiedUrl = verifySameOriginUrl(
                                 reportedUrl = json.optString("url", ""),
                                 sourceOrigin = sourceOrigin,
@@ -504,6 +548,18 @@ class WebViewSession internal constructor(
                                         }
                                     }
                                 }
+                            }
+                        }
+                        "download_hint" -> {
+                            val hintKey = json.optString("hintKey", "").trim()
+                            val fileName = json.optString("fileName", "").trim()
+                            if (hintKey.isNotEmpty() && fileName.isNotEmpty() && fileName.length <= 240) {
+                                if (dataUriFileNameHints.size >= 24) {
+                                    dataUriFileNameHints.keys.firstOrNull()?.let {
+                                        dataUriFileNameHints.remove(it)
+                                    }
+                                }
+                                dataUriFileNameHints[hintKey] = fileName
                             }
                         }
                         "form_dirty" -> {
@@ -753,16 +809,47 @@ class WebViewSession internal constructor(
         }
 
         view.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
-            if (isAllowedNavigationUrl(url)) {
-                _events.tryEmit(
-                    EngineSessionEvent.DownloadRequested(
-                        url = url,
+            val trimmedUrl = url?.trim().orEmpty()
+            val referer = _state.value.url.takeIf {
+                isAllowedNavigationUrl(it) && !it.equals("about:blank", ignoreCase = true)
+            }
+            when {
+                isAllowedNavigationUrl(trimmedUrl) && !trimmedUrl.equals("about:blank", ignoreCase = true) -> {
+                    _events.tryEmit(
+                        EngineSessionEvent.DownloadRequested(
+                            url = trimmedUrl,
+                            mimeType = mimeType,
+                            contentLength = contentLength,
+                            userAgent = userAgent,
+                            contentDisposition = contentDisposition,
+                            refererUrl = referer,
+                        ),
+                    )
+                }
+                WebViewDownloadUrlRules.isBlobUrl(trimmedUrl) -> {
+                    startBlobDownload(
+                        blobUrl = trimmedUrl,
                         mimeType = mimeType,
-                        contentLength = contentLength,
-                        userAgent = userAgent,
                         contentDisposition = contentDisposition,
-                    ),
-                )
+                        requireNonHtml = false,
+                    )
+                }
+                WebViewDownloadUrlRules.isDataUrl(trimmedUrl) -> {
+                    val hintName = dataUriFileNameHints.remove(
+                        WebViewDownloadUrlRules.dataUriHintKey(trimmedUrl),
+                    )
+                    _events.tryEmit(
+                        EngineSessionEvent.DownloadRequested(
+                            url = trimmedUrl,
+                            mimeType = mimeType,
+                            contentLength = contentLength,
+                            userAgent = userAgent,
+                            contentDisposition = contentDisposition,
+                            refererUrl = referer,
+                            suggestedFileName = hintName,
+                        ),
+                    )
+                }
             }
         }
     }
@@ -776,16 +863,49 @@ class WebViewSession internal constructor(
                 val targetUrl = request?.url?.toString() ?: return true
                 val isAllowedWeb = isAllowedNavigationUrl(targetUrl)
                 if (!isAllowedWeb) {
-                    if (request.isForMainFrame && !isBlockedExternalScheme(targetUrl)) {
-                        externalAppNavigationInterceptor?.invoke(
-                            ExternalAppNavigationRequest(
-                                url = targetUrl,
-                                currentUrl = _state.value.url,
-                                isCustomScheme = true,
-                                hasUserGesture = request.hasGesture(),
-                                isRedirect = request.isRedirect,
-                            ),
-                        )
+                    if (request.isForMainFrame) {
+                        when {
+                            WebViewDownloadUrlRules.isBlobUrl(targetUrl) -> {
+                                startBlobDownload(
+                                    blobUrl = targetUrl,
+                                    mimeType = null,
+                                    contentDisposition = null,
+                                    requireNonHtml = true,
+                                )
+                                return true
+                            }
+                            WebViewDownloadUrlRules.isDownloadableDataUriForNavigation(targetUrl) -> {
+                                val hintName = dataUriFileNameHints.remove(
+                                    WebViewDownloadUrlRules.dataUriHintKey(targetUrl),
+                                )
+                                val referer = _state.value.url.takeIf {
+                                    isAllowedNavigationUrl(it) && !it.equals("about:blank", ignoreCase = true)
+                                }
+                                _events.tryEmit(
+                                    EngineSessionEvent.DownloadRequested(
+                                        url = targetUrl,
+                                        mimeType = null,
+                                        contentLength = -1L,
+                                        userAgent = view?.settings?.userAgentString,
+                                        contentDisposition = null,
+                                        refererUrl = referer,
+                                        suggestedFileName = hintName,
+                                    ),
+                                )
+                                return true
+                            }
+                            !isBlockedExternalScheme(targetUrl) -> {
+                                externalAppNavigationInterceptor?.invoke(
+                                    ExternalAppNavigationRequest(
+                                        url = targetUrl,
+                                        currentUrl = _state.value.url,
+                                        isCustomScheme = true,
+                                        hasUserGesture = request.hasGesture(),
+                                        isRedirect = request.isRedirect,
+                                    ),
+                                )
+                            }
+                        }
                     }
                     // Never allow non-HTTP(S) schemes to render inside WebView
                     return true
@@ -828,16 +948,45 @@ class WebViewSession internal constructor(
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                 val targetUrl = url ?: return true
                 if (!isAllowedNavigationUrl(targetUrl)) {
-                    if (!isBlockedExternalScheme(targetUrl)) {
-                        externalAppNavigationInterceptor?.invoke(
-                            ExternalAppNavigationRequest(
-                                url = targetUrl,
-                                currentUrl = _state.value.url,
-                                isCustomScheme = true,
-                                hasUserGesture = true,
-                                isRedirect = false,
-                            ),
-                        )
+                    when {
+                        WebViewDownloadUrlRules.isBlobUrl(targetUrl) -> {
+                            startBlobDownload(
+                                blobUrl = targetUrl,
+                                mimeType = null,
+                                contentDisposition = null,
+                                requireNonHtml = true,
+                            )
+                        }
+                        WebViewDownloadUrlRules.isDownloadableDataUriForNavigation(targetUrl) -> {
+                            val hintName = dataUriFileNameHints.remove(
+                                WebViewDownloadUrlRules.dataUriHintKey(targetUrl),
+                            )
+                            val referer = _state.value.url.takeIf {
+                                isAllowedNavigationUrl(it) && !it.equals("about:blank", ignoreCase = true)
+                            }
+                            _events.tryEmit(
+                                EngineSessionEvent.DownloadRequested(
+                                    url = targetUrl,
+                                    mimeType = null,
+                                    contentLength = -1L,
+                                    userAgent = view?.settings?.userAgentString,
+                                    contentDisposition = null,
+                                    refererUrl = referer,
+                                    suggestedFileName = hintName,
+                                ),
+                            )
+                        }
+                        !isBlockedExternalScheme(targetUrl) -> {
+                            externalAppNavigationInterceptor?.invoke(
+                                ExternalAppNavigationRequest(
+                                    url = targetUrl,
+                                    currentUrl = _state.value.url,
+                                    isCustomScheme = true,
+                                    hasUserGesture = true,
+                                    isRedirect = false,
+                                ),
+                            )
+                        }
                     }
                     return true
                 }
@@ -2467,6 +2616,187 @@ class WebViewSession internal constructor(
         target.evaluateJavascript(ElementZapperScripts.buildBottomInsetCssScript(cssPx), null)
     }
 
+    override fun getCookieHeader(url: String): String? {
+        if (disposed.get() || !isAllowedNavigationUrl(url)) return null
+        val cm = sessionCookieManager ?: return null
+        return runCatching { cm.getCookie(url) }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun startBlobDownload(
+        blobUrl: String,
+        mimeType: String?,
+        contentDisposition: String?,
+        requireNonHtml: Boolean,
+    ) {
+        if (disposed.get()) return
+        val nowMs = SystemClock.uptimeMillis()
+        recentBlobDownloadAtMs.entries.removeAll { (_, ts) -> nowMs - ts > 15_000L }
+        val lastAt = recentBlobDownloadAtMs[blobUrl]
+        if (lastAt != null && nowMs - lastAt < 1_500L) {
+            return
+        }
+        recentBlobDownloadAtMs[blobUrl] = nowMs
+
+        val dispositionName = extractDispositionFileNameHint(contentDisposition)
+        val originDomain = WebViewDownloadUrlRules.extractOriginDomainFromBlobUrl(
+            blobUrl = blobUrl,
+            fallbackUrl = _state.value.url,
+        )
+        val proxies = activeBridgeReplies.values.toList()
+        if (proxies.isEmpty()) {
+            _events.tryEmit(
+                EngineSessionEvent.DownloadFailed(
+                    fileName = dispositionName,
+                    reason = "Page bridge unavailable for blob download",
+                ),
+            )
+            return
+        }
+
+        val transferId = blobTransferAssembler.beginTransfer(
+            blobUrl = blobUrl,
+            suggestedFileName = dispositionName,
+            mimeType = mimeType,
+            originDomain = originDomain,
+        )
+        val requestMsg = JSONObject()
+            .put("type", "export_blob")
+            .put("transferId", transferId)
+            .put("url", blobUrl)
+            .put("requireNonHtml", requireNonHtml)
+            .toString()
+
+        var sentCount = 0
+        proxies.forEach { proxy ->
+            if (runCatching { proxy.postMessage(requestMsg) }.isSuccess) {
+                sentCount++
+            }
+        }
+        if (sentCount == 0) {
+            blobTransferAssembler.failIfStillPending(transferId, "Could not reach page frame")?.let { failed ->
+                _events.tryEmit(
+                    EngineSessionEvent.DownloadFailed(
+                        fileName = failed.fileName,
+                        reason = failed.reason,
+                    ),
+                )
+            }
+            return
+        }
+
+        // If no frame claims chunk 0 within 10s (e.g., revoked before document-start hook), fail cleanly.
+        sessionScope.launch(blobIoDispatcher) {
+            delay(10_000L)
+            if (disposed.get()) return@launch
+            blobTransferAssembler.failIfUnstarted(
+                transferId = transferId,
+                reason = "Blob expired before download could start",
+            )?.let { failed ->
+                _events.tryEmit(
+                    EngineSessionEvent.DownloadFailed(
+                        fileName = failed.fileName,
+                        reason = failed.reason,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun handleBlobBridgeMessage(raw: String) {
+        if (disposed.get()) return
+        try {
+            val json = JSONObject(raw)
+            if (json.optString("token") != bridgeSessionToken) return
+            val transferId = json.optString("transferId", "").trim()
+            if (transferId.isEmpty()) return
+            val frameId = json.optString("frameId", "").trim()
+
+            when (json.optString("type")) {
+                "blob_chunk" -> {
+                    val result = blobTransferAssembler.appendChunk(
+                        transferId = transferId,
+                        frameId = frameId,
+                        chunkIndex = json.optInt("index", -1),
+                        totalChunks = json.optInt("total", -1),
+                        base64Data = json.optString("data", ""),
+                        reportedFileName = json.optString("fileName", "").takeIf { it.isNotBlank() },
+                        reportedMimeType = json.optString("mimeType", "").takeIf { it.isNotBlank() },
+                    )
+                    when (result) {
+                        is BlobTransferAssembler.ChunkResult.Completed -> {
+                            _events.tryEmit(
+                                EngineSessionEvent.InlineDownloadReady(
+                                    tempFilePath = result.tempFile.absolutePath,
+                                    fileName = result.fileName,
+                                    mimeType = result.mimeType,
+                                    originDomain = result.originDomain,
+                                    byteCount = result.byteCount,
+                                ),
+                            )
+                        }
+                        is BlobTransferAssembler.ChunkResult.Failed -> {
+                            _events.tryEmit(
+                                EngineSessionEvent.DownloadFailed(
+                                    fileName = result.fileName,
+                                    reason = result.reason,
+                                ),
+                            )
+                        }
+                        BlobTransferAssembler.ChunkResult.InProgress,
+                        BlobTransferAssembler.ChunkResult.Ignored,
+                        -> Unit
+                    }
+                }
+                "blob_error" -> {
+                    val fatal = json.optBoolean("fatal", true)
+                    val reason = json.optString("reason", "Download failed")
+                    blobTransferAssembler.reportError(
+                        transferId = transferId,
+                        frameId = frameId,
+                        reason = reason,
+                        fatal = fatal,
+                    )?.let { failed ->
+                        _events.tryEmit(
+                            EngineSessionEvent.DownloadFailed(
+                                fileName = failed.fileName,
+                                reason = failed.reason,
+                            ),
+                        )
+                    }
+                }
+                "blob_skip" -> {
+                    blobTransferAssembler.cancelIfSkipped(transferId = transferId, frameId = frameId)
+                }
+                "blob_miss" -> {
+                    // Another frame may own the blob; unstarted watchdog handles total miss cleanly.
+                }
+            }
+        } catch (_: Exception) {
+            // Ignore malformed guest-page bridge frames
+        }
+    }
+
+    private fun extractDispositionFileNameHint(contentDisposition: String?): String? {
+        if (contentDisposition.isNullOrBlank()) return null
+        val ext = Regex("""filename\*\s*=\s*(?:[^']*''?)([^;\r\n]+)""", RegexOption.IGNORE_CASE)
+            .find(contentDisposition)?.groupValues?.getOrNull(1)
+        val raw = if (!ext.isNullOrBlank()) {
+            runCatching { Uri.decode(ext.trim().trim('"', '\'')) }.getOrNull() ?: ext.trim()
+        } else {
+            val std = Regex("""filename\s*=\s*(?:"([^"\r\n]+)"|([^;\r\n]+))""", RegexOption.IGNORE_CASE)
+                .find(contentDisposition)
+            (std?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                ?: std?.groupValues?.getOrNull(2))
+                ?.trim()
+                ?.trim('"', '\'')
+        }
+        return raw
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.startsWith(".") }
+    }
+
     private fun cancelPendingFileChooser() {
         val stale = pendingFileChooserCallback ?: return
         pendingFileChooserCallback = null
@@ -2480,11 +2810,15 @@ class WebViewSession internal constructor(
         externalAppNavigationInterceptor = null
         translationGeneration.incrementAndGet()
         sessionScope.cancel()
+        blobTransferAssembler.cancelAll()
         historyFrames.clear()
         cosmeticCssCache.evictAll()
         lastHistorySnapshotUrl = ""
         lastHistorySnapshotAtMs = 0L
         runOnMain {
+            activeBridgeReplies.clear()
+            dataUriFileNameHints.clear()
+            recentBlobDownloadAtMs.clear()
             cancelPendingFileChooser()
             hrefMessageHandler.removeCallbacksAndMessages(null)
             activeTranslationJob?.cancel()
@@ -2724,6 +3058,8 @@ private fun buildDocumentStartBootstrapJs(sessionToken: String): String {
     } catch (_) {}
   }
 
+$FOCAL_BLOB_DOWNLOAD_HOOK_JS
+
   bridge.onmessage = function(event) {
     try {
       const msg = JSON.parse(event.data);
@@ -2743,11 +3079,13 @@ private fun buildDocumentStartBootstrapJs(sessionToken: String): String {
           (document.head || document.documentElement).appendChild(style);
         }
         style.textContent = msg.css;
+      } else if (msg.type === 'export_blob' && msg.transferId && msg.url) {
+        handleExportBlob(msg.transferId, msg.url, !!msg.requireNonHtml);
       }
     } catch (_) {}
   };
 
-  postBridge({ type: 'doc_start', url: location.href });
+  postBridge({ type: 'doc_start', url: location.href, frameId: FRAME_ID });
 
   document.addEventListener('DOMContentLoaded', function() {
     if (window !== window.top) return;

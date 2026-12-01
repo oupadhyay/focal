@@ -1,6 +1,5 @@
 package app.focal
 
-import android.app.DownloadManager
 import android.app.PictureInPictureParams
 import android.content.ClipData
 import android.content.ClipDescription
@@ -12,12 +11,10 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.PersistableBundle
 import android.os.SystemClock
 import android.util.Rational
 import android.view.WindowManager
-import android.webkit.URLUtil
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.PredictiveBackHandler
@@ -1176,11 +1173,14 @@ private fun FocalRootCoordinator(
         }
     }
 
-    var downloadStartedToastFileName by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(downloadStartedToastFileName) {
-        if (downloadStartedToastFileName != null) {
-            delay(3_800L)
-            downloadStartedToastFileName = null
+    var downloadBannerNotice by remember { mutableStateOf<DownloadBannerNotice?>(null) }
+    LaunchedEffect(downloadBannerNotice) {
+        val notice = downloadBannerNotice ?: return@LaunchedEffect
+        if (!notice.isInProgress) {
+            delay(if (notice.savedRecord != null) 6_000L else 4_200L)
+            if (downloadBannerNotice === notice) {
+                downloadBannerNotice = null
+            }
         }
     }
 
@@ -1339,21 +1339,98 @@ private fun FocalRootCoordinator(
                 }
                 is EngineSessionEvent.DownloadRequested -> {
                     val isPriv = session.isPrivate || latestIsPrivateAperture
+                    val initialName = event.suggestedFileName
+                        ?: FocalExternalIntentAndDownloadMath.extractContentDispositionFileName(event.contentDisposition)
+                        ?: "file"
+                    val isInlineData = event.url.trim().startsWith("data:", ignoreCase = true)
+                    if (!isInlineData) {
+                        downloadBannerNotice = DownloadBannerNotice(
+                            fileName = initialName,
+                            isInProgress = true,
+                        )
+                    }
                     scope.launch(Dispatchers.IO) {
-                        val record = enqueueSafeBrowserDownload(
+                        val outcome = BrowserDownloadManager.handleDownloadRequest(
                             context = context,
                             event = event,
+                            cookieProvider = { targetUrl -> session.getCookieHeader(targetUrl) },
                             isPrivateSession = isPriv,
                         )
-                        if (record != null) {
-                            if (!isPriv) {
-                                database.downloadRecordDao().upsert(record)
+                        when (outcome) {
+                            is BrowserDownloadOutcome.Started -> {
+                                if (!isPriv) {
+                                    database.downloadRecordDao().upsert(outcome.record)
+                                }
+                                withContext(Dispatchers.Main.immediate) {
+                                    downloadBannerNotice = DownloadBannerNotice(
+                                        fileName = outcome.record.fileName,
+                                        isCompleted = false,
+                                        isInProgress = false,
+                                    )
+                                }
                             }
-                            withContext(Dispatchers.Main.immediate) {
-                                downloadStartedToastFileName = record.fileName
+                            is BrowserDownloadOutcome.Completed -> {
+                                if (!isPriv) {
+                                    database.downloadRecordDao().upsert(outcome.record)
+                                }
+                                withContext(Dispatchers.Main.immediate) {
+                                    downloadBannerNotice = DownloadBannerNotice(
+                                        fileName = outcome.record.fileName,
+                                        isCompleted = true,
+                                        isInProgress = false,
+                                        savedRecord = outcome.record,
+                                    )
+                                }
+                            }
+                            is BrowserDownloadOutcome.Failed -> {
+                                withContext(Dispatchers.Main.immediate) {
+                                    downloadBannerNotice = DownloadBannerNotice(
+                                        fileName = outcome.fileName.orEmpty().ifBlank { initialName },
+                                        errorMessage = outcome.reason,
+                                    )
+                                }
                             }
                         }
                     }
+                }
+                is EngineSessionEvent.InlineDownloadReady -> {
+                    val isPriv = session.isPrivate || latestIsPrivateAperture
+                    scope.launch(Dispatchers.IO) {
+                        val outcome = BrowserDownloadManager.handleInlineBlobReady(
+                            context = context,
+                            event = event,
+                        )
+                        when (outcome) {
+                            is BrowserDownloadOutcome.Completed -> {
+                                if (!isPriv) {
+                                    database.downloadRecordDao().upsert(outcome.record)
+                                }
+                                withContext(Dispatchers.Main.immediate) {
+                                    downloadBannerNotice = DownloadBannerNotice(
+                                        fileName = outcome.record.fileName,
+                                        isCompleted = true,
+                                        isInProgress = false,
+                                        savedRecord = outcome.record,
+                                    )
+                                }
+                            }
+                            is BrowserDownloadOutcome.Failed -> {
+                                withContext(Dispatchers.Main.immediate) {
+                                    downloadBannerNotice = DownloadBannerNotice(
+                                        fileName = outcome.fileName.orEmpty().ifBlank { "file" },
+                                        errorMessage = outcome.reason,
+                                    )
+                                }
+                            }
+                            is BrowserDownloadOutcome.Started -> Unit
+                        }
+                    }
+                }
+                is EngineSessionEvent.DownloadFailed -> {
+                    downloadBannerNotice = DownloadBannerNotice(
+                        fileName = event.fileName.orEmpty().ifBlank { "file" },
+                        errorMessage = event.reason,
+                    )
                 }
                 is EngineSessionEvent.FileChooserRequested -> {
                     pendingFileChooserCallback?.invoke(null)
@@ -1505,23 +1582,52 @@ private fun FocalRootCoordinator(
     }
 
     val saveImageToDownloads: (String) -> Unit = { imageUrl ->
-        val isPriv = activeSession?.isPrivate == true || isPrivateAperture
+        val sessionSnapshot = activeSession
+        val isPriv = sessionSnapshot?.isPrivate == true || isPrivateAperture
+        val referer = sessionSnapshot?.state?.value?.url
         scope.launch(Dispatchers.IO) {
-            val record = enqueueSafeBrowserDownload(
+            val outcome = BrowserDownloadManager.handleDownloadRequest(
                 context = context,
                 event = EngineSessionEvent.DownloadRequested(
                     url = imageUrl,
                     mimeType = inferImageMimeType(imageUrl),
                     contentLength = -1L,
+                    refererUrl = referer,
                 ),
+                cookieProvider = { targetUrl -> sessionSnapshot?.getCookieHeader(targetUrl) },
                 isPrivateSession = isPriv,
             )
-            if (record != null) {
-                if (!isPriv) {
-                    database.downloadRecordDao().upsert(record)
+            when (outcome) {
+                is BrowserDownloadOutcome.Started -> {
+                    if (!isPriv) {
+                        database.downloadRecordDao().upsert(outcome.record)
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        downloadBannerNotice = DownloadBannerNotice(
+                            fileName = outcome.record.fileName,
+                            isCompleted = false,
+                        )
+                    }
                 }
-                withContext(Dispatchers.Main.immediate) {
-                    downloadStartedToastFileName = record.fileName
+                is BrowserDownloadOutcome.Completed -> {
+                    if (!isPriv) {
+                        database.downloadRecordDao().upsert(outcome.record)
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        downloadBannerNotice = DownloadBannerNotice(
+                            fileName = outcome.record.fileName,
+                            isCompleted = true,
+                            savedRecord = outcome.record,
+                        )
+                    }
+                }
+                is BrowserDownloadOutcome.Failed -> {
+                    withContext(Dispatchers.Main.immediate) {
+                        downloadBannerNotice = DownloadBannerNotice(
+                            fileName = outcome.fileName.orEmpty().ifBlank { "image" },
+                            errorMessage = outcome.reason,
+                        )
+                    }
                 }
             }
         }
@@ -2136,8 +2242,13 @@ private fun FocalRootCoordinator(
                                 DownloadsSheet(
                                     downloads = immutableDownloads,
                                     onOpenDownload = { record ->
-                                        val openedLocally = openDownloadedFileOrFallback(context, record)
-                                        if (!openedLocally && record.url.isNotBlank()) {
+                                        val openedLocally = BrowserDownloadManager.openDownloadedFileOrFallback(
+                                            context = context,
+                                            record = record,
+                                        )
+                                        val isHttpUrl = record.url.startsWith("https://", ignoreCase = true) ||
+                                            record.url.startsWith("http://", ignoreCase = true)
+                                        if (!openedLocally && isHttpUrl) {
                                             sessionVm.openUrlInTab(
                                                 url = record.url,
                                                 privateMode = isPrivateAperture,
@@ -2147,7 +2258,10 @@ private fun FocalRootCoordinator(
                                         }
                                     },
                                     onShareDownload = { record ->
-                                        shareDownloadedFileOrUrl(context, record)
+                                        BrowserDownloadManager.shareDownloadedFileOrUrl(
+                                            context = context,
+                                            record = record,
+                                        )
                                     },
                                     onDeleteDownload = { downloadId ->
                                         scope.launch(Dispatchers.IO) {
@@ -2462,17 +2576,21 @@ private fun FocalRootCoordinator(
                         } else if (
                             !isInPictureInPictureMode &&
                             overlaySheet == ActiveOverlaySheet.None &&
-                            downloadStartedToastFileName != null
+                            downloadBannerNotice != null
                         ) {
-                            val activeDownloadName = downloadStartedToastFileName.orEmpty()
+                            val activeNotice = downloadBannerNotice!!
                             FocalDownloadStartedPill(
-                                fileName = activeDownloadName,
+                                notice = activeNotice,
                                 showDownloadsButton = !isPrivateAperture,
+                                onOpenFile = { record ->
+                                    downloadBannerNotice = null
+                                    BrowserDownloadManager.openDownloadedFileOrFallback(context, record)
+                                },
                                 onOpenDownloads = {
-                                    downloadStartedToastFileName = null
+                                    downloadBannerNotice = null
                                     sessionVm.setOverlaySheet(ActiveOverlaySheet.Downloads)
                                 },
-                                onDismiss = { downloadStartedToastFileName = null },
+                                onDismiss = { downloadBannerNotice = null },
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .statusBarsPadding()
@@ -2732,76 +2850,6 @@ private fun copyTextToClipboard(
     cm.setPrimaryClip(clip)
 }
 
-private fun enqueueSafeBrowserDownload(
-    context: Context,
-    event: EngineSessionEvent.DownloadRequested,
-    isPrivateSession: Boolean,
-): DownloadRecordEntity? {
-    val rawUrl = event.url.trim()
-    if (!rawUrl.startsWith("https://", ignoreCase = true) && !rawUrl.startsWith("http://", ignoreCase = true)) {
-        return null
-    }
-    val dm = context.getSystemService(DownloadManager::class.java) ?: return null
-    return try {
-        val uri = Uri.parse(rawUrl)
-        val dispositionFileName = FocalExternalIntentAndDownloadMath.extractContentDispositionFileName(
-            event.contentDisposition,
-        )
-        val initialMime = FocalExternalIntentAndDownloadMath.resolveDownloadMimeType(
-            url = rawUrl,
-            fileNameHint = dispositionFileName,
-            serverMimeType = event.mimeType,
-        )
-        val guessedName = URLUtil.guessFileName(
-            rawUrl,
-            event.contentDisposition?.takeIf { it.isNotBlank() },
-            initialMime?.takeIf { it.isNotBlank() },
-        )
-        val fileName = FocalExternalIntentAndDownloadMath.preserveKnownFileExtension(
-            url = rawUrl,
-            guessedFileName = guessedName,
-            contentDispositionFileName = dispositionFileName,
-        )
-        val effectiveMime = FocalExternalIntentAndDownloadMath.resolveDownloadMimeType(
-            url = rawUrl,
-            fileNameHint = fileName,
-            serverMimeType = event.mimeType,
-        )
-        val visibility = if (isPrivateSession) {
-            DownloadManager.Request.VISIBILITY_VISIBLE
-        } else {
-            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-        }
-        val request = DownloadManager.Request(uri)
-            .setTitle(fileName)
-            .setNotificationVisibility(visibility)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-
-        if (!effectiveMime.isNullOrBlank()) {
-            request.setMimeType(effectiveMime)
-        }
-        if (!event.userAgent.isNullOrBlank()) {
-            request.addRequestHeader("User-Agent", event.userAgent)
-        }
-        // Security P1-1: never attach static Cookie headers to DownloadManager requests because
-        // Android's DownloadManager replays custom headers verbatim across cross-origin redirects.
-        val downloadId = dm.enqueue(request)
-        if (downloadId < 0L) return null
-        DownloadRecordEntity(
-            id = "dl-${UUID.randomUUID()}",
-            url = rawUrl,
-            fileName = fileName,
-            mimeType = effectiveMime,
-            originDomain = uri.host?.removePrefix("www.").orEmpty(),
-            downloadManagerId = downloadId,
-            createdAtEpochMs = System.currentTimeMillis(),
-        )
-    } catch (_: Throwable) {
-        // Ignore malformed download URIs or missing DownloadManager on stripped ROMs
-        null
-    }
-}
-
 private fun inferImageMimeType(url: String): String? {
     val path = runCatching { Uri.parse(url).path.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
     return when {
@@ -2812,61 +2860,6 @@ private fun inferImageMimeType(url: String): String? {
         path.endsWith(".avif") -> "image/avif"
         path.endsWith(".jpg") || path.endsWith(".jpeg") -> "image/jpeg"
         else -> null
-    }
-}
-
-private fun openDownloadedFileOrFallback(
-    context: Context,
-    record: DownloadRecordEntity,
-): Boolean {
-    val dm = context.getSystemService(DownloadManager::class.java)
-    if (dm != null && record.downloadManagerId >= 0L) {
-        val localUri = runCatching { dm.getUriForDownloadedFile(record.downloadManagerId) }.getOrNull()
-        if (localUri != null) {
-            val dmMime = runCatching { dm.getMimeTypeForDownloadedFile(record.downloadManagerId) }.getOrNull()
-            val mime = FocalExternalIntentAndDownloadMath.resolveDownloadMimeType(
-                url = record.url,
-                fileNameHint = record.fileName,
-                serverMimeType = record.mimeType ?: dmMime,
-            ) ?: "*/*"
-            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(localUri, mime)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            if (runCatching { context.startActivity(viewIntent) }.isSuccess) {
-                return true
-            }
-        }
-    }
-    return runCatching {
-        context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
-    }.isSuccess
-}
-
-private fun shareDownloadedFileOrUrl(
-    context: Context,
-    record: DownloadRecordEntity,
-) {
-    val dm = context.getSystemService(DownloadManager::class.java)
-    val localUri = if (dm != null && record.downloadManagerId >= 0L) {
-        runCatching { dm.getUriForDownloadedFile(record.downloadManagerId) }.getOrNull()
-    } else {
-        null
-    }
-    val shareIntent = if (localUri != null) {
-        Intent(Intent.ACTION_SEND).apply {
-            type = record.mimeType ?: "*/*"
-            putExtra(Intent.EXTRA_STREAM, localUri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-    } else {
-        Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, record.url.ifBlank { record.fileName })
-        }
-    }
-    runCatching {
-        context.startActivity(Intent.createChooser(shareIntent, null))
     }
 }
 
@@ -3234,10 +3227,19 @@ internal object FocalExternalIntentAndDownloadMath {
     )
 }
 
+internal data class DownloadBannerNotice(
+    val fileName: String,
+    val isCompleted: Boolean = false,
+    val isInProgress: Boolean = false,
+    val savedRecord: DownloadRecordEntity? = null,
+    val errorMessage: String? = null,
+)
+
 @Composable
 internal fun FocalDownloadStartedPill(
-    fileName: String,
+    notice: DownloadBannerNotice,
     showDownloadsButton: Boolean,
+    onOpenFile: (DownloadRecordEntity) -> Unit,
     onOpenDownloads: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -3246,6 +3248,11 @@ internal fun FocalDownloadStartedPill(
     val typography = FocalTheme.typography
     val pillShape = RoundedCornerShape(24.dp)
     val pillTint = rememberUpdatedState(colors.effectiveSheetGlass)
+    val labelText = when {
+        notice.errorMessage != null -> "Couldn't save ${notice.fileName}"
+        notice.isCompleted -> "Saved ${notice.fileName}"
+        else -> "Downloading ${notice.fileName}"
+    }
 
     SmokedGlassBox(
         shape = pillShape,
@@ -3267,14 +3274,31 @@ internal fun FocalDownloadStartedPill(
                 modifier = Modifier.size(15.dp),
             )
             Text(
-                text = "Downloading $fileName",
+                text = labelText,
                 style = typography.controlPillLabel.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.inkPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (showDownloadsButton) {
+            val savedRecord = notice.savedRecord
+            if (notice.errorMessage == null && notice.isCompleted && savedRecord != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.surfacePillActive)
+                        .clickable { onOpenFile(savedRecord) }
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                        .testTag("download_open_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Open",
+                        style = typography.controlPillLabel.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkOnPillActive,
+                    )
+                }
+            } else if (notice.errorMessage == null && showDownloadsButton) {
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)

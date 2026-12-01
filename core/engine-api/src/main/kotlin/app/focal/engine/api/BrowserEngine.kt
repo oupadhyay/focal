@@ -180,6 +180,21 @@ sealed interface EngineSessionEvent {
         val contentLength: Long,
         val userAgent: String? = null,
         val contentDisposition: String? = null,
+        val refererUrl: String? = null,
+        val suggestedFileName: String? = null,
+    ) : EngineSessionEvent
+
+    data class InlineDownloadReady(
+        val tempFilePath: String,
+        val fileName: String?,
+        val mimeType: String?,
+        val originDomain: String,
+        val byteCount: Long,
+    ) : EngineSessionEvent
+
+    data class DownloadFailed(
+        val fileName: String?,
+        val reason: String,
     ) : EngineSessionEvent
 
     data class FileChooserRequested(
@@ -283,6 +298,8 @@ interface EngineSession {
     fun setElementZapperActive(active: Boolean) {}
     fun getHistoryBackPreview(): Bitmap? = null
     fun getHistoryForwardPreview(): Bitmap? = null
+
+    fun getCookieHeader(url: String): String? = null
 
     fun setForegroundActive(active: Boolean) {}
     fun saveNavigationState(): Bundle? = null

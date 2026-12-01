@@ -35,7 +35,7 @@ sealed class CloudAssistantError(val userMessage: String) {
     data object Timeout : CloudAssistantError("The model took too long to respond.")
     data object EmptyResponse : CloudAssistantError("The model returned an empty answer.")
     data object PrivacyPolicyRequired : CloudAssistantError(
-        "OpenRouter needs free-model data sharing enabled at openrouter.ai/settings/privacy.",
+        "OpenRouter blocked this :free model under your data-retention policy. Adjust free-endpoint settings at openrouter.ai/settings/privacy.",
     )
     data class Server(val status: Int, val detail: String?) : CloudAssistantError(
         detail?.takeIf { it.isNotBlank() }?.let { "Provider error ($status): ${it.take(140)}" }

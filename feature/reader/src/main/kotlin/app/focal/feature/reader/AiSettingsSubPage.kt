@@ -594,7 +594,7 @@ internal fun AiSettingsSubPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Every request enforces :free and max_price = 0. Free models require enabling data sharing in OpenRouter privacy settings.",
+                        text = "Every request enforces :free and max_price = 0. Strict ZDR-only blocks some :free endpoints (Gemma 4 uses Google safety retention, no training)—adjust in OpenRouter privacy settings if needed.",
                         style = typography.captionMetadata,
                         color = colors.inkSecondary,
                         modifier = Modifier.weight(1f),

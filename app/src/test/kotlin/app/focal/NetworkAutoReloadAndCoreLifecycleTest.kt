@@ -61,6 +61,9 @@ class NetworkAutoReloadAndCoreLifecycleTest {
         )
             .allowMainThreadQueries()
             .build()
+        // Eagerly open SQLite & initialize Room's InvalidationTracker on the test thread so
+        // tearDown()'s database.close() can never race with arch_disk_io's lazy onOpen() (AB-BA deadlock).
+        database.openHelper.writableDatabase
         engine = FakeBrowserEngine()
         syncManager = SyncRelaySessionManager(
             stateStore = InMemorySyncStateStore(),
