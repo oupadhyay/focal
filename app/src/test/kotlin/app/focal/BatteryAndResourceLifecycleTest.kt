@@ -145,7 +145,7 @@ class BatteryAndResourceLifecycleTest {
         vm.openUrlInTab("https://developer.android.com")
         val session = engine.sessions.single()
 
-        vm.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE)
+        vm.onTrimMemory(BrowserSessionViewModel.TRIM_MEMORY_LEGACY_RUNNING_MODERATE)
         assertEquals(0, engine.trimMemoryCalls)
         assertEquals(1, session.trimMemoryCalls)
 

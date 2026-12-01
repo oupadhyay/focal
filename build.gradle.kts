@@ -14,8 +14,7 @@ plugins {
 subprojects {
     plugins.withId("org.jetbrains.kotlin.plugin.compose") {
         extensions.configure<ComposeCompilerGradlePluginExtension> {
-            // Enforce Compose Strong Skipping across every UI & feature module for 120Hz frame pacing
-            featureFlags.add(ComposeFeatureFlag.StrongSkipping)
+            // Strong Skipping is enabled by default in Kotlin 2.0.21+; optimize non-skipping groups for 120Hz frame pacing
             featureFlags.add(ComposeFeatureFlag.OptimizeNonSkippingGroups)
         }
     }

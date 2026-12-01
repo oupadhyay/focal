@@ -28,6 +28,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.test.core.app.ActivityScenario
@@ -80,6 +81,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -2123,6 +2125,306 @@ class FocalComposeUiHarnessTest {
         composeRule.onNodeWithText("Open in Google Play Store").performClick()
         composeRule.waitForIdle()
         assertEquals(1, menuClicks)
+    }
+
+    @Test
+    fun historyDao_observeMatchingHistory_queriesBeyondRecent200AndEscapesLikeWildcards() = kotlinx.coroutines.runBlocking {
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            composeRule.activity.applicationContext,
+            app.focal.database.FocalDatabase::class.java,
+        ).allowMainThreadQueries().build()
+        try {
+            val dao = db.historyDao()
+            val baseTime = 1_700_000_000_000L
+            // Insert 205 rows so row 0 is outside the 200-row recent window
+            dao.recordHistoryVisit(
+                url = "https://archive.example.org/ancient-needle",
+                domain = "archive.example.org",
+                title = "Ancient Needle Beyond 200",
+                visitedAtEpochMs = baseTime,
+            )
+            dao.recordHistoryVisit(
+                url = "https://shop.example.org/promo",
+                domain = "shop.example.org",
+                title = "Save 50%_off today",
+                visitedAtEpochMs = baseTime + 1_000L,
+            )
+            for (i in 2..204) {
+                dao.recordHistoryVisit(
+                    url = "https://recent$i.example.com/page",
+                    domain = "recent$i.example.com",
+                    title = "Recent Page $i",
+                    visitedAtEpochMs = baseTime + i * 1_000L,
+                )
+            }
+
+            val recent = dao.observeRecentHistory(limit = 200).first()
+            assertEquals(200, recent.size)
+            assertFalse(
+                "Row 0 should not be in the top-200 recent slice",
+                recent.any { it.url == "https://archive.example.org/ancient-needle" },
+            )
+
+            // Full-table SQLite query finds the older row beyond 200
+            val foundNeedle = dao.observeMatchingHistory(
+                app.focal.database.escapeSqlLikePattern("ancient-needle"),
+                limit = 200,
+            ).first()
+            assertEquals(1, foundNeedle.size)
+            assertEquals("Ancient Needle Beyond 200", foundNeedle.single().title)
+
+            // Wildcard characters % and _ must match literally rather than matching every row
+            val literalWildcard = dao.observeMatchingHistory(
+                app.focal.database.escapeSqlLikePattern("50%_off"),
+                limit = 200,
+            ).first()
+            assertEquals(1, literalWildcard.size)
+            assertEquals("Save 50%_off today", literalWildcard.single().title)
+
+            val nonMatchingWildcard = dao.observeMatchingHistory(
+                app.focal.database.escapeSqlLikePattern("___"),
+                limit = 200,
+            ).first()
+            assertTrue("Escaped underscores must not match ordinary titles", nonMatchingWildcard.isEmpty())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun historySheet_controlledSearch_keepsSearchInputVisibleWhenQueryHasZeroMatches() {
+        var query by mutableStateOf("nonexistent-site")
+
+        composeRule.setContent {
+            FocalTheme(darkGlass = true, isPrivateAperture = false) {
+                HistorySheet(
+                    entries = persistentListOf(),
+                    searchQuery = query,
+                    onSearchQueryChange = { query = it },
+                    hasAnyHistory = true,
+                    onOpenUrl = {},
+                    onDeleteEntry = {},
+                    onClearAllHistory = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("history_search_input").assertIsDisplayed()
+        composeRule.onNodeWithText("No matching history").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Clear search").performClick()
+        composeRule.waitForIdle()
+        assertEquals("", query)
+    }
+
+    @Test
+    fun focalBottomBar_loadProgressHairlineDoesNotShiftDomain_andScrubMirrorsInRtl() {
+        var isLoadingState by mutableStateOf(false)
+        var loadProgressState by mutableStateOf(0)
+        val rtlSteps = mutableListOf<Int>()
+
+        composeRule.setContent {
+            val scrubOffset = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl,
+            ) {
+                FocalTheme(darkGlass = true, isPrivateAperture = false) {
+                    app.focal.feature.browser.FocalBottomBar(
+                        domainOrHint = "arstechnica.com",
+                        pageUrl = "https://arstechnica.com",
+                        isHttps = true,
+                        isLoading = isLoadingState,
+                        loadProgress = loadProgressState,
+                        tabCount = 4,
+                        isPrivateAperture = false,
+                        scrubOffsetPxState = scrubOffset,
+                        onTapCenterSearch = {},
+                        onOpenTabSwitcher = {},
+                        onCloseCurrentTab = {},
+                        onOpenNewPrivateTab = {},
+                        onStepToAdjacentTab = { rtlSteps += it },
+                        onOpenPageMenu = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        val idleBounds = composeRule.onNodeWithText("arstechnica.com", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+
+        isLoadingState = true
+        loadProgressState = 48
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("load_progress_hairline", useUnmergedTree = true).assertIsDisplayed()
+        val loadingBounds = composeRule.onNodeWithText("arstechnica.com", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+
+        assertTrue(
+            "Domain text must not shift vertically when LoadProgressHairline appears (idle=${idleBounds.top}, loading=${loadingBounds.top})",
+            kotlin.math.abs(idleBounds.top - loadingBounds.top) <= 0.5f &&
+                kotlin.math.abs(idleBounds.bottom - loadingBounds.bottom) <= 0.5f,
+        )
+
+        // In RTL, dragging right advances to the next tab (+1), mirroring LTR's -1
+        composeRule.onNodeWithTag("bottom_bar_center_pill").performTouchInput {
+            swipeRight(
+                startX = width * 0.15f,
+                endX = width * 0.90f,
+                durationMillis = 120L,
+            )
+        }
+        composeRule.waitForIdle()
+        assertTrue("Expected positive step delta when swiping right in RTL, got $rtlSteps", rtlSteps.any { it > 0 })
+    }
+
+    @Test
+    fun tabSwitcherSheet_tidiedOverflow_togglesShowAllAndShowLess() {
+        val now = System.currentTimeMillis()
+        val spaces = persistentListOf(
+            SpaceEntity("personal", "Personal", "#F4725E", 0, now),
+        )
+        val activeTabs = persistentListOf(
+            TabMetadataEntity(
+                id = "active-1",
+                spaceId = "personal",
+                url = "https://example.com",
+                domain = "example.com",
+                title = "Active Tab",
+                lastActiveEpochMs = now,
+                createdAtEpochMs = now,
+            ),
+        )
+        val tidiedTabs = (1..10).map { idx ->
+            TabMetadataEntity(
+                id = "tidied-$idx",
+                spaceId = "personal",
+                url = "https://tidied$idx.example.com",
+                domain = "tidied$idx.example.com",
+                title = "Tidied Article $idx",
+                isArchived = true,
+                archivedAtEpochMs = now - idx * 3_600_000L,
+                lastActiveEpochMs = now - idx * 3_600_000L,
+                createdAtEpochMs = now - idx * 3_600_000L,
+            )
+        }.toImmutableList()
+
+        composeRule.setContent {
+            FocalTheme(darkGlass = true, isPrivateAperture = false) {
+                TabSwitcherSheet(
+                    activeTabs = activeTabs,
+                    archivedTabs = tidiedTabs,
+                    selectedTabId = "active-1",
+                    spaces = spaces,
+                    activeSpaceId = "personal",
+                    tabCountBySpace = persistentMapOf("personal" to 1),
+                    onSelectTab = {},
+                    onCloseTab = {},
+                    onRestoreArchivedTab = {},
+                    onNewSearch = {},
+                    onDone = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Tidied (10)").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("tab_switcher_toggle_all_tidied").assertIsDisplayed()
+        composeRule.onNodeWithText("Show all (10)").assertIsDisplayed()
+        assertTrue(
+            "10th tidied tab should be hidden until Show all is tapped",
+            composeRule.onAllNodesWithText("tidied10.example.com — Tidied Article 10").fetchSemanticsNodes().isEmpty(),
+        )
+
+        composeRule.onNodeWithTag("tab_switcher_toggle_all_tidied").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Show less").assertIsDisplayed()
+        assertTrue(
+            "10th tidied tab should be present once Show all is expanded",
+            composeRule.onAllNodesWithText("tidied10.example.com — Tidied Article 10").fetchSemanticsNodes().isNotEmpty(),
+        )
+
+        composeRule.onNodeWithTag("tab_switcher_toggle_all_tidied").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Show all (10)").assertIsDisplayed()
+    }
+
+    @Test
+    fun pageMenuAndSiteOverridesSheet_controlledTabState_supportsBackPopFromSiteSettingsToActions() {
+        var currentTab by mutableStateOf(app.focal.feature.reader.PageMenuTab.MENU)
+        var dismissed = false
+
+        composeRule.setContent {
+            FocalTheme(darkGlass = true, isPrivateAperture = false) {
+                PageMenuAndSiteOverridesSheet(
+                    domain = "developer.android.com",
+                    fullUrl = "https://developer.android.com/jetpack/compose",
+                    canGoBack = false,
+                    canGoForward = false,
+                    blockedCountInTab = 3L,
+                    overrides = OriginOverrides(origin = "developer.android.com"),
+                    currentTab = currentTab,
+                    onTabChange = { currentTab = it },
+                    onGoBack = {},
+                    onGoForward = {},
+                    onReload = {},
+                    onCopyCleanLink = {},
+                    onShareCleanLink = {},
+                    onSaveBookmark = {},
+                    onOpenReaderMode = {},
+                    onUpdateSiteOverrides = {},
+                    onDismiss = { dismissed = true },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Site Settings").performClick()
+        composeRule.waitForIdle()
+        assertEquals(app.focal.feature.reader.PageMenuTab.SITE_OVERRIDES, currentTab)
+        composeRule.onNodeWithText("Block Ads & Trackers").assertIsDisplayed()
+
+        // Predictive Back pops Site Settings -> Actions without dismissing sheet
+        currentTab = app.focal.feature.reader.PageMenuTab.MENU
+        composeRule.waitForIdle()
+        assertFalse(dismissed)
+        composeRule.onNodeWithText("Find in Page").assertIsDisplayed()
+    }
+
+    @Test
+    fun linkPeekSheet_fastDownwardFlingOnDragHandle_dismissesWithoutFullDistance() {
+        var dismissed = false
+        val adblock = NativeAdblockController()
+        val clean = adblock.cleanTrackingUrl("https://arstechnica.com/science/?utm_source=test")
+
+        composeRule.setContent {
+            FocalTheme(darkGlass = true, isPrivateAperture = false) {
+                LinkPeekSheet(
+                    rawUrl = "https://arstechnica.com/science/?utm_source=test",
+                    cleanedResult = clean,
+                    adblockController = adblock,
+                    onOpenInBackgroundTab = {},
+                    onExpandFullTab = {},
+                    onDismiss = { dismissed = true },
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("link_peek_drag_handle", useUnmergedTree = true).performTouchInput {
+            // Short 65dp downward flick (< 110dp distance threshold) in 40ms (~1625 dp/s > 950 dp/s)
+            val travelPx = 65f * density
+            swipeDown(
+                startY = centerY,
+                endY = centerY + travelPx,
+                durationMillis = 40L,
+            )
+        }
+        composeRule.waitForIdle()
+        assertTrue("Fast downward flick on LinkPeekSheet grabber should dismiss", dismissed)
     }
 
     @Test

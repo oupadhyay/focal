@@ -17,7 +17,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,6 +51,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.focal.design.FocalGlyphs
 import app.focal.design.FocalMotion
@@ -125,6 +126,9 @@ fun FocalBottomBar(
     val latestOnTapSearch = rememberUpdatedState(onTapCenterSearch)
     val latestOnStepTab = rememberUpdatedState(onStepToAdjacentTab)
     val latestTabCount = rememberUpdatedState(tabCount)
+    val latestRtlSign = rememberUpdatedState(
+        if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1,
+    )
 
     var showTabQuickMenu by remember { mutableStateOf(false) }
     var scrubSettleJob by remember { mutableStateOf<Job?>(null) }
@@ -234,6 +238,7 @@ fun FocalBottomBar(
             modifier = Modifier
                 .weight(1f)
                 .height(48.dp)
+                .testTag("bottom_bar_center_pill")
                 .shadow(
                     elevation = 14.dp,
                     shape = CircleShape,
@@ -328,7 +333,7 @@ fun FocalBottomBar(
                                         scrubOffsetPxState.floatValue = totalDx * 0.42f
                                         val targetSteps = (totalDx / tabCrossingStepPx).toInt()
                                         if (targetSteps != emittedSteps) {
-                                            val stepDelta = emittedSteps - targetSteps
+                                            val stepDelta = (emittedSteps - targetSteps) * latestRtlSign.value
                                             emittedSteps = targetSteps
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             latestOnStepTab.value(stepDelta)
@@ -351,7 +356,7 @@ fun FocalBottomBar(
                                     } else {
                                         1
                                     }
-                                    val stepDelta = if (vx > 0f) -stepMagnitude else stepMagnitude
+                                    val stepDelta = (if (vx > 0f) -stepMagnitude else stepMagnitude) * latestRtlSign.value
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     latestOnStepTab.value(stepDelta)
                                 }
@@ -387,55 +392,54 @@ fun FocalBottomBar(
                     }
                 },
         ) {
-            Column(
+            Row(
                 modifier = Modifier.padding(horizontal = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    if (!isPrivateAperture && domainOrHint.isNotBlank()) {
-                        SiteFavicon(
-                            urlOrDomain = pageUrl.ifBlank { domainOrHint },
-                            liveBitmap = favicon,
-                            allowNetworkFetch = true,
-                            size = 16.dp,
-                            cornerRadius = 4.dp,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (isPrivateAperture) FocalGlyphs.Aperture else FocalGlyphs.Search,
-                            contentDescription = if (isPrivateAperture) "Private mode" else null,
-                            tint = colors.inkSecondary,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                    if (domainOrHint.isNotBlank() && !isHttps) {
-                        Icon(
-                            imageVector = FocalGlyphs.Unlocked,
-                            contentDescription = "Not secure",
-                            tint = colors.inkSecondary,
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
-                    Text(
-                        text = domainOrHint.ifBlank { "Search or enter address" },
-                        style = typography.urlDomainPill,
-                        color = if (domainOrHint.isBlank()) colors.inkSecondary else colors.inkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                if (!isPrivateAperture && domainOrHint.isNotBlank()) {
+                    SiteFavicon(
+                        urlOrDomain = pageUrl.ifBlank { domainOrHint },
+                        liveBitmap = favicon,
+                        allowNetworkFetch = true,
+                        size = 16.dp,
+                        cornerRadius = 4.dp,
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isPrivateAperture) FocalGlyphs.Aperture else FocalGlyphs.Search,
+                        contentDescription = if (isPrivateAperture) "Private mode" else null,
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
-
-                // Isolated sub-composable collecting volatile loadProgress so root/bar never recomposes
-                LoadProgressHairline(
-                    isLoading = isLoading,
-                    fallbackProgress = loadProgress,
-                    telemetryFlow = telemetryFlow,
+                if (domainOrHint.isNotBlank() && !isHttps) {
+                    Icon(
+                        imageVector = FocalGlyphs.Unlocked,
+                        contentDescription = "Not secure",
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+                Text(
+                    text = domainOrHint.ifBlank { "Search or enter address" },
+                    style = typography.urlDomainPill,
+                    color = if (domainOrHint.isBlank()) colors.inkSecondary else colors.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+
+            // Isolated sub-composable collecting volatile loadProgress overlaid at the bottom edge
+            // so domain text never shifts vertically when loading starts or finishes.
+            LoadProgressHairline(
+                isLoading = isLoading,
+                fallbackProgress = loadProgress,
+                telemetryFlow = telemetryFlow,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+            )
         }
 
         // 3. Right Capsule: Page Menu & Site Overrides (`48.dp` circular glass pill)
@@ -469,6 +473,7 @@ private fun LoadProgressHairline(
     isLoading: Boolean,
     fallbackProgress: Int,
     telemetryFlow: StateFlow<EngineTelemetryState>?,
+    modifier: Modifier = Modifier,
 ) {
     val progressFlow = remember(telemetryFlow) {
         telemetryFlow?.map { it.loadProgress }?.distinctUntilChanged()
@@ -480,12 +485,12 @@ private fun LoadProgressHairline(
     if (isLoading && progress in 1..99) {
         val colors = FocalTheme.colors
         Box(
-            modifier = Modifier
-                .padding(top = 3.dp)
+            modifier = modifier
                 .fillMaxWidth((progress / 100f).coerceIn(0.08f, 1f))
                 .height(1.5.dp)
                 .clip(CircleShape)
-                .background(colors.inkPrimary.copy(alpha = 0.65f)),
+                .background(colors.inkPrimary.copy(alpha = 0.65f))
+                .testTag("load_progress_hairline"),
         )
     }
 }

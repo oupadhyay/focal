@@ -13,7 +13,8 @@ import android.webkit.WebViewClient
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,9 +43,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextDecoration
@@ -145,7 +150,7 @@ fun LinkPeekSheet(
                     onDismiss = onDismiss,
                 )
             }
-            isImageOnly && normalizedImageUrl != null -> {
+            isImageOnly -> {
                 ImageOnlyContextCard(
                     imageUrl = normalizedImageUrl,
                     onSaveImage = onSaveImage,
@@ -614,62 +619,96 @@ private fun LiveLinkPeekContent(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // Drag Handle Header (Flick down to dismiss, pull up to promote)
+                val handleCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .testTag("link_peek_drag_handle")
+                        .onGloballyPositioned { handleCoordsRef[0] = it }
                         .pointerInput(cleanedResult.cleanUrl, gestureLease) {
-                            var dragLeaseToken: GestureLeaseToken? = null
-                            try {
-                                detectVerticalDragGestures(
-                                    onDragStart = {
-                                        dragLeaseToken = gestureLease?.tryAcquire(GestureLeaseOwner.SHEET_DRAG)
-                                    },
-                                    onDragEnd = {
-                                        val stillValid = gestureLease == null || gestureLease.isValid(dragLeaseToken)
-                                        gestureLease?.release(dragLeaseToken)
-                                        dragLeaseToken = null
-                                        val dragged = verticalDragPx
-                                        verticalDragPx = 0f
+                            val touchSlopPx = viewConfiguration.touchSlop
+                            val distanceThreshold = 110.dp.toPx()
+                            val flingThreshold = 950.dp.toPx()
+                            val minFlingTravel = 24.dp.toPx()
+                            val maxSettleVel = 2000.dp.toPx()
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val velocityTracker = VelocityTracker()
+                                val startRootY = handleCoordsRef[0]?.localToRoot(down.position)?.y ?: down.position.y
+                                velocityTracker.addPosition(down.uptimeMillis, Offset(0f, 0f))
+                                var dragStarted = false
+                                var dragLeaseToken: GestureLeaseToken? = null
+                                var preempted = false
+                                var currentDy = 0f
+
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                            ?: event.changes.firstOrNull()
+                                            ?: break
+                                        val rootY = handleCoordsRef[0]?.localToRoot(change.position)?.y ?: change.position.y
+                                        val dy = rootY - startRootY
+
+                                        if (!change.pressed) {
+                                            break
+                                        }
+
+                                        if (!dragStarted && abs(dy) > touchSlopPx) {
+                                            val token = gestureLease?.tryAcquire(GestureLeaseOwner.SHEET_DRAG)
+                                            if (gestureLease != null && token == null) {
+                                                preempted = true
+                                                break
+                                            }
+                                            dragLeaseToken = token
+                                            dragStarted = true
+                                        }
+
+                                        if (dragStarted) {
+                                            if (gestureLease != null && !gestureLease.isValid(dragLeaseToken)) {
+                                                preempted = true
+                                                verticalDragPx = 0f
+                                                break
+                                            }
+                                            change.consume()
+                                            currentDy = dy
+                                            verticalDragPx = dy
+                                            velocityTracker.addPosition(change.uptimeMillis, Offset(0f, dy))
+                                        }
+                                    }
+
+                                    val stillValid = !preempted &&
+                                        (gestureLease == null || gestureLease.isValid(dragLeaseToken))
+                                    val dragged = currentDy
+                                    val vy = if (dragStarted) velocityTracker.calculateVelocity().y else 0f
+                                    verticalDragPx = 0f
+
+                                    if (dragStarted) {
                                         when {
-                                            stillValid && dragged > 110.dp.toPx() -> onDismiss()
-                                            stillValid && dragged < -110.dp.toPx() -> onExpandFullTab(cleanedResult.cleanUrl)
+                                            stillValid && (
+                                                dragged > distanceThreshold ||
+                                                    (vy > flingThreshold && dragged > minFlingTravel)
+                                                ) -> onDismiss()
+                                            stillValid && (
+                                                dragged < -distanceThreshold ||
+                                                    (vy < -flingThreshold && dragged < -minFlingTravel)
+                                                ) -> onExpandFullTab(cleanedResult.cleanUrl)
                                             abs(dragged) > 1f -> {
                                                 dragSettleScope.launch {
                                                     dragSettleAnim.snapTo(dragged)
                                                     dragSettleAnim.animateTo(
                                                         targetValue = 0f,
                                                         animationSpec = FocalMotion.linkPeekSpring(),
+                                                        initialVelocity = vy.coerceIn(-maxSettleVel, maxSettleVel),
                                                     )
                                                 }
                                             }
                                         }
-                                    },
-                                    onDragCancel = {
-                                        gestureLease?.release(dragLeaseToken)
-                                        dragLeaseToken = null
-                                        val dragged = verticalDragPx
-                                        verticalDragPx = 0f
-                                        if (abs(dragged) > 1f) {
-                                            dragSettleScope.launch {
-                                                dragSettleAnim.snapTo(dragged)
-                                                dragSettleAnim.animateTo(
-                                                    targetValue = 0f,
-                                                    animationSpec = FocalMotion.linkPeekSpring(),
-                                                )
-                                            }
-                                        }
-                                    },
-                                    onVerticalDrag = { change, dragAmount ->
-                                        if (gestureLease != null && !gestureLease.isValid(dragLeaseToken)) {
-                                            verticalDragPx = 0f
-                                            return@detectVerticalDragGestures
-                                        }
-                                        change.consume()
-                                        verticalDragPx += dragAmount
-                                    },
-                                )
-                            } finally {
-                                gestureLease?.release(dragLeaseToken)
+                                    }
+                                } finally {
+                                    verticalDragPx = 0f
+                                    gestureLease?.release(dragLeaseToken)
+                                }
                             }
                         }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -783,8 +822,6 @@ private fun LinkPeekWebPreview(
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = false
-                databaseEnabled = false
-                saveFormData = false
                 allowFileAccess = false
                 allowContentAccess = false
                 @Suppress("DEPRECATION")
@@ -1094,7 +1131,7 @@ private fun SecondaryLinkActionsRow(
                     modifier = Modifier.weight(1f),
                 )
             }
-            if (showSaveImage && imageUrl != null && onSaveImage != null) {
+            if (showSaveImage) {
                 FocalActionTile(
                     label = "Save Image",
                     icon = FocalGlyphs.Download,

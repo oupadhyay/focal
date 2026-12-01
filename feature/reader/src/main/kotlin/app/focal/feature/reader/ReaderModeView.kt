@@ -410,6 +410,8 @@ fun PageMenuAndSiteOverridesSheet(
     translationStatus: PageTranslationStatus = PageTranslationStatus(),
     isCurrentPageBookmarked: Boolean = false,
     initialTab: PageMenuTab = PageMenuTab.MENU,
+    currentTab: PageMenuTab? = null,
+    onTabChange: ((PageMenuTab) -> Unit)? = null,
     onGoBack: () -> Unit,
     onGoForward: () -> Unit,
     onReload: () -> Unit,
@@ -436,7 +438,12 @@ fun PageMenuAndSiteOverridesSheet(
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
     val sheetGlassTint = rememberUpdatedState(colors.effectiveSheetGlass)
-    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
+    var internalActiveTab by remember(initialTab) { mutableStateOf(initialTab) }
+    val activeTab = currentTab ?: internalActiveTab
+    val selectTab: (PageMenuTab) -> Unit = { next ->
+        internalActiveTab = next
+        onTabChange?.invoke(next)
+    }
 
     val cleanUrl = fullUrl.takeIf { it.isNotBlank() && it != "about:blank" }.orEmpty()
     val hasActivePage = domain.isNotBlank() || cleanUrl.isNotBlank()
@@ -562,7 +569,7 @@ fun PageMenuAndSiteOverridesSheet(
                                 .weight(1f)
                                 .clip(CircleShape)
                                 .background(if (selected) colors.surfacePillActive else Color.Transparent)
-                                .clickable { activeTab = tab }
+                                .clickable { selectTab(tab) }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {

@@ -159,6 +159,9 @@ fun HistorySheet(
     onDeleteEntry: (String) -> Unit,
     onClearAllHistory: () -> Unit,
     onDismiss: () -> Unit,
+    searchQuery: String? = null,
+    onSearchQueryChange: ((String) -> Unit)? = null,
+    hasAnyHistory: Boolean = entries.isNotEmpty(),
     modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
@@ -169,10 +172,19 @@ fun HistorySheet(
     var internalDismissDragPx by remember { mutableFloatStateOf(0f) }
     val dismissSettleScope = rememberCoroutineScope()
     val dismissSettleAnim = remember { Animatable(0f) }
-    var searchQuery by remember { mutableStateOf("") }
+    var internalSearchQuery by remember { mutableStateOf("") }
+    val activeSearchQuery = searchQuery ?: internalSearchQuery
+    val updateSearchQuery: (String) -> Unit = { next ->
+        if (onSearchQueryChange != null) {
+            onSearchQueryChange(next)
+        } else {
+            internalSearchQuery = next
+        }
+    }
+    val hasHistoryOrQuery = hasAnyHistory || entries.isNotEmpty() || activeSearchQuery.isNotEmpty()
 
-    val filteredEntries = remember(entries, searchQuery) {
-        HistoryDayGrouper.filterEntries(entries, searchQuery)
+    val filteredEntries = remember(entries, activeSearchQuery) {
+        HistoryDayGrouper.filterEntries(entries, activeSearchQuery)
     }
     val groupedSections = remember(filteredEntries) {
         HistoryDayGrouper.groupEntries(filteredEntries)
@@ -302,12 +314,15 @@ fun HistorySheet(
                         )
                     }
 
-                    if (entries.isNotEmpty()) {
+                    if (hasAnyHistory || entries.isNotEmpty()) {
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(colors.surfacePillSubtle)
-                                .clickable(onClick = onClearAllHistory)
+                                .clickable {
+                                    updateSearchQuery("")
+                                    onClearAllHistory()
+                                }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Text(
@@ -319,8 +334,8 @@ fun HistorySheet(
                     }
                 }
 
-                // Compact inline search field filtering local history by title/domain/URL
-                if (entries.isNotEmpty()) {
+                // Compact inline search field querying local history by title/domain/URL
+                if (hasHistoryOrQuery) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -340,7 +355,7 @@ fun HistorySheet(
                             modifier = Modifier.weight(1f),
                             contentAlignment = Alignment.CenterStart,
                         ) {
-                            if (searchQuery.isEmpty()) {
+                            if (activeSearchQuery.isEmpty()) {
                                 Text(
                                     text = "Search history…",
                                     style = typography.bodyCompact,
@@ -350,22 +365,24 @@ fun HistorySheet(
                                 )
                             }
                             BasicTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
+                                value = activeSearchQuery,
+                                onValueChange = updateSearchQuery,
                                 singleLine = true,
                                 textStyle = typography.bodyCompact.copy(color = colors.inkPrimary),
                                 cursorBrush = SolidColor(colors.inkPrimary),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("history_search_input"),
                             )
                         }
-                        if (searchQuery.isNotEmpty()) {
+                        if (activeSearchQuery.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
                                     .size(20.dp)
                                     .clip(CircleShape)
                                     .background(colors.surfacePillSubtle)
-                                    .clickable { searchQuery = "" },
+                                    .clickable { updateSearchQuery("") },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
@@ -385,7 +402,7 @@ fun HistorySheet(
                         .fillMaxWidth()
                         .heightIn(max = 460.dp),
                 ) {
-                    if (entries.isEmpty()) {
+                    if (!hasAnyHistory && entries.isEmpty() && activeSearchQuery.isBlank()) {
                         item(key = "history_empty", contentType = "empty_state") {
                             FocalGroupedCard {
                                 Column(

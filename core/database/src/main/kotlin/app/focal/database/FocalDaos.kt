@@ -249,6 +249,21 @@ interface HistoryDao {
     @Query("SELECT * FROM history_entries ORDER BY visitedAtEpochMs DESC LIMIT :limit")
     fun observeRecentHistory(limit: Int = 200): Flow<List<HistoryEntryEntity>>
 
+    @Query(
+        """
+        SELECT * FROM history_entries
+        WHERE title LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           OR domain LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+           OR url LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+        ORDER BY visitedAtEpochMs DESC
+        LIMIT :limit
+        """,
+    )
+    fun observeMatchingHistory(
+        escapedQuery: String,
+        limit: Int = 200,
+    ): Flow<List<HistoryEntryEntity>>
+
     @Query("SELECT * FROM history_entries WHERE url = :url LIMIT 1")
     suspend fun getByUrl(url: String): HistoryEntryEntity?
 
@@ -303,3 +318,12 @@ interface DownloadRecordDao {
     @Query("DELETE FROM download_records")
     suspend fun clearAll()
 }
+
+/**
+ * Escapes SQLite `LIKE` wildcard characters (`\`, `%`, `_`) so literal user search queries
+ * cannot match unintended rows when bound to a `LIKE ... ESCAPE '\'` clause.
+ */
+fun escapeSqlLikePattern(raw: String): String =
+    raw.replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")

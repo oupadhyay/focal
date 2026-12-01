@@ -676,14 +676,14 @@ class BrowserSessionViewModel(
         val targetCap = when {
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> 1
             level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> 2
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> 2
+            level >= TRIM_MEMORY_LEGACY_RUNNING_LOW -> 2
             else -> MAX_LIVE_WEBVIEW_SESSIONS
         }
         hibernateExcessBackgroundSessions(
             keepTabId = _selectedTabId.value,
             maxLiveCount = targetCap,
         )
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= TRIM_MEMORY_LEGACY_RUNNING_LOW) {
             FaviconCache.trimMemory()
             val activeId = _selectedTabId.value
             synchronized(previewLock) {
@@ -2060,6 +2060,10 @@ class BrowserSessionViewModel(
         private const val UNDO_CLOSE_TAB_TIMEOUT_MS = 4_500L
         private const val RENDERER_CRASH_LOOP_WINDOW_MS = 60_000L
         const val PAGE_LOADED_PREVIEW_THROTTLE_MS = 15_000L
+        // Numeric equivalents of legacy pre-API 34 foreground trim constants so API 29–33 devices
+        // still reclaim background sessions & bitmap caches without compileSdk 35 deprecation warnings.
+        internal const val TRIM_MEMORY_LEGACY_RUNNING_MODERATE = 5
+        internal const val TRIM_MEMORY_LEGACY_RUNNING_LOW = 10
 
         fun factory(app: FocalApplication): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {

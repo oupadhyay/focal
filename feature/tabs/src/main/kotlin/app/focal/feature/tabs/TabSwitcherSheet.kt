@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -592,9 +594,16 @@ fun TabSwitcherSheet(
                     var confirmingClearAllTidied by remember(archiveExpanded, archivedTabs.size) {
                         mutableStateOf(false)
                     }
+                    var showAllArchivedTabs by remember { mutableStateOf(false) }
                     LaunchedEffect(archivedTabs.isEmpty()) {
                         if (archivedTabs.isEmpty()) {
                             archiveExpanded = false
+                            showAllArchivedTabs = false
+                        }
+                    }
+                    LaunchedEffect(archiveExpanded, archivedTabs.size) {
+                        if (!archiveExpanded || archivedTabs.size <= 8) {
+                            showAllArchivedTabs = false
                         }
                     }
                     LaunchedEffect(confirmingClearAllTidied) {
@@ -654,6 +663,7 @@ fun TabSwitcherSheet(
                                                     if (confirmingClearAllTidied) {
                                                         confirmingClearAllTidied = false
                                                         archiveExpanded = false
+                                                        showAllArchivedTabs = false
                                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                         onClearAllArchivedTabs()
                                                     } else {
@@ -675,70 +685,106 @@ fun TabSwitcherSheet(
                                             )
                                         }
                                     }
-                                    archivedTabs.take(8).forEach { archived ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
+                                    val visibleArchivedTabs = if (showAllArchivedTabs) {
+                                        archivedTabs
+                                    } else {
+                                        archivedTabs.take(8)
+                                    }
+                                    val tidiedListScrollState = rememberScrollState()
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (showAllArchivedTabs) {
+                                                    Modifier
+                                                        .heightIn(max = 260.dp)
+                                                        .verticalScroll(tidiedListScrollState)
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        visibleArchivedTabs.forEach { archived ->
                                             Row(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { onRestoreArchivedTab(archived.id) }
-                                                    .padding(vertical = 4.dp, horizontal = 4.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                SiteFavicon(
-                                                    urlOrDomain = archived.url.ifBlank { archived.domain },
-                                                    allowNetworkFetch = true,
-                                                    size = 16.dp,
-                                                    cornerRadius = 4.dp,
-                                                )
-                                                Text(
-                                                    text = "${archived.domain.ifBlank { archived.url }} — ${archived.title}",
-                                                    style = typography.captionMetadata,
-                                                    color = colors.inkSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                Text(
-                                                    text = "Restore",
-                                                    style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
-                                                    color = colors.inkPrimary,
-                                                )
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(28.dp)
-                                                    .clip(CircleShape)
-                                                    .testTag("tab_switcher_delete_tidied_${archived.id}")
-                                                    .clickable(
-                                                        role = androidx.compose.ui.semantics.Role.Button,
-                                                    ) {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        onDeleteArchivedTab(archived.id)
-                                                    },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = FocalGlyphs.Close,
-                                                    contentDescription = "Remove tidied tab",
-                                                    tint = colors.inkFaint,
-                                                    modifier = Modifier.size(12.dp),
-                                                )
+                                                Row(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable { onRestoreArchivedTab(archived.id) }
+                                                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    SiteFavicon(
+                                                        urlOrDomain = archived.url.ifBlank { archived.domain },
+                                                        allowNetworkFetch = true,
+                                                        size = 16.dp,
+                                                        cornerRadius = 4.dp,
+                                                    )
+                                                    Text(
+                                                        text = "${archived.domain.ifBlank { archived.url }} — ${archived.title}",
+                                                        style = typography.captionMetadata,
+                                                        color = colors.inkSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Text(
+                                                        text = "Restore",
+                                                        style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
+                                                        color = colors.inkPrimary,
+                                                    )
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .testTag("tab_switcher_delete_tidied_${archived.id}")
+                                                        .clickable(
+                                                            role = androidx.compose.ui.semantics.Role.Button,
+                                                        ) {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            onDeleteArchivedTab(archived.id)
+                                                        },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = FocalGlyphs.Close,
+                                                        contentDescription = "Remove tidied tab",
+                                                        tint = colors.inkFaint,
+                                                        modifier = Modifier.size(12.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                     if (archivedTabs.size > 8) {
-                                        Text(
-                                            text = "+${archivedTabs.size - 8} more tidied",
-                                            style = typography.captionMetadata,
-                                            color = colors.inkFaint,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .testTag("tab_switcher_toggle_all_tidied")
+                                                .clickable(
+                                                    role = androidx.compose.ui.semantics.Role.Button,
+                                                ) {
+                                                    showAllArchivedTabs = !showAllArchivedTabs
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(
+                                                text = if (showAllArchivedTabs) {
+                                                    "Show less"
+                                                } else {
+                                                    "Show all (${archivedTabs.size})"
+                                                },
+                                                style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
+                                                color = colors.inkSecondary,
+                                            )
+                                        }
                                     }
                                 }
                             }

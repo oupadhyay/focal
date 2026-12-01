@@ -282,7 +282,6 @@ class WarmWebViewPool(
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                databaseEnabled = true
                 allowFileAccess = false
                 allowContentAccess = false
                 @Suppress("DEPRECATION")

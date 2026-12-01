@@ -59,6 +59,18 @@ class FocalDatabaseTest {
             override fun observeRecentHistory(limit: Int): Flow<List<HistoryEntryEntity>> =
                 flowOf(entriesByUrl.values.sortedByDescending { it.visitedAtEpochMs }.take(limit))
 
+            override fun observeMatchingHistory(escapedQuery: String, limit: Int): Flow<List<HistoryEntryEntity>> =
+                flowOf(
+                    entriesByUrl.values
+                        .filter {
+                            it.title.contains(escapedQuery, ignoreCase = true) ||
+                                it.domain.contains(escapedQuery, ignoreCase = true) ||
+                                it.url.contains(escapedQuery, ignoreCase = true)
+                        }
+                        .sortedByDescending { it.visitedAtEpochMs }
+                        .take(limit),
+                )
+
             override suspend fun getByUrl(url: String): HistoryEntryEntity? = entriesByUrl[url]
 
             override suspend fun upsert(entry: HistoryEntryEntity) {
@@ -98,6 +110,13 @@ class FocalDatabaseTest {
         assertEquals(2, second.visitCount)
         assertEquals("Ars Technica", second.title)
         assertEquals(1_700_000_005_000L, second.visitedAtEpochMs)
+    }
+
+    @Test
+    fun escapeSqlLikePattern_escapesBackslashPercentAndUnderscore() {
+        assertEquals("kotlin", escapeSqlLikePattern("kotlin"))
+        assertEquals("""50\%\_off\\deal""", escapeSqlLikePattern("""50%_off\deal"""))
+        assertEquals("""\%\_\\""", escapeSqlLikePattern("""%_\"""))
     }
 
     private fun captureMigrationSql(block: (SupportSQLiteDatabase) -> Unit): List<String> {

@@ -362,12 +362,22 @@ class FocalEmulatorVerificationTest {
         SystemClock.sleep(300L)
         captureEmulatorScreenshot("07_emulator_site_settings.png")
 
-        // Dismiss Page Menu via Android Back dispatcher and verify clean return to WebView
+        // First Back pops Site Settings tab -> Actions tab inside Page Menu
         composeRule.runOnIdle {
             composeRule.activity.onBackPressedDispatcher.onBackPressed()
         }
         composeRule.waitUntil(timeoutMillis = 8_000L) {
-            composeRule.onAllNodesWithText("Block Ads & Trackers").fetchSemanticsNodes().isEmpty()
+            composeRule.onAllNodesWithText("Block Ads & Trackers").fetchSemanticsNodes().isEmpty() &&
+                composeRule.onAllNodesWithText("Translate Page").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Translate Page").assertIsDisplayed()
+
+        // Second Back dismisses Page Menu cleanly back to live WebView
+        composeRule.runOnIdle {
+            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        }
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithText("Translate Page").fetchSemanticsNodes().isEmpty()
         }
         composeRule.onNodeWithText("example.com").assertIsDisplayed()
 
