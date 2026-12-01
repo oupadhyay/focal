@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.view.PixelCopy
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.Closeable
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -43,6 +45,7 @@ class AdaptiveGlassController(
         const val SAMPLE_GRID_SIZE: Int = 16
         const val SAMPLE_THROTTLE_MS: Long = 650L
         const val HIDDEN_BAR_SKIP_THRESHOLD: Float = 0.70f
+        private const val CLOSE_QUIT_FALLBACK_MS: Long = 500L
 
         /** Switch from Light Alabaster Glass -> Dark Smoked OLED Glass at or below `0.44f`. */
         const val LIGHT_TO_DARK_THRESHOLD: Float = 0.44f
@@ -263,7 +266,7 @@ class AdaptiveGlassController(
     }
 
     private data class PendingSampleRequest(
-        val window: Window,
+        val windowRef: WeakReference<Window>,
         val rect: Rect,
     )
 
@@ -283,8 +286,10 @@ class AdaptiveGlassController(
     ).apply { start() }
 
     private val samplerHandler = Handler(samplerThread.looper)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
-    // Pre-allocated 16x16 bitmap and scratch arrays used exclusively on samplerThread (zero per-frame allocs)
+    // Pre-allocated 16x16 bitmap (~1 KB, GC'd safely after SurfaceFlinger/RenderThread finishes)
+    // and scratch arrays used exclusively on samplerThread (zero per-frame allocations).
     private val sampleBitmap: Bitmap = Bitmap.createBitmap(
         SAMPLE_GRID_SIZE,
         SAMPLE_GRID_SIZE,
@@ -297,20 +302,33 @@ class AdaptiveGlassController(
     private val blueScratch = IntArray(SAMPLE_GRID_SIZE * SAMPLE_GRID_SIZE)
     private val inFlight = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
+    private val samplerThreadQuit = AtomicBoolean(false)
     private val pendingPrioritySample = AtomicReference<PendingSampleRequest?>(null)
 
     @Volatile
     private var lastSampleElapsedMs: Long = 0L
 
     /**
-     * Throttled `250ms` sample trigger invoked during 120Hz page scrolling.
+     * Cheap lock-free gate allowing scroll callers to short-circuit before computing or allocating
+     * a sampling [Rect] on throttled 120Hz scroll frames.
+     */
+    fun canSampleOnScrollNow(): Boolean {
+        if (closed.get() || inFlight.get()) return false
+        val last = lastSampleElapsedMs
+        if (last == 0L) return true
+        return (SystemClock.elapsedRealtime() - last) >= SAMPLE_THROTTLE_MS
+    }
+
+    /**
+     * Throttled sample trigger invoked during 120Hz page scrolling.
      */
     fun onViewportScrolled(
         window: Window?,
         unobstructedSampleRectPx: Rect,
     ) {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastSampleElapsedMs < SAMPLE_THROTTLE_MS) return
+        val last = lastSampleElapsedMs
+        if (last != 0L && now - last < SAMPLE_THROTTLE_MS) return
         requestSampleInternal(
             window = window,
             sampleRect = unobstructedSampleRectPx,
@@ -322,7 +340,7 @@ class AdaptiveGlassController(
     /**
      * Priority sample trigger invoked on page navigation commit, `onPageFinished` settle,
      * tab switch, theme override change, or modal overlay dismissal. If a previous `PixelCopy`
-     * is still in flight, queues the latest request so it executes immediately upon completion.
+     * is still in flight, queues the latest request so it executes on the main thread upon completion.
      */
     fun onNavigationCommitted(
         window: Window?,
@@ -380,8 +398,14 @@ class AdaptiveGlassController(
         val rectCopy = Rect(sampleRect)
         if (!inFlight.compareAndSet(false, true)) {
             if (queueIfBusy) {
-                pendingPrioritySample.set(PendingSampleRequest(window, rectCopy))
+                pendingPrioritySample.set(PendingSampleRequest(WeakReference(window), rectCopy))
             }
+            return
+        }
+
+        if (closed.get()) {
+            inFlight.set(false)
+            quitSamplerThreadOnce()
             return
         }
 
@@ -423,14 +447,23 @@ class AdaptiveGlassController(
                         }
                     } finally {
                         inFlight.set(false)
-                        val queued = pendingPrioritySample.getAndSet(null)
-                        if (queued != null && !closed.get()) {
-                            requestSampleInternal(
-                                window = queued.window,
-                                sampleRect = queued.rect,
-                                timestampMs = SystemClock.elapsedRealtime(),
-                                queueIfBusy = false,
-                            )
+                        if (closed.get()) {
+                            quitSamplerThreadOnce()
+                        } else {
+                            val queued = pendingPrioritySample.getAndSet(null)
+                            val queuedWindow = queued?.windowRef?.get()
+                            if (queued != null && queuedWindow != null && !closed.get()) {
+                                mainHandler.post {
+                                    if (!closed.get()) {
+                                        requestSampleInternal(
+                                            window = queuedWindow,
+                                            sampleRect = queued.rect,
+                                            timestampMs = SystemClock.elapsedRealtime(),
+                                            queueIfBusy = false,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 },
@@ -439,17 +472,30 @@ class AdaptiveGlassController(
         } catch (_: RuntimeException) {
             // Surface may not yet be backed by hardware memory or may be mid-transition
             inFlight.set(false)
+            if (closed.get()) {
+                quitSamplerThreadOnce()
+            }
+        }
+    }
+
+    private fun quitSamplerThreadOnce() {
+        if (samplerThreadQuit.compareAndSet(false, true)) {
+            samplerHandler.removeCallbacksAndMessages(null)
+            samplerThread.quitSafely()
         }
     }
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             pendingPrioritySample.set(null)
-            samplerHandler.post {
-                if (!sampleBitmap.isRecycled) {
-                    sampleBitmap.recycle()
+            if (!inFlight.get()) {
+                quitSamplerThreadOnce()
+            } else {
+                // Safety fallback in case the Window surface tears down without delivering the callback
+                samplerHandler.postDelayed({ quitSamplerThreadOnce() }, CLOSE_QUIT_FALLBACK_MS)
+                if (!inFlight.get()) {
+                    quitSamplerThreadOnce()
                 }
-                samplerThread.quitSafely()
             }
         }
     }

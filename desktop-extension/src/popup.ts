@@ -12,7 +12,15 @@ import type {
   BridgeUiState,
 } from "./background.js";
 import type { SpaceId } from "./crypto.js";
+import { DEFAULT_RELAY_BASE_URL } from "./sync-client.js";
 import { extractDisplayDomain, isShareableHttpUrl } from "./url-cleaner.js";
+
+const CUSTOM_RELAY_WARNING_TEXT =
+  "Custom relay server specified in pairing link — verify before pairing";
+
+function normalizeRelayOrigin(url: string): string {
+  return url.trim().replace(/\/+$/, "").toLowerCase();
+}
 
 interface ActiveTabSnapshot {
   url: string | null;
@@ -36,6 +44,8 @@ const unpairBtn = getElement<HTMLButtonElement>("unpair-btn");
 const pairingView = getElement<HTMLElement>("pairing-view");
 const pairingForm = getElement<HTMLFormElement>("pairing-form");
 const pairingUriInput = getElement<HTMLInputElement>("pairing-uri-input");
+const relayDisclosure = getElement<HTMLDetailsElement>("relay-disclosure");
+const relayWarning = getElement<HTMLElement>("relay-warning");
 const relayUrlInput = getElement<HTMLInputElement>("relay-url-input");
 const sasPreviewBadge = getElement<HTMLElement>("sas-preview-badge");
 const sasPreviewText = getElement<HTMLElement>("sas-preview-text");
@@ -299,12 +309,18 @@ function renderUi(state: BridgeUiState): void {
   renderSpacesSection(state);
 }
 
+let previewRequestSeq = 0;
+
 // Live SAS verification preview on Pairing URI input
 pairingUriInput.addEventListener("input", () => {
   showErrorBanner(pairingError, null);
+  const requestSeq = ++previewRequestSeq;
   const candidateUri = pairingUriInput.value.trim();
   if (candidateUri.length === 0) {
     sasPreviewBadge.classList.add("hidden");
+    relayUrlInput.value = DEFAULT_RELAY_BASE_URL;
+    showErrorBanner(relayWarning, null);
+    relayDisclosure.open = false;
     return;
   }
 
@@ -313,14 +329,30 @@ pairingUriInput.addEventListener("input", () => {
       type: "PREVIEW_PAIRING_URI",
       uri: candidateUri,
     });
+    if (requestSeq !== previewRequestSeq) {
+      return;
+    }
     if (res.ok && "preview" in res) {
       sasPreviewText.textContent = res.preview.sas;
       sasPreviewBadge.classList.remove("hidden");
       if (res.preview.relayUrl) {
         relayUrlInput.value = res.preview.relayUrl;
+        const isCustomRelay =
+          normalizeRelayOrigin(res.preview.relayUrl) !==
+          normalizeRelayOrigin(DEFAULT_RELAY_BASE_URL);
+        if (isCustomRelay) {
+          relayDisclosure.open = true;
+          showErrorBanner(relayWarning, CUSTOM_RELAY_WARNING_TEXT);
+        } else {
+          showErrorBanner(relayWarning, null);
+        }
+      } else {
+        relayUrlInput.value = DEFAULT_RELAY_BASE_URL;
+        showErrorBanner(relayWarning, null);
       }
     } else {
       sasPreviewBadge.classList.add("hidden");
+      showErrorBanner(relayWarning, null);
     }
   })();
 });
@@ -346,6 +378,9 @@ pairingForm.addEventListener("submit", (event) => {
       }
       if ("state" in res) {
         pairingUriInput.value = "";
+        relayUrlInput.value = DEFAULT_RELAY_BASE_URL;
+        showErrorBanner(relayWarning, null);
+        relayDisclosure.open = false;
         sasPreviewBadge.classList.add("hidden");
         renderUi(res.state);
       }

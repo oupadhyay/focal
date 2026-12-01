@@ -1,6 +1,7 @@
 package app.focal
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Context
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -16,8 +17,9 @@ import android.os.CancellationSignal
 object FocalBiometricLock {
 
     fun isDeviceAuthenticationAvailable(context: Context): Boolean {
-        val manager = context.getSystemService(BiometricManager::class.java) ?: return false
+        val manager = context.getSystemService(BiometricManager::class.java)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (manager == null) return false
             val status = manager.canAuthenticate(
                 BiometricManager.Authenticators.BIOMETRIC_WEAK or
                     BiometricManager.Authenticators.DEVICE_CREDENTIAL,
@@ -25,7 +27,13 @@ object FocalBiometricLock {
             status == BiometricManager.BIOMETRIC_SUCCESS
         } else {
             @Suppress("DEPRECATION")
-            manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
+            val biometricReady = manager?.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
+            if (biometricReady) {
+                true
+            } else {
+                val keyguard = context.getSystemService(KeyguardManager::class.java)
+                keyguard?.isDeviceSecure == true
+            }
         }
     }
 

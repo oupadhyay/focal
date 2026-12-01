@@ -9,6 +9,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.focal.database.FocalDatabase
 import app.focal.database.TabMetadataEntity
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -29,6 +30,8 @@ class AutoArchiveTabsWorker(
         return try {
             runSweepNow(FocalDatabase.getInstance(applicationContext))
             Result.success()
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             Result.retry()
         }

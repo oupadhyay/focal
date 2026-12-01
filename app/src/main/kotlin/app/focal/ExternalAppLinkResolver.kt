@@ -93,6 +93,7 @@ object ExternalAppLinkResolver {
         "chrome",
         "view-source",
         "focal-pair",
+        "android-app",
     )
 
     private val STANDARD_SYSTEM_SCHEMES: Set<String> = setOf(
@@ -201,6 +202,7 @@ object ExternalAppLinkResolver {
     internal fun buildSafeExternalIntent(
         rawUrl: String,
         ownPackageName: String,
+        excludedBrowserPackages: Set<String> = emptySet(),
     ): SanitizedExternalIntent? {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return null
@@ -208,7 +210,11 @@ object ExternalAppLinkResolver {
         if (scheme in BLOCKED_EXTERNAL_SCHEMES) return null
 
         if (scheme == "intent") {
-            return parseAndSanitizeIntentUri(trimmed, ownPackageName)
+            return parseAndSanitizeIntentUri(
+                rawUrl = trimmed,
+                ownPackageName = ownPackageName,
+                excludedBrowserPackages = excludedBrowserPackages,
+            )
         }
 
         val parsedUri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
@@ -236,6 +242,7 @@ object ExternalAppLinkResolver {
     internal fun parseAndSanitizeIntentUri(
         rawUrl: String,
         ownPackageName: String,
+        excludedBrowserPackages: Set<String> = emptySet(),
     ): SanitizedExternalIntent? {
         val parsed = runCatching {
             Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME)
@@ -248,48 +255,59 @@ object ExternalAppLinkResolver {
                     it.startsWith("http://", ignoreCase = true)
             }
 
-        // Security hardening: strip component/selector/clipData/URI-grant flags
-        parsed.component = null
-        parsed.selector = null
-        parsed.clipData = null
-        parsed.flags = parsed.flags and (
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-            ).inv()
-
-        val action = parsed.action
-        if (action.isNullOrBlank()) {
-            parsed.action = Intent.ACTION_VIEW
-        } else if (action !in ALLOWED_INTENT_ACTIONS) {
-            return if (fallbackHttpUrl != null) {
+        val rawAction = parsed.action
+        if (!rawAction.isNullOrBlank() && rawAction !in ALLOWED_INTENT_ACTIONS) {
+            return fallbackHttpUrl?.let { fallback ->
                 SanitizedExternalIntent(
                     intent = null,
-                    fallbackHttpUrl = fallbackHttpUrl,
+                    fallbackHttpUrl = fallback,
                     isHttpLikeData = false,
                     isStandardSystemScheme = false,
                 )
-            } else {
-                null
             }
         }
 
-        val targetPkg = parsed.`package`?.trim()
-        if (!targetPkg.isNullOrEmpty() && targetPkg.equals(ownPackageName, ignoreCase = true)) {
+        val targetPkg = parsed.`package`?.trim()?.takeIf { it.isNotEmpty() }
+        if (targetPkg != null && targetPkg.equals(ownPackageName, ignoreCase = true)) {
             return null
         }
 
-        val dataScheme = parsed.data?.scheme?.lowercase(Locale.ROOT)
-        if (dataScheme != null && dataScheme in BLOCKED_EXTERNAL_SCHEMES) {
+        val dataUri = parsed.data
+        if (dataUri == null) {
+            return fallbackHttpUrl?.let { fallback ->
+                SanitizedExternalIntent(
+                    intent = null,
+                    fallbackHttpUrl = fallback,
+                    isHttpLikeData = false,
+                    isStandardSystemScheme = false,
+                )
+            }
+        }
+
+        val dataScheme = dataUri.scheme?.trim()?.lowercase(Locale.ROOT)
+        if (
+            dataScheme.isNullOrEmpty() ||
+            !SCHEME_SYNTAX_REGEX.matches(dataScheme) ||
+            dataScheme in BLOCKED_EXTERNAL_SCHEMES ||
+            dataScheme == "intent"
+        ) {
             return null
         }
 
-        parsed.addCategory(Intent.CATEGORY_BROWSABLE)
-        parsed.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Security hardening: reconstruct a strictly clean Intent from scratch so arbitrary extras,
+        // flags, MIME types, component, selector, clipData, and URI permission grants are dropped.
+        val isExcludedBrowser = targetPkg != null &&
+            excludedBrowserPackages.any { it.equals(targetPkg, ignoreCase = true) }
+        val cleanIntent = Intent(Intent.ACTION_VIEW, dataUri).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            if (targetPkg != null && !isExcludedBrowser) {
+                setPackage(targetPkg)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
 
         return SanitizedExternalIntent(
-            intent = parsed,
+            intent = cleanIntent,
             fallbackHttpUrl = fallbackHttpUrl,
             isHttpLikeData = dataScheme == "http" || dataScheme == "https",
             isStandardSystemScheme = dataScheme in STANDARD_SYSTEM_SCHEMES,
@@ -301,8 +319,17 @@ object ExternalAppLinkResolver {
         rawUrl: String,
     ): ExternalAppResolution? {
         val ownPackage = context.packageName
-        val sanitized = buildSafeExternalIntent(rawUrl, ownPackage) ?: return null
         val scheme = extractScheme(rawUrl) ?: return null
+        val browserPackagesForIntent = if (scheme == "intent") {
+            getBrowserPackages(context)
+        } else {
+            emptySet()
+        }
+        val sanitized = buildSafeExternalIntent(
+            rawUrl = rawUrl,
+            ownPackageName = ownPackage,
+            excludedBrowserPackages = browserPackagesForIntent,
+        ) ?: return null
         val isCustomScheme = scheme != "http" && scheme != "https"
 
         val baseIntent = sanitized.intent
@@ -320,7 +347,7 @@ object ExternalAppLinkResolver {
 
         val pm = context.packageManager
         val browserPackages = if (sanitized.isHttpLikeData) {
-            getBrowserPackages(context)
+            browserPackagesForIntent.ifEmpty { getBrowserPackages(context) }
         } else {
             emptySet()
         }
@@ -485,12 +512,8 @@ object ExternalAppLinkResolver {
         val rawMatches = queryActivitiesCompat(pm, intent, PackageManager.MATCH_DEFAULT_ONLY)
         if (rawMatches.isEmpty()) return emptyList()
 
-        val defaultPackage = resolveActivityCompat(pm, intent)
-            ?.activityInfo
-            ?.takeIf { it.exported }
-            ?.packageName
-            ?.takeUnless { it == ownPackage || it in excludedPackages || it == "android" }
-
+        // Filter excluded browsers and non-exported activities first so regular web links
+        // and single-app deep links avoid redundant resolveActivity() Binder IPCs.
         val byPackage = LinkedHashMap<String, ExternalAppCandidate>()
         for (info in rawMatches) {
             val activityInfo = info.activityInfo ?: continue
@@ -507,6 +530,14 @@ object ExternalAppLinkResolver {
         }
 
         if (byPackage.isEmpty()) return emptyList()
+        if (byPackage.size == 1) return byPackage.values.toList()
+
+        val defaultPackage = resolveActivityCompat(pm, intent)
+            ?.activityInfo
+            ?.takeIf { it.exported }
+            ?.packageName
+            ?.takeUnless { it == ownPackage || it in excludedPackages || it == "android" }
+
         if (defaultPackage != null && byPackage.containsKey(defaultPackage)) {
             val preferred = byPackage.remove(defaultPackage)!!
             return listOf(preferred) + byPackage.values

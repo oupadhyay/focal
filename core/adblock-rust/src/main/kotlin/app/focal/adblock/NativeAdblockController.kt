@@ -51,11 +51,14 @@ class NativeAdblockController(
 
     /**
      * Bootstraps or refreshes the native engine on [Dispatchers.IO] using Brave's compact `.dat`
-     * binary snapshot at [cacheFile]:
-     * - When [cacheFile] exists and is valid, deserializes the `.dat` snapshot in `< 5ms` (without
-     *   re-parsing text rules when initialized lazily).
-     * - When [cacheFile] is missing or corrupt, compiles starter rules off the UI thread and
-     *   atomically persists the serialized `.dat` snapshot to [cacheFile] for subsequent cold starts.
+     * binary snapshot derived from [cacheFile] with an explicit ruleset version suffix
+     * (e.g. `focal_adblock_engine_v2.dat`):
+     * - When the versioned cache file exists and is valid, deserializes the `.dat` snapshot in
+     *   `< 5ms` without re-parsing text rules.
+     * - When missing, outdated, or corrupt, compiles starter rules off the UI thread, atomically
+     *   persists the versioned `.dat` snapshot, and cleans up legacy unversioned cache files
+     *   (such as `focal_adblock_engine.dat`) so bundled ruleset updates take effect cleanly across
+     *   app upgrades.
      */
     suspend fun initializeOrLoadCache(cacheFile: File) {
         if (closed.get()) return
@@ -63,10 +66,11 @@ class NativeAdblockController(
             cacheBootstrapMutex.withLock {
                 if (closed.get() || !RustAdblockBridge.ensureLibraryLoaded()) return@withLock
 
+                val targetCacheFile = resolveVersionedCacheFile(cacheFile)
                 val existingHandle = engineHandle.get()
-                val cachedBytes = if (cacheFile.isFile && cacheFile.length() > 0L) {
+                val cachedBytes = if (targetCacheFile.isFile && targetCacheFile.length() > 0L) {
                     try {
-                        cacheFile.readBytes()
+                        targetCacheFile.readBytes()
                     } catch (_: Exception) {
                         null
                     }
@@ -79,6 +83,7 @@ class NativeAdblockController(
                         val restoredHandle = RustAdblockBridge.nativeCreateEngineFromDat(cachedBytes)
                         if (restoredHandle > 0L) {
                             if (!closed.get() && engineHandle.compareAndSet(0L, restoredHandle)) {
+                                cleanupLegacyCacheFiles(cacheFile, targetCacheFile)
                                 return@withLock
                             } else {
                                 RustAdblockBridge.nativeDestroyEngine(restoredHandle)
@@ -86,7 +91,7 @@ class NativeAdblockController(
                             }
                         }
                         try {
-                            cacheFile.delete()
+                            targetCacheFile.delete()
                         } catch (_: Exception) {
                         }
                     }
@@ -100,23 +105,26 @@ class NativeAdblockController(
 
                     val serialized = RustAdblockBridge.nativeSerializeDat(createdHandle)
                     if (serialized != null && serialized.isNotEmpty()) {
-                        writeBytesAtomically(cacheFile, serialized)
+                        writeBytesAtomically(targetCacheFile, serialized)
                     }
+                    cleanupLegacyCacheFiles(cacheFile, targetCacheFile)
                 } else {
                     if (cachedBytes != null && cachedBytes.isNotEmpty()) {
                         if (RustAdblockBridge.nativeLoadSerializedDat(existingHandle, cachedBytes)) {
+                            cleanupLegacyCacheFiles(cacheFile, targetCacheFile)
                             return@withLock
                         }
                         try {
-                            cacheFile.delete()
+                            targetCacheFile.delete()
                         } catch (_: Exception) {
                         }
                     }
 
                     val serialized = RustAdblockBridge.nativeSerializeDat(existingHandle)
                     if (serialized != null && serialized.isNotEmpty()) {
-                        writeBytesAtomically(cacheFile, serialized)
+                        writeBytesAtomically(targetCacheFile, serialized)
                     }
+                    cleanupLegacyCacheFiles(cacheFile, targetCacheFile)
                 }
             }
         }
@@ -225,12 +233,14 @@ class NativeAdblockController(
             return CleanedUrlResult(cleanUrl = rawUrl, strippedParams = emptyList())
         }
         // Zero-allocation fast-path: clean URLs without query or fragment cannot carry tracking
-        // query params; skip ensureLibraryLoaded() / System.loadLibrary and JNI completely.
+        // query params; skip JNI and parsing completely.
         if ('?' !in rawUrl && '#' !in rawUrl) {
             return CleanedUrlResult(cleanUrl = rawUrl, strippedParams = emptyList())
         }
 
-        if (RustAdblockBridge.ensureLibraryLoaded()) {
+        // Never trigger synchronous System.loadLibrary on the UI thread before the native engine
+        // finishes initializing on Dispatchers.IO; only cross JNI when isNativeEngineActive is true.
+        if (isNativeEngineActive) {
             val resultArray = RustAdblockBridge.nativeCleanUrl(rawUrl)
             if (resultArray != null && resultArray.isNotEmpty()) {
                 val cleanUrl = resultArray[0]
@@ -299,6 +309,53 @@ class NativeAdblockController(
     }
 
     companion object {
+        const val ENGINE_CACHE_VERSION: Int = 2
+        const val LEGACY_CACHE_FILENAME: String = "focal_adblock_engine.dat"
+        const val VERSIONED_CACHE_FILENAME: String = "focal_adblock_engine_v$ENGINE_CACHE_VERSION.dat"
+
+        private val VERSION_SUFFIX_REGEX = Regex("_v\\d+$", RegexOption.IGNORE_CASE)
+
+        internal fun resolveVersionedCacheFile(cacheFile: File): File {
+            val name = cacheFile.name
+            val expectedSuffix = "_v$ENGINE_CACHE_VERSION.dat"
+            if (name.endsWith(expectedSuffix, ignoreCase = true)) {
+                return cacheFile
+            }
+            val versionedName = if (name.endsWith(".dat", ignoreCase = true)) {
+                val stem = name.substring(0, name.length - 4).replace(VERSION_SUFFIX_REGEX, "")
+                "${stem}$expectedSuffix"
+            } else {
+                "${name}_v$ENGINE_CACHE_VERSION"
+            }
+            return File(cacheFile.parentFile, versionedName)
+        }
+
+        internal fun cleanupLegacyCacheFiles(requestedFile: File, versionedFile: File) {
+            val parent = versionedFile.parentFile ?: return
+            val candidates = buildSet {
+                if (requestedFile.absolutePath != versionedFile.absolutePath) {
+                    add(requestedFile)
+                }
+                val legacyDefault = File(parent, LEGACY_CACHE_FILENAME)
+                if (legacyDefault.absolutePath != versionedFile.absolutePath) {
+                    add(legacyDefault)
+                }
+                val suffix = "_v$ENGINE_CACHE_VERSION.dat"
+                if (versionedFile.name.endsWith(suffix, ignoreCase = true)) {
+                    val stem = versionedFile.name.substring(0, versionedFile.name.length - suffix.length)
+                    for (oldVersion in 1 until ENGINE_CACHE_VERSION) {
+                        add(File(parent, "${stem}_v$oldVersion.dat"))
+                    }
+                }
+            }
+            for (stale in candidates) {
+                try {
+                    if (stale.isFile) stale.delete()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
         internal fun encodeTabSeparatedTokens(tokens: List<String>): String {
             if (tokens.isEmpty()) return ""
             return buildString {

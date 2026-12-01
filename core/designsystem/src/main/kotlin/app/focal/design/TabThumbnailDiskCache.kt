@@ -164,7 +164,7 @@ class TabThumbnailDiskCache(
         }
         val children = cacheDir.listFiles() ?: return
         for (child in children) {
-            if (child.isFile && child.name !in keepNames) {
+            if (child.isFile && !child.name.endsWith(".tmp") && child.name !in keepNames) {
                 child.delete()
             }
         }

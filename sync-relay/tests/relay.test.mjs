@@ -6,10 +6,21 @@ import worker, {
   MAX_FCM_INLINE_WIRE_FRAME_BYTES,
   MAX_FRAME_BYTES,
   MAX_ROOM_CONNECTIONS,
+  MAX_WAKEUP_REQUESTS_PER_MINUTE,
+  MAX_WS_FRAMES_PER_MINUTE,
+  RATE_LIMIT_WINDOW_MS,
   RING_BUFFER_CAPACITY,
   RING_BUFFER_TTL_MS,
+  isValidDeviceTag,
+  isValidFcmToken,
   isValidRoomId,
+  isValidWireFrame,
 } from "../dist/index.js";
+
+function makeOpaqueWireFrame(label) {
+  const padded = `focal_iv12bytes_${label}_gcm_tag16bytes_000000`;
+  return Buffer.from(padded, "utf8").toString("base64url");
+}
 
 async function deriveTestRoomAndKey(secretBytes) {
   const enc = new TextEncoder();
@@ -304,23 +315,23 @@ describe("FocalRoomDO — Broadcast, Ring Buffer Catch-Up, Limits & TTL", () => 
     assert.equal(peerC.response.status, 101);
 
     const { instance } = harness.getRoomEntry(VALID_ROOM_ID);
-    await instance.webSocketMessage(peerA.serverSocket, "opaque_ciphertext_01");
+    const frame01 = makeOpaqueWireFrame("ciphertext_01");
+    await instance.webSocketMessage(peerA.serverSocket, frame01);
 
     assert.deepEqual(peerA.clientSocket.receivedFromPeer, []);
-    assert.deepEqual(peerB.clientSocket.receivedFromPeer, [
-      "opaque_ciphertext_01",
-    ]);
-    assert.deepEqual(peerC.clientSocket.receivedFromPeer, [
-      "opaque_ciphertext_01",
-    ]);
+    assert.deepEqual(peerB.clientSocket.receivedFromPeer, [frame01]);
+    assert.deepEqual(peerC.clientSocket.receivedFromPeer, [frame01]);
   });
 
   it("replays last 100 frames on offline catch-up and purges storage on 7-day TTL alarm", async () => {
     const sender = await upgradePeer(harness.env, VALID_ROOM_ID);
     const { instance, state } = harness.getRoomEntry(VALID_ROOM_ID);
 
+    const frames = [];
     for (let i = 0; i < 105; i++) {
-      await instance.webSocketMessage(sender.serverSocket, `frame_${i}`);
+      const f = makeOpaqueWireFrame(`frame_${i}`);
+      frames.push(f);
+      await instance.webSocketMessage(sender.serverSocket, f);
     }
 
     // Late-joining offline peer receives exact last 100 frames (frame_5 .. frame_104)
@@ -329,8 +340,8 @@ describe("FocalRoomDO — Broadcast, Ring Buffer Catch-Up, Limits & TTL", () => 
       catchingUpPeer.clientSocket.receivedFromPeer.length,
       RING_BUFFER_CAPACITY
     );
-    assert.equal(catchingUpPeer.clientSocket.receivedFromPeer[0], "frame_5");
-    assert.equal(catchingUpPeer.clientSocket.receivedFromPeer[99], "frame_104");
+    assert.equal(catchingUpPeer.clientSocket.receivedFromPeer[0], frames[5]);
+    assert.equal(catchingUpPeer.clientSocket.receivedFromPeer[99], frames[104]);
 
     // Advance past 7-day TTL and trigger DO alarm
     assert.ok((await state.storage.getAlarm()) !== null);
@@ -406,12 +417,11 @@ describe("FocalRoomDO — Broadcast, Ring Buffer Catch-Up, Limits & TTL", () => 
     });
 
     const { instance } = fcmHarness.getRoomEntry(VALID_ROOM_ID);
+    const handoffFrame = makeOpaqueWireFrame("handoff_wire_frame");
+    const presenceFrame = makeOpaqueWireFrame("android_presence");
 
     // Desktop sends opaque frame -> triggers FCM wakeup to Android peer
-    await instance.webSocketMessage(
-      desktopPeer.serverSocket,
-      "opaque_handoff_wire_frame"
-    );
+    await instance.webSocketMessage(desktopPeer.serverSocket, handoffFrame);
     assert.equal(fcmHarness.fcmRequests.length, 1);
     assert.deepEqual(fcmHarness.fcmRequests[0].body, {
       message: {
@@ -419,16 +429,13 @@ describe("FocalRoomDO — Broadcast, Ring Buffer Catch-Up, Limits & TTL", () => 
         android: { priority: "high" },
         data: {
           roomId: VALID_ROOM_ID,
-          wireFrame: "opaque_handoff_wire_frame",
+          wireFrame: handoffFrame,
         },
       },
     });
 
     // Android sends opaque frame -> does NOT send self-wakeup back to Android
-    await instance.webSocketMessage(
-      androidPeer.serverSocket,
-      "opaque_android_presence"
-    );
+    await instance.webSocketMessage(androidPeer.serverSocket, presenceFrame);
     assert.equal(fcmHarness.fcmRequests.length, 1);
   });
 
@@ -465,8 +472,8 @@ describe("FocalRoomDO — Broadcast, Ring Buffer Catch-Up, Limits & TTL", () => 
       },
     });
 
-    // 2. Boundary > 3072 bytes (3073 bytes) -> sends { roomId, wakeOnly: "1" } WITHOUT wireFrame
-    const overLimitFrame = "x".repeat(3073);
+    // 2. Boundary > 3072 bytes (3074 chars = valid unpadded base64url) -> sends { roomId, wakeOnly: "1" } WITHOUT wireFrame
+    const overLimitFrame = "x".repeat(3074);
     await instance.webSocketMessage(desktopPeer.serverSocket, overLimitFrame);
     assert.equal(fcmHarness.fcmRequests.length, 2);
     assert.deepEqual(fcmHarness.fcmRequests[1].body, {
@@ -576,5 +583,175 @@ describe("FocalRoomDO — Broadcast, Ring Buffer Catch-Up, Limits & TTL", () => 
     );
     const decrypted = JSON.parse(new TextDecoder().decode(ptBuffer));
     assert.deepEqual(decrypted, envelope);
+  });
+
+  it("rejects malformed, non-base64url, or <28-byte wireFrames on WS (1007) and /wakeup (400)", async () => {
+    assert.equal(isValidWireFrame("a".repeat(38)), true); // 28 decoded bytes
+    assert.equal(isValidWireFrame("a".repeat(36)), false); // 27 decoded bytes (< 28)
+    assert.equal(isValidWireFrame("a".repeat(41)), false); // len % 4 === 1
+    assert.equal(isValidWireFrame('{"plaintext":"json"}'.repeat(3)), false);
+    assert.equal(isValidWireFrame("a".repeat(40) + "=="), false); // '=' padding rejected
+    assert.equal(isValidWireFrame("a".repeat(40) + "+/"), false); // standard base64 chars rejected
+
+    const receiver = await upgradePeer(harness.env, VALID_ROOM_ID);
+    const { instance } = harness.getRoomEntry(VALID_ROOM_ID);
+
+    for (const badFrame of [
+      "too_short_frame",
+      '{"hello":"world","padding":"01234567890123456789"}',
+      "A".repeat(41),
+      "A".repeat(40) + "==",
+    ]) {
+      const badPeer = await upgradePeer(harness.env, VALID_ROOM_ID);
+      await instance.webSocketMessage(badPeer.serverSocket, badFrame);
+      assert.equal(badPeer.serverSocket.closed, true);
+      assert.equal(badPeer.serverSocket.closeCode, 1007);
+
+      const wakeupRes = await worker.fetch(
+        new Request(`https://sync.focal.app/v1/rooms/${VALID_ROOM_ID}/wakeup`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ wireFrame: badFrame }),
+        }),
+        harness.env
+      );
+      assert.equal(wakeupRes.status, 400);
+    }
+
+    assert.equal(receiver.clientSocket.receivedFromPeer.length, 0);
+  });
+
+  it("enforces sliding-window per-room rate limits on WS frames (1008) and /wakeup (429)", async () => {
+    const sender = await upgradePeer(harness.env, VALID_ROOM_ID);
+    const { instance } = harness.getRoomEntry(VALID_ROOM_ID);
+    const validFrame = makeOpaqueWireFrame("rate_limit_frame");
+
+    for (let i = 0; i < MAX_WS_FRAMES_PER_MINUTE; i++) {
+      await instance.webSocketMessage(sender.serverSocket, validFrame);
+      assert.equal(sender.serverSocket.closed, false);
+    }
+
+    // 121st frame within 1 minute closes the abusive socket with 1008
+    await instance.webSocketMessage(sender.serverSocket, validFrame);
+    assert.equal(sender.serverSocket.closed, true);
+    assert.equal(sender.serverSocket.closeCode, 1008);
+
+    // Advancing past sliding window restores capacity
+    harness.advanceTimeMs(RATE_LIMIT_WINDOW_MS + 1);
+    const recoveredPeer = await upgradePeer(harness.env, VALID_ROOM_ID);
+    await instance.webSocketMessage(recoveredPeer.serverSocket, validFrame);
+    assert.equal(recoveredPeer.serverSocket.closed, false);
+
+    // HTTP /wakeup rate limit (30 req/min)
+    for (let i = 0; i < MAX_WAKEUP_REQUESTS_PER_MINUTE; i++) {
+      const res = await worker.fetch(
+        new Request(`https://sync.focal.app/v1/rooms/${VALID_ROOM_ID}/wakeup`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ wireFrame: validFrame }),
+        }),
+        harness.env
+      );
+      assert.equal(res.status, 202);
+    }
+
+    const rateLimited = await worker.fetch(
+      new Request(`https://sync.focal.app/v1/rooms/${VALID_ROOM_ID}/wakeup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ wireFrame: validFrame }),
+      }),
+      harness.env
+    );
+    assert.equal(rateLimited.status, 429);
+
+    // Advancing past window restores /wakeup
+    harness.advanceTimeMs(RATE_LIMIT_WINDOW_MS + 1);
+    const afterWindow = await worker.fetch(
+      new Request(`https://sync.focal.app/v1/rooms/${VALID_ROOM_ID}/wakeup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ wireFrame: validFrame }),
+      }),
+      harness.env
+    );
+    assert.equal(afterWindow.status, 202);
+  });
+
+  it("validates fcmToken/deviceTag and prevents unauthenticated /wakeup FCM token injection", async () => {
+    assert.equal(isValidFcmToken("valid_fcm:token-123"), true);
+    assert.equal(isValidFcmToken(""), false);
+    assert.equal(isValidFcmToken("has space"), false);
+    assert.equal(isValidFcmToken("a".repeat(4097)), false);
+    assert.equal(isValidDeviceTag("pixel-9-pro"), true);
+    assert.equal(isValidDeviceTag("x".repeat(129)), false);
+    assert.equal(isValidDeviceTag("bad\nheader"), false);
+
+    const fcmHarness = createTestHarness({
+      FCM_ENDPOINT: "https://fcm.googleapis.com/v1/projects/focal/messages:send",
+      FCM_BEARER_TOKEN: "test-oauth-bearer",
+    });
+
+    // Invalid WS upgrade headers -> 400
+    const badTagWs = await upgradePeer(fcmHarness.env, VALID_ROOM_ID, {
+      "X-Focal-Device-Tag": "d".repeat(129),
+    });
+    assert.equal(badTagWs.response.status, 400);
+
+    const badTokenWs = await upgradePeer(fcmHarness.env, VALID_ROOM_ID, {
+      "X-Focal-Device-Tag": "android-1",
+      "X-Focal-Fcm-Token": "bad token with spaces",
+    });
+    assert.equal(badTokenWs.response.status, 400);
+
+    // Unauthenticated HTTP /wakeup cannot register an arbitrary new fcmToken (prevents push relay abuse)
+    const injectedWakeup = await worker.fetch(
+      new Request(`https://sync.focal.app/v1/rooms/${VALID_ROOM_ID}/wakeup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deviceTag: "attacker",
+          fcmToken: "victim_unregistered_fcm_token",
+          wireFrame: makeOpaqueWireFrame("spam"),
+        }),
+      }),
+      fcmHarness.env
+    );
+    assert.equal(injectedWakeup.status, 403);
+    assert.equal(fcmHarness.fcmRequests.length, 0);
+
+    // Invalid fcmToken format in /wakeup -> 400
+    const badWakeupToken = await worker.fetch(
+      new Request(`https://sync.focal.app/v1/rooms/${VALID_ROOM_ID}/wakeup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deviceTag: "android-pixel",
+          fcmToken: "t".repeat(4097),
+        }),
+      }),
+      fcmHarness.env
+    );
+    assert.equal(badWakeupToken.status, 400);
+
+    // Once registered via WS, refreshing that same fcmToken via /wakeup succeeds cleanly (200)
+    const legitWs = await upgradePeer(fcmHarness.env, VALID_ROOM_ID, {
+      "X-Focal-Device-Tag": "android-pixel",
+      "X-Focal-Fcm-Token": "legit_registered_fcm_token",
+    });
+    assert.equal(legitWs.response.status, 101);
+
+    const refreshRes = await worker.fetch(
+      new Request(`https://sync.focal.app/v1/rooms/${VALID_ROOM_ID}/wakeup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deviceTag: "android-pixel",
+          fcmToken: "legit_registered_fcm_token",
+        }),
+      }),
+      fcmHarness.env
+    );
+    assert.equal(refreshRes.status, 200);
   });
 });

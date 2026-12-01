@@ -108,23 +108,23 @@ class TabThumbnailDiskCacheTest {
         assertArrayEquals(payloadV2, cache.fileForTab("tab-1").readBytes())
         assertTrue(cacheDir.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
 
-        // Orphaned .tmp file is also cleaned up by pruneExcept
-        val orphanTmp = File(cacheDir, "stale.jpg.1234.tmp").apply { writeText("partial") }
-        assertTrue(orphanTmp.exists())
+        // In-progress atomic .tmp file must NOT be deleted by concurrent pruneExcept
+        val inProgressTmp = File(cacheDir, "in_progress.jpg.1234.tmp").apply { writeText("partial") }
+        assertTrue(inProgressTmp.exists())
 
         // Delete one specific tab
         cache.delete("tab-3")
         assertFalse(cache.fileForTab("tab-3").exists())
         assertTrue(cache.fileForTab("tab-1").exists())
 
-        // Prune everything except tab-1 and traversalTabId
+        // Prune everything except tab-1 and traversalTabId (while skipping .tmp files)
         cache.pruneExcept(setOf("tab-1", traversalTabId))
         assertTrue(cache.fileForTab("tab-1").exists())
         assertTrue(cache.fileForTab(traversalTabId).exists())
         assertFalse(cache.fileForTab("tab-2").exists())
-        assertFalse(orphanTmp.exists())
+        assertTrue("pruneExcept must skip in-progress .tmp files", inProgressTmp.exists())
 
-        // clearAll empties cache directory completely
+        // clearAll empties cache directory completely (including any leftover .tmp files)
         cache.clearAll()
         assertEquals(0, cacheDir.listFiles().orEmpty().size)
 

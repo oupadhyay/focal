@@ -211,4 +211,135 @@ class FocalSyncCryptoTest {
         pairedManager.disconnect()
         assertEquals(SyncConnectionStatus.DISCONNECTED, pairedManager.state.value.status)
     }
+
+    @Test
+    fun `parsePairingUri rejects fragments, unexpected params, duplicate relays, and relay userInfo query or fragment`() {
+        val secret = FocalSyncCrypto.generatePairingSecret()
+        val secretB64 = FocalSyncCrypto.bytesToBase64Url(secret)
+
+        val invalidUris = listOf(
+            "focal-pair://v1?secret=$secretB64#fragment",
+            "focal-pair://v1?secret=$secretB64&extra=1",
+            "focal-pair://v1?secret=$secretB64&relay=wss%3A%2F%2Fa.example.com&relay=wss%3A%2F%2Fb.example.com",
+            "focal-pair://v1?secret=$secretB64&relay=wss%3A%2F%2Fuser%3Apass%40relay.example.com",
+            "focal-pair://v1?secret=$secretB64&relay=wss%3A%2F%2Frelay.example.com%3Ftoken%3Dabc",
+            "focal-pair://v1?secret=$secretB64&relay=wss%3A%2F%2Frelay.example.com%23frag",
+            "focal-pair://v1?secret=$secretB64&&",
+        )
+        for (badUri in invalidUris) {
+            try {
+                FocalSyncCrypto.parsePairingUri(badUri)
+                fail("Expected FocalCryptoException for malformed pairing URI: $badUri")
+            } catch (_: FocalCryptoException) {
+                // Expected
+            }
+        }
+    }
+
+    @Test
+    fun `SyncRelaySessionManager rejects non-http(s) inbound sync URLs and frames over 64 KB`() {
+        val store = InMemorySyncStateStore()
+        val manager = SyncRelaySessionManager(
+            stateStore = store,
+            autoConnectRestoredSession = false,
+        )
+        val keys = manager.bootstrapPairingSession(connectRelay = false)
+
+        // Malicious non-http(s) handoffs must be dropped cleanly
+        var seq = 1L
+        for (maliciousUrl in listOf(
+            "focal-pair://v1?secret=${FocalSyncCrypto.bytesToBase64Url(FocalSyncCrypto.generatePairingSecret())}",
+            "javascript:alert(1)",
+            "intent://open#Intent;scheme=https;end",
+            "file:///etc/passwd",
+        )) {
+            val badWire = FocalSyncCrypto.encryptEnvelope(
+                envelope = EncryptedEnvelope(
+                    seq = seq++,
+                    senderId = "rogue-peer",
+                    timestampMs = 1_760_000_000_000L,
+                    event = SyncEvent.TabHandoffEvent(
+                        url = maliciousUrl,
+                        title = "Malicious",
+                    ),
+                ),
+                symKey = keys.symKey,
+                roomId = keys.roomId,
+            )
+            manager.handleIncomingEncryptedWireFrame(badWire)
+            assertEquals("Malicious handoff URL must be rejected: $maliciousUrl", null, manager.state.value.incomingHandoff)
+        }
+
+        // Presence tabs & spaces snapshots must filter out non-http(s) URLs while keeping valid ones
+        val presenceWire = FocalSyncCrypto.encryptEnvelope(
+            envelope = EncryptedEnvelope(
+                seq = seq++,
+                senderId = "rogue-peer",
+                timestampMs = 1_760_000_000_100L,
+                event = SyncEvent.PresenceTabsEvent(
+                    deviceName = "Desktop",
+                    platform = "desktop",
+                    tabs = listOf(
+                        PresenceTabItem(id = "t1", url = "https://focal.app/docs", title = "Valid"),
+                        PresenceTabItem(id = "t2", url = "javascript:alert(1)", title = "XSS"),
+                        PresenceTabItem(id = "t3", url = "focal-pair://v1?secret=abc", title = "Hijack"),
+                    ),
+                ),
+            ),
+            symKey = keys.symKey,
+            roomId = keys.roomId,
+        )
+        manager.handleIncomingEncryptedWireFrame(presenceWire)
+        assertEquals(1, manager.state.value.desktopPresenceTabs.size)
+        assertEquals("https://focal.app/docs", manager.state.value.desktopPresenceTabs[0].url)
+
+        val spacesWire = FocalSyncCrypto.encryptEnvelope(
+            envelope = EncryptedEnvelope(
+                seq = seq++,
+                senderId = "rogue-peer",
+                timestampMs = 1_760_000_000_200L,
+                event = SyncEvent.SpacesSnapshotEvent(
+                    spaces = listOf(
+                        SpaceSyncModel(
+                            id = "personal",
+                            label = "Personal",
+                            bookmarks = listOf(
+                                SpaceBookmarkItem("b1", "Safe", "https://example.org", addedAtMs = 1L),
+                                SpaceBookmarkItem("b2", "Bad", "file:///etc/hosts", addedAtMs = 2L),
+                            ),
+                        ),
+                    ),
+                    updatedAtMs = 1_760_000_000_200L,
+                ),
+            ),
+            symKey = keys.symKey,
+            roomId = keys.roomId,
+        )
+        manager.handleIncomingEncryptedWireFrame(spacesWire)
+        val storedBookmarks = manager.state.value.latestSpacesSnapshot?.spaces?.firstOrNull()?.bookmarks
+        assertEquals(1, storedBookmarks?.size)
+        assertEquals("https://example.org", storedBookmarks?.first()?.url)
+
+        // Oversized (> 64 KB) incoming frame must be ignored before decryption
+        val oversized = "A".repeat(SyncRelaySessionManager.MAX_INCOMING_WIRE_FRAME_BYTES + 1)
+        manager.handleIncomingEncryptedWireFrame(oversized)
+        assertEquals(null, manager.state.value.incomingHandoff)
+
+        // Valid https handoff still succeeds
+        val goodWire = FocalSyncCrypto.encryptEnvelope(
+            envelope = EncryptedEnvelope(
+                seq = seq,
+                senderId = "trusted-peer",
+                timestampMs = 1_760_000_000_300L,
+                event = SyncEvent.TabHandoffEvent(
+                    url = "https://developer.android.com/jetpack",
+                    title = "Android Jetpack",
+                ),
+            ),
+            symKey = keys.symKey,
+            roomId = keys.roomId,
+        )
+        manager.handleIncomingEncryptedWireFrame(goodWire)
+        assertEquals("https://developer.android.com/jetpack", manager.state.value.incomingHandoff?.url)
+    }
 }

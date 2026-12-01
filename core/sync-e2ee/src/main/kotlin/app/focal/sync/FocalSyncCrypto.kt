@@ -322,28 +322,50 @@ object FocalSyncCrypto {
         if (!trimmed.startsWith(expectedPrefix)) {
             throw FocalCryptoException("Invalid pairing URI: must start with \"$expectedPrefix\"")
         }
+        if (trimmed.contains('#')) {
+            throw FocalCryptoException("Pairing URI must not contain a fragment")
+        }
 
-        val rawQuery = trimmed.substring(expectedPrefix.length).substringBefore('#')
+        val rawQuery = trimmed.substring(expectedPrefix.length)
         val secrets = mutableListOf<String>()
-        var relayParam: String? = null
+        val relays = mutableListOf<String>()
 
         if (rawQuery.isNotEmpty()) {
             for (pair in rawQuery.split('&')) {
-                if (pair.isEmpty()) continue
+                if (pair.isEmpty()) {
+                    throw FocalCryptoException("Pairing URI contains an empty query parameter")
+                }
                 val eqIdx = pair.indexOf('=')
-                val rawKey = if (eqIdx >= 0) pair.substring(0, eqIdx) else pair
-                val rawVal = if (eqIdx >= 0) pair.substring(eqIdx + 1) else ""
-                val key = URLDecoder.decode(rawKey, StandardCharsets.UTF_8.name())
-                val value = URLDecoder.decode(rawVal, StandardCharsets.UTF_8.name())
+                if (eqIdx <= 0) {
+                    throw FocalCryptoException("Malformed query parameter in pairing URI")
+                }
+                val rawKey = pair.substring(0, eqIdx)
+                val rawVal = pair.substring(eqIdx + 1)
+                val key = try {
+                    URLDecoder.decode(rawKey, StandardCharsets.UTF_8.name())
+                } catch (e: IllegalArgumentException) {
+                    throw FocalCryptoException("Invalid query parameter encoding in pairing URI", e)
+                }
+                val value = try {
+                    URLDecoder.decode(rawVal, StandardCharsets.UTF_8.name())
+                } catch (e: IllegalArgumentException) {
+                    throw FocalCryptoException("Invalid query value encoding in pairing URI", e)
+                }
                 when (key) {
                     "secret" -> secrets.add(value)
-                    "relay" -> if (relayParam == null) relayParam = value.trim()
+                    "relay" -> relays.add(value.trim())
+                    else -> throw FocalCryptoException(
+                        "Unexpected query parameter '$key' in pairing URI",
+                    )
                 }
             }
         }
 
         if (secrets.size != 1) {
             throw FocalCryptoException("Pairing URI must include exactly one 'secret' parameter")
+        }
+        if (relays.size > 1) {
+            throw FocalCryptoException("Pairing URI must include at most one 'relay' parameter")
         }
 
         val secretBase64Url = secrets[0]
@@ -354,16 +376,32 @@ object FocalSyncCrypto {
             )
         }
 
+        val relayParam = relays.firstOrNull()
         val validatedRelay = relayParam?.takeIf { it.isNotEmpty() }?.also { candidate ->
+            if (candidate.any { it.isISOControl() || it.isWhitespace() }) {
+                throw FocalCryptoException("Relay URL in pairing URI contains invalid whitespace or control characters")
+            }
+            if (candidate.contains('?') || candidate.contains('#')) {
+                throw FocalCryptoException("Relay URL in pairing URI must not contain a query or fragment")
+            }
             val parsed = try {
                 URI(candidate)
             } catch (e: Exception) {
                 throw FocalCryptoException("Invalid relay URL in pairing URI", e)
             }
+            if (!parsed.rawUserInfo.isNullOrEmpty() || !parsed.userInfo.isNullOrEmpty()) {
+                throw FocalCryptoException("Relay URL in pairing URI must not embed userInfo credentials")
+            }
+            if (parsed.rawQuery != null || parsed.rawFragment != null) {
+                throw FocalCryptoException("Relay URL in pairing URI must not contain a query or fragment")
+            }
             val scheme = parsed.scheme?.lowercase()
             val host = parsed.host?.lowercase()
             if (host.isNullOrBlank()) {
                 throw FocalCryptoException("Relay URL in pairing URI must include a host")
+            }
+            if (parsed.port != -1 && parsed.port !in 1..65535) {
+                throw FocalCryptoException("Relay URL in pairing URI has an invalid port")
             }
             val isTlsScheme = scheme == "wss" || scheme == "https"
             val isLocalLoopback = host in setOf("localhost", "127.0.0.1", "::1", "[::1]")

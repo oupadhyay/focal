@@ -81,6 +81,30 @@ import app.focal.feature.media.MediaMiniPlayerDock
 import app.focal.sync.SyncEvent
 import java.util.Locale
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.key
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import app.focal.engine.api.PageLoadErrorKind
+
+@Immutable
+data class NetworkErrorRecoveryUi(
+    val url: String,
+    val domain: String,
+    val effectiveKind: PageLoadErrorKind,
+    val rawErrorName: String = "",
+    val isPostResubmission: Boolean = false,
+    val isWaitingForNetwork: Boolean = false,
+    val isAutoRetrying: Boolean = false,
+    val isRetryScheduled: Boolean = false,
+    val attemptCount: Int = 0,
+    val maxAttempts: Int = 4,
+    val canGoBack: Boolean = false,
+)
+
 /**
  * Screen 01 & Screen 03 · Full-Bleed 120Hz Browser Viewport + Floating Optical Chrome.
  *
@@ -141,16 +165,33 @@ fun BrowserViewportScreen(
     isPullRefreshing: Boolean = false,
     openInAppLabel: String? = null,
     onOpenInApp: () -> Unit = {},
+    errorRecovery: NetworkErrorRecoveryUi? = null,
+    onRetryFailedLoad: () -> Unit = {},
+    onCancelAutoReload: () -> Unit = {},
+    onErrorGoBack: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
     val density = LocalDensity.current
-    val sessionState by activeSession?.state?.collectAsState()
-        ?: remember { androidx.compose.runtime.mutableStateOf(EngineSessionState(sessionId = "empty")) }
+    val sessionState = key(activeSession?.sessionId) {
+        activeSession?.state?.collectAsState()?.value
+            ?: remember { EngineSessionState(sessionId = "empty") }
+    }
 
     val scrubOffsetPxState = remember { mutableFloatStateOf(0f) }
     val hasLoadedWebUrl = activeSession != null && sessionState.url.isNotBlank() && sessionState.url != "about:blank"
+    val effectiveErrorRecovery = errorRecovery ?: sessionState.loadError?.let { err ->
+        NetworkErrorRecoveryUi(
+            url = err.url,
+            domain = err.domain,
+            effectiveKind = err.kind,
+            rawErrorName = err.rawErrorName,
+            isPostResubmission = err.isPostResubmission,
+            canGoBack = sessionState.canGoBack,
+        )
+    }
+    val showingErrorOverlay = effectiveErrorRecovery != null
 
     val overlayDimProgressState = animateFloatAsState(
         targetValue = if (isOverlaySheetOpen) 1f else 0f,
@@ -167,10 +208,11 @@ fun BrowserViewportScreen(
         !tag.isNullOrBlank() && tag != "und" && tag != deviceLang
     }
     val translationPhase = sessionState.translationStatus.phase
-    val showTranslatePill = foreignLanguageDetected || translationPhase != PageTranslationPhase.ORIGINAL
+    val showTranslatePill = !showingErrorOverlay &&
+        (foreignLanguageDetected || translationPhase != PageTranslationPhase.ORIGINAL)
 
-    val pillsVisible by remember(bottomBarScrollHideFraction, isOverlaySheetOpen) {
-        derivedStateOf { !isOverlaySheetOpen && bottomBarScrollHideFraction.floatValue < 0.5f }
+    val pillsVisible by remember(bottomBarScrollHideFraction, isOverlaySheetOpen, showingErrorOverlay) {
+        derivedStateOf { !isOverlaySheetOpen && !showingErrorOverlay && bottomBarScrollHideFraction.floatValue < 0.5f }
     }
 
     // Discrete bottom clearance for WebEngineSurface:
@@ -183,6 +225,7 @@ fun BrowserViewportScreen(
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val imeThresholdPx = with(density) { 48.dp.roundToPx() }
     val isWebImeOpen = hasLoadedWebUrl &&
+        !showingErrorOverlay &&
         !isOverlaySheetOpen &&
         !isFindInPageOpen &&
         !isInPictureInPictureMode &&
@@ -203,7 +246,7 @@ fun BrowserViewportScreen(
     }
 
     // Seamless page-matched backdrop behind the floating bottom bar (adapts smoothly to dark/light sites)
-    val targetWebBackdropColor = if (hasLoadedWebUrl) {
+    val targetWebBackdropColor = if (hasLoadedWebUrl && !showingErrorOverlay) {
         adaptiveSurfaceColor ?: if (adaptiveBottomBarDarkGlass) Color(0xFF0A0A0A) else Color(0xFFF6F6F8)
     } else {
         colors.canvasBackground
@@ -266,6 +309,7 @@ fun BrowserViewportScreen(
                 .fillMaxSize()
                 .pinchToSummarizeDetector(
                     enabled = hasLoadedWebUrl &&
+                        !showingErrorOverlay &&
                         !isInPictureInPictureMode &&
                         !isOverlaySheetOpen &&
                         !sessionState.isElementZapperActive,
@@ -306,7 +350,7 @@ fun BrowserViewportScreen(
                     shadowElevation = if (showBackSlide) 16.dp.toPx() * backProg else 0f
                 },
         ) {
-            if (hasLoadedWebUrl && activeSession != null) {
+            if ((hasLoadedWebUrl || showingErrorOverlay) && activeSession != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -327,6 +371,16 @@ fun BrowserViewportScreen(
                         session = activeSession,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    if (effectiveErrorRecovery != null && !isInPictureInPictureMode) {
+                        PageLoadErrorRecoveryCanvas(
+                            recovery = effectiveErrorRecovery,
+                            isPrivateAperture = isPrivateAperture,
+                            onRetry = onRetryFailedLoad,
+                            onCancelAutoReload = onCancelAutoReload,
+                            onGoBack = onErrorGoBack,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             } else {
                 Box(
@@ -360,7 +414,7 @@ fun BrowserViewportScreen(
             !sessionState.isElementZapperActive
         ) {
             FocalTheme(
-                darkGlass = adaptiveBottomBarDarkGlass,
+                darkGlass = if (showingErrorOverlay) colors.isDarkGlass else adaptiveBottomBarDarkGlass,
                 isPrivateAperture = isPrivateAperture,
             ) {
                 CompositionLocalProvider(LocalFocalBackdropLayer provides null) {
@@ -448,7 +502,11 @@ fun BrowserViewportScreen(
         // Steps aside cleanly while typing in web page inputs (e.g., Google AI Mode composer)
         if (!isInPictureInPictureMode && !isFindInPageOpen && !isWebImeOpen && isOverlayNotFullyDimmed) {
             val effectiveBackdropLayer = if (hasLoadedWebUrl) null else backdropGraphicsLayer
-            val dockDarkGlass = if (hasLoadedWebUrl) adaptiveBottomBarDarkGlass else colors.isDarkGlass
+            val dockDarkGlass = if (hasLoadedWebUrl && !showingErrorOverlay) {
+                adaptiveBottomBarDarkGlass
+            } else {
+                colors.isDarkGlass
+            }
             FocalTheme(
                 darkGlass = dockDarkGlass,
                 isPrivateAperture = isPrivateAperture,
@@ -647,6 +705,7 @@ private fun CalmOpticalLaunchCanvas(
                     allowNetworkFetch = !isPrivateAperture,
                     size = 16.dp,
                     cornerRadius = 4.dp,
+                    isPrivate = isPrivateAperture,
                 )
                 Text(
                     text = "${continuityHandoff.sourceDeviceName ?: "Desktop"} · ${continuityHandoff.title.ifBlank { continuityHandoff.url }}",
@@ -699,6 +758,237 @@ private fun CalmOpticalLaunchCanvas(
                     style = typography.captionMetadata,
                     color = colors.inkSecondary,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Calm Achromatic Smoked Glass network error & automatic recovery canvas that masks Chromium's
+ * stark white `chrome-error://chromewebdata/` page while preserving full manual retry control,
+ * captive-portal awareness, POST resubmission protection, and transparent auto-reload status.
+ */
+@Composable
+private fun PageLoadErrorRecoveryCanvas(
+    recovery: NetworkErrorRecoveryUi,
+    isPrivateAperture: Boolean,
+    onRetry: () -> Unit,
+    onCancelAutoReload: () -> Unit,
+    onGoBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+    val baseColorState = rememberUpdatedState(colors.canvasBackground)
+    val bloomColorState = rememberUpdatedState(
+        if (colors.isDarkGlass || isPrivateAperture) {
+            Color.White.copy(alpha = 0.04f)
+        } else {
+            Color.Black.copy(alpha = 0.03f)
+        },
+    )
+    val cardTintState = rememberUpdatedState(colors.effectiveSheetGlass)
+
+    val displayHost = recovery.domain.ifBlank { recovery.url }
+    val headline = when {
+        recovery.isPostResubmission -> "Confirm to resubmit"
+        recovery.effectiveKind == PageLoadErrorKind.OFFLINE -> "You're offline"
+        recovery.effectiveKind == PageLoadErrorKind.CAPTIVE_PORTAL -> "Sign in to Wi-Fi network"
+        recovery.effectiveKind == PageLoadErrorKind.SSL_ERROR -> "Connection isn't private"
+        recovery.effectiveKind == PageLoadErrorKind.RENDERER_CRASHED -> "Tab stopped unexpectedly"
+        recovery.isAutoRetrying || recovery.isRetryScheduled -> "Reconnecting…"
+        recovery.effectiveKind == PageLoadErrorKind.DNS_FAILURE -> {
+            if (displayHost.isNotBlank()) "Can't find $displayHost" else "Server not found"
+        }
+        recovery.effectiveKind == PageLoadErrorKind.TRANSIENT_NETWORK -> "Connection interrupted"
+        else -> "Page couldn't load"
+    }
+
+    val subtitle = when {
+        recovery.isPostResubmission ->
+            "Reloading this page may resubmit information you already entered."
+        recovery.effectiveKind == PageLoadErrorKind.OFFLINE ->
+            "Focal will reload this page automatically as soon as your connection returns."
+        recovery.effectiveKind == PageLoadErrorKind.CAPTIVE_PORTAL ->
+            "Complete Wi-Fi sign-in first. Focal will reload this page once internet access is validated."
+        recovery.effectiveKind == PageLoadErrorKind.SSL_ERROR ->
+            "This site's security certificate couldn't be verified. Focal blocked the connection to protect you."
+        recovery.effectiveKind == PageLoadErrorKind.RENDERER_CRASHED ->
+            "The web page renderer stopped responding. Reload to recover this tab."
+        recovery.isAutoRetrying ->
+            "Retrying automatically (attempt ${recovery.attemptCount.coerceAtLeast(1)} of ${recovery.maxAttempts})…"
+        recovery.isRetryScheduled ->
+            "Retrying automatically in a moment…"
+        recovery.effectiveKind == PageLoadErrorKind.DNS_FAILURE ->
+            "Check the address or your network connection. Focal will retry if your connection changes."
+        recovery.effectiveKind == PageLoadErrorKind.TRANSIENT_NETWORK ->
+            "The network dropped before the page finished loading. Focal will retry if your connection changes."
+        else ->
+            "The page couldn't be reached right now."
+    }
+
+    val iconVector = when (recovery.effectiveKind) {
+        PageLoadErrorKind.SSL_ERROR -> FocalGlyphs.Shield
+        PageLoadErrorKind.RENDERER_CRASHED -> FocalGlyphs.Aperture
+        else -> FocalGlyphs.Reload
+    }
+
+    val primaryButtonLabel = when {
+        recovery.isPostResubmission -> "Resubmit & Retry"
+        recovery.effectiveKind == PageLoadErrorKind.RENDERER_CRASHED -> "Reload Tab"
+        else -> "Retry Now"
+    }
+
+    val showCancelAuto = recovery.isAutoRetrying || recovery.isRetryScheduled
+
+    Box(
+        modifier = modifier
+            .background(colors.canvasBackground)
+            .opticalVignetteBackground(
+                baseColorState = baseColorState,
+                bloomColorState = bloomColorState,
+            )
+            .consumeClicks()
+            .padding(horizontal = 24.dp)
+            .testTag("page_error_recovery_canvas"),
+        contentAlignment = BiasAlignment(horizontalBias = 0f, verticalBias = -0.12f),
+    ) {
+        SmokedGlassBox(
+            shape = RoundedCornerShape(26.dp),
+            glassTintState = cardTintState,
+            borderSpecular = colors.borderSpecular,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 380.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfacePillSubtle)
+                        .border(1.dp, colors.borderSpecular, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = iconVector,
+                        contentDescription = null,
+                        tint = colors.inkPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                Text(
+                    text = headline,
+                    style = typography.sheetTitle,
+                    color = colors.inkPrimary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("page_error_headline"),
+                )
+
+                if (displayHost.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.surfacePillSubtle)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = displayHost,
+                            style = typography.urlDomainPill,
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                Text(
+                    text = subtitle,
+                    style = typography.bodyCompact,
+                    color = colors.inkSecondary,
+                    textAlign = TextAlign.Center,
+                )
+
+                if (recovery.rawErrorName.isNotBlank()) {
+                    Text(
+                        text = recovery.rawErrorName,
+                        style = typography.captionMetadata,
+                        color = colors.inkFaint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Spacer(Modifier.height(4.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (showCancelAuto) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(colors.surfacePillSubtle)
+                                .border(1.dp, colors.borderSpecular, CircleShape)
+                                .clickable(onClick = onCancelAutoReload)
+                                .padding(vertical = 11.dp)
+                                .testTag("page_error_cancel_auto_reload"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                style = typography.controlPillLabel.copy(fontWeight = FontWeight.Medium),
+                                color = colors.inkPrimary,
+                            )
+                        }
+                    } else if (recovery.canGoBack) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(colors.surfacePillSubtle)
+                                .border(1.dp, colors.borderSpecular, CircleShape)
+                                .clickable(onClick = onGoBack)
+                                .padding(vertical = 11.dp)
+                                .testTag("page_error_go_back"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Go Back",
+                                style = typography.controlPillLabel.copy(fontWeight = FontWeight.Medium),
+                                color = colors.inkPrimary,
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(CircleShape)
+                            .background(colors.surfacePillActive)
+                            .clickable(onClick = onRetry)
+                            .padding(vertical = 11.dp)
+                            .testTag("page_error_retry_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = primaryButtonLabel,
+                            style = typography.controlPillLabel.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkOnPillActive,
+                        )
+                    }
+                }
             }
         }
     }

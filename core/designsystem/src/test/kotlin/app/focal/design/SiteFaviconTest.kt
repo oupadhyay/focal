@@ -1,11 +1,20 @@
 package app.focal.design
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.net.InetAddress
 
 class SiteFaviconTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun `normalizeHost extracts clean domain across URLs, search templates, and mobile subdomains`() {
@@ -57,5 +66,110 @@ class SiteFaviconTest {
         val combined = fakeIcoHeader + pngMagic
         assertEquals(22, FaviconCache.findEmbeddedPngOffset(combined))
         assertEquals(-1, FaviconCache.findEmbeddedPngOffset(ByteArray(32) { 0x11 }))
+    }
+
+    @Test
+    fun `SSRF guard blocks private, loopback, link-local, CGNAT, ULA, multicast, 0_0_0_0_8, and IPv4-mapped IPv6`() {
+        val blockedIps = listOf(
+            byteArrayOf(0, 0, 0, 0), // 0.0.0.0/8
+            byteArrayOf(0, 1, 2, 3), // 0.0.0.0/8
+            byteArrayOf(10, 0, 0, 1), // RFC 1918
+            byteArrayOf(100, 64, 0, 1), // CGNAT start
+            byteArrayOf(100, 127, 255.toByte(), 254.toByte()), // CGNAT end
+            byteArrayOf(127, 0, 0, 1), // Loopback
+            byteArrayOf(169.toByte(), 254.toByte(), 169.toByte(), 254.toByte()), // Metadata / link-local
+            byteArrayOf(172.toByte(), 16, 0, 1), // RFC 1918
+            byteArrayOf(192.toByte(), 168.toByte(), 1, 1), // RFC 1918
+            byteArrayOf(224.toByte(), 0, 0, 1), // Multicast
+            byteArrayOf(240.toByte(), 0, 0, 1), // Reserved
+            // IPv6 loopback ::1
+            byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
+            // IPv6 ULA fc00::1 and fd12::1
+            byteArrayOf(0xFC.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
+            byteArrayOf(0xFD.toByte(), 0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
+            // IPv6 link-local fe80::1
+            byteArrayOf(0xFE.toByte(), 0x80.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
+            // IPv6 multicast ff02::1
+            byteArrayOf(0xFF.toByte(), 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
+            // IPv4-mapped IPv6 ::ffff:127.0.0.1
+            byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF.toByte(), 0xFF.toByte(), 127, 0, 0, 1),
+            // IPv4-mapped IPv6 ::ffff:100.64.0.1 (CGNAT)
+            byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF.toByte(), 0xFF.toByte(), 100, 64, 0, 1),
+            // IPv4-mapped IPv6 ::ffff:169.254.169.254
+            byteArrayOf(
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF.toByte(), 0xFF.toByte(),
+                169.toByte(), 254.toByte(), 169.toByte(), 254.toByte(),
+            ),
+        )
+        for (raw in blockedIps) {
+            assertTrue("Expected blocked IP bytes ${raw.contentToString()}", FaviconCache.isPrivateOrReservedIpBytes(raw))
+            assertTrue(
+                "Expected blocked InetAddress ${raw.contentToString()}",
+                FaviconCache.isPrivateOrReservedAddress(InetAddress.getByAddress(raw)),
+            )
+        }
+
+        val publicIps = listOf(
+            byteArrayOf(1, 1, 1, 1),
+            byteArrayOf(8, 8, 8, 8),
+            byteArrayOf(100, 128.toByte(), 0, 1), // Just outside CGNAT 100.64.0.0/10
+            byteArrayOf(93, 184.toByte(), 216.toByte(), 34),
+            // Public IPv6 2606:4700:4700::1111
+            byteArrayOf(0x26, 0x06, 0x47, 0x00, 0x47, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11),
+            // IPv4-mapped public IPv6 ::ffff:93.184.216.34
+            byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF.toByte(), 0xFF.toByte(), 93, 184.toByte(), 216.toByte(), 34),
+        )
+        for (raw in publicIps) {
+            assertFalse("Expected public IP bytes allowed ${raw.contentToString()}", FaviconCache.isPrivateOrReservedIpBytes(raw))
+            assertFalse(
+                "Expected public InetAddress allowed ${raw.contentToString()}",
+                FaviconCache.isPrivateOrReservedAddress(InetAddress.getByAddress(raw)),
+            )
+        }
+
+        // Local hostnames & numeric private literals must be blocked directly
+        assertTrue(FaviconCache.isBlockedHost("localhost"))
+        assertTrue(FaviconCache.isBlockedHost("sub.localhost"))
+        assertTrue(FaviconCache.isBlockedHost("printer.local"))
+        assertTrue(FaviconCache.isBlockedHost("metadata.google.internal"))
+        assertTrue(FaviconCache.isBlockedHost("127.0.0.1"))
+        assertTrue(FaviconCache.isBlockedHost("[::1]"))
+        assertTrue(FaviconCache.isBlockedHost("100.64.0.1"))
+        assertTrue(FaviconCache.isBlockedHost("[fc00::1]"))
+        assertFalse(FaviconCache.isBlockedHost("1.1.1.1"))
+    }
+
+    @Test
+    fun `redirect protocol check blocks HTTPS to HTTP downgrades and non-HTTP schemes`() {
+        assertTrue(FaviconCache.isAllowedRedirectProtocolTransition("https", "https"))
+        assertTrue(FaviconCache.isAllowedRedirectProtocolTransition("http", "https"))
+        assertTrue(FaviconCache.isAllowedRedirectProtocolTransition("http", "http"))
+        assertFalse(FaviconCache.isAllowedRedirectProtocolTransition("https", "http"))
+        assertFalse(FaviconCache.isAllowedRedirectProtocolTransition("https", "file"))
+        assertFalse(FaviconCache.isAllowedRedirectProtocolTransition("http", "javascript"))
+    }
+
+    @Test
+    fun `pruneDiskCacheIfNeeded caps PNG count by oldest lastModified and preserves in-flight tmp files`() {
+        val dir = File(tempFolder.root, "favicons").apply { mkdirs() }
+        val baseTime = 1_700_000_000_000L
+        for (i in 0 until 8) {
+            File(dir, "icon_$i.png").apply {
+                writeBytes(byteArrayOf(1, 2, 3))
+                setLastModified(baseTime + i * 1_000L)
+            }
+        }
+        val activeTmp = File(dir, "icon_new.png.uuid.tmp").apply { writeBytes(byteArrayOf(4, 5)) }
+
+        FaviconCache.pruneDiskCacheIfNeeded(dir, maxFiles = 3)
+
+        val remainingPngs = dir.listFiles { f -> f.name.endsWith(".png") }?.map { it.name }?.sorted()
+        assertEquals(listOf("icon_5.png", "icon_6.png", "icon_7.png"), remainingPngs)
+        assertTrue("Active .tmp file must not be pruned", activeTmp.exists())
+
+        val key1 = FaviconCache.buildExplicitCacheKey("example.com", "https://example.com/icon-a.png")
+        val key2 = FaviconCache.buildExplicitCacheKey("example.com", "https://example.com/icon-b.png")
+        assertNotEquals(key1, key2)
+        assertTrue(key1.startsWith("example.com#"))
     }
 }

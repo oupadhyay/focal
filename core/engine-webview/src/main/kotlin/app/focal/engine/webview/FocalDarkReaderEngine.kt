@@ -223,24 +223,34 @@ object FocalDarkReaderEngine {
             ]);
             const GRADIENT_COLOR_RE = /rgba?\([^)]+\)|hsla?\([^)]+\)|oklch\([^)]+\)|oklab\([^)]+\)|color\([^)]+\)/gi;
             const RGB_RE = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,\/]\s*([\d.]+%?))?\s*\)$/i;
+            const HAS_WEAK_REF = typeof WeakRef === 'function';
 
             const state = {
               enabled: false,
               rootNeedsDark: true,
               isApplying: false,
-              origMap: new Map(),
+              origMap: new WeakMap(),
               appliedMap: new WeakMap(),
+              overPhotoMap: new WeakMap(),
+              trackedSet: new WeakSet(),
+              trackedRefs: [],
+              reevalSet: new WeakSet(),
+              styleChangedSet: new WeakSet(),
+              needsCompact: false,
+              needsRootReeval: false,
               observers: new Set(),
               observedRoots: new WeakSet(),
               pendingQueue: [],
-              pendingSet: new Set(),
+              pendingHead: 0,
+              pendingSet: new WeakSet(),
               rafId: 0,
               parseCache: new Map(),
               bgCache: new Map(),
               fgCache: new Map(),
               borderCache: new Map(),
               canvasCtx: null,
-              domReadyHandler: null
+              domReadyHandler: null,
+              loadHandler: null
             };
 
             function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -444,17 +454,65 @@ object FocalDarkReaderEngine {
                 style.id = BASE_STYLE_ID;
                 (document.head || document.documentElement).appendChild(style);
               }
-              const rootCanvasRule = rootNeedsCanvasDark
-                ? 'html { background-color: $CANVAS_DARK_HEX !important; color: $TEXT_LIGHT_HEX; } '
+              const rootAndInputRules = rootNeedsCanvasDark
+                ? 'html { background-color: $CANVAS_DARK_HEX !important; color: $TEXT_LIGHT_HEX; } ' +
+                  'input:not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="color"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select { ' +
+                  'background-color: #1A1D24 !important; color: $TEXT_LIGHT_HEX !important; border-color: #323743 !important; } ' +
+                  'input::placeholder, textarea::placeholder { color: #8E95A3 !important; } ' +
+                  'hr { border-color: #2A2E37 !important; } '
                 : '';
               style.textContent =
                 ':root { color-scheme: dark !important; } ' +
-                rootCanvasRule +
-                'input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select { ' +
-                'background-color: #1A1D24 !important; color: $TEXT_LIGHT_HEX !important; border-color: #323743 !important; } ' +
-                'input::placeholder, textarea::placeholder { color: #8E95A3 !important; } ' +
-                '::selection { background-color: #35589A !important; color: #F4F5F7 !important; } ' +
-                'hr { border-color: #2A2E37 !important; }';
+                rootAndInputRules +
+                '::selection { background-color: #35589A !important; color: #F4F5F7 !important; }';
+            }
+
+            function trackElement(el) {
+              if (!el || state.trackedSet.has(el)) return;
+              state.trackedSet.add(el);
+              state.trackedRefs.push(HAS_WEAK_REF ? new WeakRef(el) : el);
+              if (state.trackedRefs.length > 1024 && (state.trackedRefs.length % 256) === 0) {
+                state.needsCompact = true;
+              }
+            }
+
+            function compactTrackedRefs() {
+              const refs = state.trackedRefs;
+              let writeIdx = 0;
+              for (let i = 0; i < refs.length; i++) {
+                const entry = refs[i];
+                const el = HAS_WEAK_REF ? entry.deref() : entry;
+                if (el && el.isConnected && state.origMap.has(el)) {
+                  refs[writeIdx++] = entry;
+                } else if (el) {
+                  state.trackedSet.delete(el);
+                }
+              }
+              refs.length = writeIdx;
+            }
+
+            function forgetDetachedNode(node) {
+              if (!node || node.nodeType !== 1) return;
+              state.origMap.delete(node);
+              state.appliedMap.delete(node);
+              state.overPhotoMap.delete(node);
+              state.trackedSet.delete(node);
+              state.reevalSet.delete(node);
+              state.styleChangedSet.delete(node);
+              state.pendingSet.delete(node);
+              if (node.querySelectorAll) {
+                const descendants = node.querySelectorAll('*');
+                for (let i = 0; i < descendants.length; i++) {
+                  const d = descendants[i];
+                  state.origMap.delete(d);
+                  state.appliedMap.delete(d);
+                  state.overPhotoMap.delete(d);
+                  state.trackedSet.delete(d);
+                  state.reevalSet.delete(d);
+                  state.styleChangedSet.delete(d);
+                  state.pendingSet.delete(d);
+                }
+              }
             }
 
             function restoreElement(el) {
@@ -470,16 +528,35 @@ object FocalDarkReaderEngine {
               }
               state.origMap.delete(el);
               state.appliedMap.delete(el);
+              state.trackedSet.delete(el);
+            }
+
+            function pruneExternallyMutatedStyleProps(el) {
+              const applied = state.appliedMap.get(el);
+              if (!applied || !el.style) return;
+              const orig = state.origMap.get(el);
+              for (const prop in applied) {
+                if (el.style.getPropertyValue(prop) !== applied[prop]) {
+                  delete applied[prop];
+                  if (orig) delete orig[prop];
+                }
+              }
+            }
+
+            function isFocalApplied(el, applied, prop) {
+              if (!applied || !(prop in applied) || !el.style) return false;
+              return el.style.getPropertyValue(prop) === applied[prop];
             }
 
             function recordAndSet(el, prop, value) {
               if (!el || !el.style) return;
               let applied = state.appliedMap.get(el);
-              if (applied && applied[prop] === value) return;
+              if (applied && applied[prop] === value && el.style.getPropertyValue(prop) === value) return;
               let orig = state.origMap.get(el);
               if (!orig) {
                 orig = Object.create(null);
                 state.origMap.set(el, orig);
+                trackElement(el);
               }
               if (!(prop in orig)) {
                 orig[prop] = [el.style.getPropertyValue(prop), el.style.getPropertyPriority(prop)];
@@ -489,7 +566,7 @@ object FocalDarkReaderEngine {
                 applied = Object.create(null);
                 state.appliedMap.set(el, applied);
               }
-              applied[prop] = value;
+              applied[prop] = el.style.getPropertyValue(prop) || value;
             }
 
             function hasPhotoBackground(bgImg) {
@@ -506,76 +583,105 @@ object FocalDarkReaderEngine {
             function analyzeElement(el) {
               if (!el || el.nodeType !== 1 || !el.style) return null;
               const tag = el.tagName ? el.tagName.toUpperCase() : '';
-              if (SKIP_TAGS.has(tag) || MEDIA_TAGS.has(tag)) return null;
+              if (SKIP_TAGS.has(tag)) return null;
+              if (MEDIA_TAGS.has(tag)) {
+                state.overPhotoMap.set(el, true);
+                return null;
+              }
 
               const cs = window.getComputedStyle(el);
               if (!cs || cs.display === 'none') return null;
 
+              const applied = state.appliedMap.get(el);
               const updates = [];
               const bgImg = cs.backgroundImage;
               const photoBg = hasPhotoBackground(bgImg);
               const isRootOrBody = (el === document.documentElement || el === document.body);
+              const isClippedGradientText =
+                cs.backgroundClip === 'text' ||
+                cs.webkitBackgroundClip === 'text' ||
+                (typeof cs.getPropertyValue === 'function' &&
+                  (cs.getPropertyValue('background-clip') === 'text' ||
+                    cs.getPropertyValue('-webkit-background-clip') === 'text'));
+
+              const bg = cs.backgroundColor;
+              const parsedBg = parseColor(bg);
 
               if (!photoBg) {
-                const bg = cs.backgroundColor;
-                const parsedBg = parseColor(bg);
-                if (isRootOrBody && state.rootNeedsDark && (!parsedBg || parsedBg[3] <= 0.01)) {
-                  updates.push(['background-color', '$CANVAS_DARK_HEX']);
-                } else {
-                  const nextBg = transformBg(bg);
-                  if (nextBg) updates.push(['background-color', nextBg]);
+                if (!isFocalApplied(el, applied, 'background-color')) {
+                  if (isRootOrBody && state.rootNeedsDark && (!parsedBg || parsedBg[3] <= 0.01)) {
+                    updates.push(['background-color', '$CANVAS_DARK_HEX']);
+                  } else {
+                    const nextBg = transformBg(bg);
+                    if (nextBg) updates.push(['background-color', nextBg]);
+                  }
                 }
-                const nextGrad = transformGradient(bgImg);
-                if (nextGrad) updates.push(['background-image', nextGrad]);
+                if (!isClippedGradientText && !isFocalApplied(el, applied, 'background-image')) {
+                  const nextGrad = transformGradient(bgImg);
+                  if (nextGrad) updates.push(['background-image', nextGrad]);
+                }
               }
 
-              // Protect text layered directly over photographic hero backgrounds without an opaque box
-              let overRawPhoto = photoBg;
-              if (!overRawPhoto && el.parentElement) {
-                const pcs = window.getComputedStyle(el.parentElement);
-                const ownBg = parseColor(cs.backgroundColor);
-                if (pcs && hasPhotoBackground(pcs.backgroundImage) && (!ownBg || ownBg[3] < 0.35)) {
-                  overRawPhoto = true;
-                }
-              }
-              if (!overRawPhoto) {
+              // Propagate overPhotoMap top-down so elements at any depth inside a photographic or
+              // media hero container stay protected without extra parent getComputedStyle() reads.
+              const hasOpaqueOwnBg = !!(parsedBg && parsedBg[3] >= 0.35);
+              const parentEl = el.parentElement;
+              const parentOverPhoto = !!(
+                parentEl &&
+                (state.overPhotoMap.get(parentEl) === true ||
+                  (parentEl.tagName && MEDIA_TAGS.has(parentEl.tagName.toUpperCase())))
+              );
+              const overRawPhoto = photoBg || (parentOverPhoto && !hasOpaqueOwnBg);
+              state.overPhotoMap.set(el, overRawPhoto);
+
+              if (!overRawPhoto && !isClippedGradientText && !isFocalApplied(el, applied, 'color')) {
                 const nextFg = transformFg(cs.color);
                 if (nextFg) updates.push(['color', nextFg]);
               }
 
-              if (cs.borderTopWidth !== '0px') {
+              if (cs.borderTopWidth !== '0px' && !isFocalApplied(el, applied, 'border-top-color')) {
                 const bTop = transformBorder(cs.borderTopColor);
                 if (bTop) updates.push(['border-top-color', bTop]);
               }
-              if (cs.borderRightWidth !== '0px') {
+              if (cs.borderRightWidth !== '0px' && !isFocalApplied(el, applied, 'border-right-color')) {
                 const bRight = transformBorder(cs.borderRightColor);
                 if (bRight) updates.push(['border-right-color', bRight]);
               }
-              if (cs.borderBottomWidth !== '0px') {
+              if (cs.borderBottomWidth !== '0px' && !isFocalApplied(el, applied, 'border-bottom-color')) {
                 const bBottom = transformBorder(cs.borderBottomColor);
                 if (bBottom) updates.push(['border-bottom-color', bBottom]);
               }
-              if (cs.borderLeftWidth !== '0px') {
+              if (cs.borderLeftWidth !== '0px' && !isFocalApplied(el, applied, 'border-left-color')) {
                 const bLeft = transformBorder(cs.borderLeftColor);
                 if (bLeft) updates.push(['border-left-color', bLeft]);
               }
-              if (cs.outlineStyle !== 'none' && cs.outlineWidth !== '0px') {
+              if (
+                cs.outlineStyle !== 'none' &&
+                cs.outlineWidth !== '0px' &&
+                !isFocalApplied(el, applied, 'outline-color')
+              ) {
                 const nextOut = transformBorder(cs.outlineColor);
                 if (nextOut) updates.push(['outline-color', nextOut]);
               }
 
-              const nextShadow = transformShadow(cs.boxShadow);
-              if (nextShadow) updates.push(['box-shadow', nextShadow]);
+              if (!isFocalApplied(el, applied, 'box-shadow')) {
+                const nextShadow = transformShadow(cs.boxShadow);
+                if (nextShadow) updates.push(['box-shadow', nextShadow]);
+              }
 
               const lowerTag = el.tagName ? el.tagName.toLowerCase() : '';
               if (SVG_SHAPE_TAGS.has(lowerTag)) {
-                const fill = cs.fill;
-                if (fill && fill !== 'none' && isDarkNeutralColor(fill)) {
-                  updates.push(['fill', '$TEXT_LIGHT_HEX']);
+                if (!isFocalApplied(el, applied, 'fill')) {
+                  const fill = cs.fill;
+                  if (fill && fill !== 'none' && isDarkNeutralColor(fill)) {
+                    updates.push(['fill', '$TEXT_LIGHT_HEX']);
+                  }
                 }
-                const stroke = cs.stroke;
-                if (stroke && stroke !== 'none' && isDarkNeutralColor(stroke)) {
-                  updates.push(['stroke', '$TEXT_LIGHT_HEX']);
+                if (!isFocalApplied(el, applied, 'stroke')) {
+                  const stroke = cs.stroke;
+                  if (stroke && stroke !== 'none' && isDarkNeutralColor(stroke)) {
+                    updates.push(['stroke', '$TEXT_LIGHT_HEX']);
+                  }
                 }
               }
 
@@ -584,6 +690,27 @@ object FocalDarkReaderEngine {
 
             function processElements(elements) {
               if (!state.enabled || elements.length === 0) return;
+
+              // Perform any deferred class/theme restore and style-diff pruning inline inside the
+              // rAF batch right before reading computed styles to eliminate white flashes.
+              state.isApplying = true;
+              try {
+                for (let i = 0; i < elements.length; i++) {
+                  const el = elements[i];
+                  if (!el || !el.isConnected) continue;
+                  if (state.reevalSet.has(el)) {
+                    state.reevalSet.delete(el);
+                    state.styleChangedSet.delete(el);
+                    restoreElement(el);
+                  } else if (state.styleChangedSet.has(el)) {
+                    state.styleChangedSet.delete(el);
+                    pruneExternallyMutatedStyleProps(el);
+                  }
+                }
+              } finally {
+                state.isApplying = false;
+              }
+
               // Phase 1: Pure style reads (zero interleaved layout thrash)
               const batch = [];
               for (let i = 0; i < elements.length; i++) {
@@ -607,9 +734,19 @@ object FocalDarkReaderEngine {
               }
             }
 
+            function enqueueElement(el) {
+              if (!el || state.pendingSet.has(el)) return;
+              state.pendingSet.add(el);
+              state.pendingQueue.push(el);
+            }
+
             function enqueueRoot(root, syncFirstChunk) {
               if (!root || !state.enabled) return;
-              observeRoot(root);
+              // P0-2: Only attach a MutationObserver to Document or ShadowRoot (nodeType === 11),
+              // never to dynamically inserted regular DOM elements.
+              if (root === document || root.nodeType === 11) {
+                observeRoot(root);
+              }
               const collected = [];
               if (root === document) {
                 if (document.documentElement) collected.push(document.documentElement);
@@ -629,51 +766,69 @@ object FocalDarkReaderEngine {
                 const immediate = collected.slice(0, 420);
                 processElements(immediate);
                 for (let i = 420; i < collected.length; i++) {
-                  const el = collected[i];
-                  if (!state.pendingSet.has(el)) {
-                    state.pendingSet.add(el);
-                    state.pendingQueue.push(el);
-                  }
+                  enqueueElement(collected[i]);
                 }
                 scheduleFlush();
               } else {
                 for (let i = 0; i < collected.length; i++) {
-                  const el = collected[i];
-                  if (!state.pendingSet.has(el)) {
-                    state.pendingSet.add(el);
-                    state.pendingQueue.push(el);
-                  }
+                  enqueueElement(collected[i]);
                 }
                 scheduleFlush();
               }
             }
 
             function scheduleFlush() {
-              if (!state.enabled || state.rafId || state.pendingQueue.length === 0) return;
+              if (!state.enabled || state.rafId) return;
+              const hasPending = state.pendingHead < state.pendingQueue.length;
+              if (!hasPending && !state.needsRootReeval && !state.needsCompact) return;
               state.rafId = window.requestAnimationFrame(function() {
                 state.rafId = 0;
                 if (!state.enabled) return;
-                const chunk = state.pendingQueue.splice(0, 350);
-                for (let i = 0; i < chunk.length; i++) {
-                  state.pendingSet.delete(chunk[i]);
+                if (state.needsRootReeval) {
+                  state.needsRootReeval = false;
+                  reevaluateRootDarkness();
                 }
-                processElements(chunk);
-                if (state.pendingQueue.length > 0) {
+                if (state.pendingHead < state.pendingQueue.length) {
+                  const end = Math.min(state.pendingHead + 350, state.pendingQueue.length);
+                  const chunk = state.pendingQueue.slice(state.pendingHead, end);
+                  state.pendingHead = end;
+                  if (state.pendingHead >= state.pendingQueue.length) {
+                    state.pendingQueue.length = 0;
+                    state.pendingHead = 0;
+                  }
+                  for (let i = 0; i < chunk.length; i++) {
+                    state.pendingSet.delete(chunk[i]);
+                  }
+                  processElements(chunk);
+                }
+                if (state.needsCompact) {
+                  state.needsCompact = false;
+                  compactTrackedRefs();
+                }
+                if (state.pendingHead < state.pendingQueue.length || state.needsRootReeval) {
                   scheduleFlush();
                 }
               });
             }
 
             function observeRoot(root) {
+              if (root !== document && (!root || root.nodeType !== 11)) return;
               const target = (root === document) ? document.documentElement : root;
               if (!target || state.observedRoots.has(target)) return;
               state.observedRoots.add(target);
               const observer = new MutationObserver(function(mutations) {
                 if (!state.enabled || state.isApplying) return;
-                const reeval = [];
+                let hasQueued = false;
                 for (let i = 0; i < mutations.length; i++) {
                   const m = mutations[i];
                   if (m.type === 'childList') {
+                    for (let j = 0; j < m.removedNodes.length; j++) {
+                      const rem = m.removedNodes[j];
+                      if (rem && rem.nodeType === 1) {
+                        forgetDetachedNode(rem);
+                        state.needsCompact = true;
+                      }
+                    }
                     for (let j = 0; j < m.addedNodes.length; j++) {
                       const n = m.addedNodes[j];
                       if (n && n.nodeType === 1 && n.id !== BASE_STYLE_ID) {
@@ -681,24 +836,23 @@ object FocalDarkReaderEngine {
                       }
                     }
                   } else if (m.type === 'attributes' && m.target && m.target.nodeType === 1 && m.target.id !== BASE_STYLE_ID) {
-                    reeval.push(m.target);
+                    const attr = m.attributeName;
+                    if (attr === 'style') {
+                      state.styleChangedSet.add(m.target);
+                    } else {
+                      state.reevalSet.add(m.target);
+                      if (
+                        (m.target === document.documentElement || m.target === document.body) &&
+                        (attr === 'data-theme' || attr === 'data-color-mode' || attr === 'class')
+                      ) {
+                        state.needsRootReeval = true;
+                      }
+                    }
+                    enqueueElement(m.target);
+                    hasQueued = true;
                   }
                 }
-                if (reeval.length > 0) {
-                  state.isApplying = true;
-                  try {
-                    for (let i = 0; i < reeval.length; i++) {
-                      restoreElement(reeval[i]);
-                    }
-                  } finally {
-                    state.isApplying = false;
-                  }
-                  for (let i = 0; i < reeval.length; i++) {
-                    if (!state.pendingSet.has(reeval[i])) {
-                      state.pendingSet.add(reeval[i]);
-                      state.pendingQueue.push(reeval[i]);
-                    }
-                  }
+                if (hasQueued || state.needsRootReeval || state.needsCompact) {
                   scheduleFlush();
                 }
               });
@@ -706,45 +860,79 @@ object FocalDarkReaderEngine {
                 childList: true,
                 subtree: true,
                 attributes: true,
-                attributeFilter: ['class']
+                attributeFilter: ['style', 'class', 'data-theme', 'data-color-mode']
               });
               state.observers.add(observer);
             }
 
             function checkRootNeedsCanvasDark() {
+              const base = document.getElementById(BASE_STYLE_ID);
+              const prevDisabled = base ? base.disabled : false;
               const docEl = document.documentElement;
               const body = document.body;
-              const docBg = docEl ? parseColor(window.getComputedStyle(docEl).backgroundColor) : null;
-              const bodyBg = body ? parseColor(window.getComputedStyle(body).backgroundColor) : null;
-              const rootIsAlreadyDark = docBg && docBg[3] > 0.5 && luma(docBg[0], docBg[1], docBg[2]) <= 0.22;
-              const bodyIsAlreadyDark = bodyBg && bodyBg[3] > 0.5 && luma(bodyBg[0], bodyBg[1], bodyBg[2]) <= 0.22;
-              return !(rootIsAlreadyDark || bodyIsAlreadyDark);
+              const hadDocOrig = !!(docEl && state.origMap.has(docEl));
+              const hadBodyOrig = !!(body && state.origMap.has(body));
+              let needsDark = true;
+              const prevApplying = state.isApplying;
+              state.isApplying = true;
+              try {
+                if (base) base.disabled = true;
+                if (hadDocOrig) restoreElement(docEl);
+                if (hadBodyOrig) restoreElement(body);
+                const docBg = docEl ? parseColor(window.getComputedStyle(docEl).backgroundColor) : null;
+                const bodyBg = body ? parseColor(window.getComputedStyle(body).backgroundColor) : null;
+                const rootIsAlreadyDark = docBg && docBg[3] > 0.5 && luma(docBg[0], docBg[1], docBg[2]) <= 0.22;
+                const bodyIsAlreadyDark = bodyBg && bodyBg[3] > 0.5 && luma(bodyBg[0], bodyBg[1], bodyBg[2]) <= 0.22;
+                needsDark = !(rootIsAlreadyDark || bodyIsAlreadyDark);
+              } finally {
+                if (base) base.disabled = prevDisabled;
+                state.isApplying = prevApplying;
+              }
+              return needsDark;
+            }
+
+            function reevaluateRootDarkness() {
+              if (!state.enabled) return;
+              state.rootNeedsDark = checkRootNeedsCanvasDark();
+              ensureBaseStyle(state.rootNeedsDark);
+              enqueueRoot(document, true);
             }
 
             window.__focalDarkReader = {
               enable: function() {
-                if (!state.enabled) {
-                  state.rootNeedsDark = checkRootNeedsCanvasDark();
-                }
+                state.rootNeedsDark = checkRootNeedsCanvasDark();
                 state.enabled = true;
                 ensureBaseStyle(state.rootNeedsDark);
                 enqueueRoot(document, true);
                 if (!state.domReadyHandler && document.readyState === 'loading') {
                   state.domReadyHandler = function() {
-                    if (state.enabled) enqueueRoot(document, true);
+                    state.domReadyHandler = null;
+                    reevaluateRootDarkness();
                   };
                   document.addEventListener('DOMContentLoaded', state.domReadyHandler, { once: true });
+                }
+                if (!state.loadHandler && document.readyState !== 'complete') {
+                  state.loadHandler = function() {
+                    state.loadHandler = null;
+                    reevaluateRootDarkness();
+                  };
+                  window.addEventListener('load', state.loadHandler, { once: true });
                 }
               },
               disable: function() {
                 state.enabled = false;
                 state.rootNeedsDark = true;
+                state.needsCompact = false;
+                state.needsRootReeval = false;
                 if (state.rafId) {
                   window.cancelAnimationFrame(state.rafId);
                   state.rafId = 0;
                 }
                 state.pendingQueue.length = 0;
-                state.pendingSet.clear();
+                state.pendingHead = 0;
+                state.pendingSet = new WeakSet();
+                state.reevalSet = new WeakSet();
+                state.styleChangedSet = new WeakSet();
                 state.observers.forEach(function(obs) {
                   try { obs.disconnect(); } catch (_) {}
                 });
@@ -754,19 +942,27 @@ object FocalDarkReaderEngine {
                   document.removeEventListener('DOMContentLoaded', state.domReadyHandler);
                   state.domReadyHandler = null;
                 }
+                if (state.loadHandler) {
+                  window.removeEventListener('load', state.loadHandler);
+                  state.loadHandler = null;
+                }
                 const base = document.getElementById(BASE_STYLE_ID);
                 if (base) base.remove();
                 state.isApplying = true;
                 try {
-                  const elements = Array.from(state.origMap.keys());
-                  for (let i = 0; i < elements.length; i++) {
-                    restoreElement(elements[i]);
+                  for (let i = 0; i < state.trackedRefs.length; i++) {
+                    const entry = state.trackedRefs[i];
+                    const el = HAS_WEAK_REF ? entry.deref() : entry;
+                    if (el) restoreElement(el);
                   }
                 } finally {
                   state.isApplying = false;
                 }
-                state.origMap.clear();
+                state.trackedRefs.length = 0;
+                state.trackedSet = new WeakSet();
+                state.origMap = new WeakMap();
                 state.appliedMap = new WeakMap();
+                state.overPhotoMap = new WeakMap();
               }
             };
           })();

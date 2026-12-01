@@ -66,6 +66,9 @@ interface BookmarkDao {
     @Query("SELECT * FROM bookmarks ORDER BY sortOrder ASC, updatedAtEpochMs DESC")
     fun observeAllBookmarks(): Flow<List<BookmarkEntity>>
 
+    @Query("SELECT * FROM bookmarks")
+    suspend fun getAllBookmarksOnce(): List<BookmarkEntity>
+
     @Upsert
     suspend fun upsertBookmark(bookmark: BookmarkEntity)
 
@@ -95,6 +98,9 @@ interface TabMetadataDao {
         """,
     )
     fun observeAllActiveTabs(): Flow<List<TabMetadataEntity>>
+
+    @Query("SELECT id FROM tab_metadata WHERE isArchived = 1")
+    fun observeArchivedTabIds(): Flow<List<String>>
 
     @Query(
         """

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -108,6 +109,7 @@ fun LinkPeekSheet(
     onSaveImage: ((imageUrl: String) -> Unit)? = null,
     openInAppLabel: String? = null,
     onOpenInApp: ((url: String) -> Unit)? = null,
+    gpcEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val normalizedRawUrl = rawUrl.trim()
@@ -169,6 +171,7 @@ fun LinkPeekSheet(
                     onSaveImage = onSaveImage,
                     openInAppLabel = openInAppLabel,
                     onOpenInApp = onOpenInApp,
+                    gpcEnabled = gpcEnabled,
                     onDismiss = onDismiss,
                 )
             }
@@ -486,6 +489,7 @@ private fun LiveLinkPeekContent(
     onSaveImage: ((imageUrl: String) -> Unit)?,
     openInAppLabel: String? = null,
     onOpenInApp: ((url: String) -> Unit)? = null,
+    gpcEnabled: Boolean = true,
     onDismiss: () -> Unit,
 ) {
     val colors = FocalTheme.colors
@@ -680,6 +684,8 @@ private fun LiveLinkPeekContent(
                 LinkPeekWebPreview(
                     cleanUrl = cleanedResult.cleanUrl,
                     adblockController = adblockController,
+                    gpcEnabled = gpcEnabled,
+                    onRenderProcessGone = onDismiss,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -755,17 +761,23 @@ private fun LiveLinkPeekContent(
 private fun LinkPeekWebPreview(
     cleanUrl: String,
     adblockController: AdblockController,
+    gpcEnabled: Boolean,
+    onRenderProcessGone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val latestOnRenderProcessGone = rememberUpdatedState(onRenderProcessGone)
 
-    val previewWebView = remember(cleanUrl) {
+    val previewWebView = remember(cleanUrl, gpcEnabled) {
         WebView(context).apply {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            var peekCookieManager: CookieManager? = null
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 runCatching {
-                    ProfileStore.getInstance().getOrCreateProfile(WebViewSession.LINK_PEEK_PROFILE_NAME)
+                    val peekProfile = ProfileStore.getInstance()
+                        .getOrCreateProfile(WebViewSession.LINK_PEEK_PROFILE_NAME)
                     WebViewCompat.setProfile(this, WebViewSession.LINK_PEEK_PROFILE_NAME)
+                    peekCookieManager = peekProfile.cookieManager
                 }
             }
             settings.apply {
@@ -784,8 +796,22 @@ private fun LinkPeekWebPreview(
                 if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
                     runCatching { WebSettingsCompat.setSafeBrowsingEnabled(this, false) }
                 }
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.BACK_FORWARD_CACHE)) {
+                    runCatching { WebSettingsCompat.setBackForwardCacheEnabled(this, false) }
+                }
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.SPECULATIVE_LOADING)) {
+                    runCatching {
+                        WebSettingsCompat.setSpeculativeLoadingStatus(
+                            this,
+                            WebSettingsCompat.SPECULATIVE_LOADING_DISABLED,
+                        )
+                    }
+                }
             }
-            runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(this, false) }
+            // Enforce third-party cookie rejection on the isolated Link Peek profile's CookieManager
+            runCatching {
+                (peekCookieManager ?: CookieManager.getInstance()).setAcceptThirdPartyCookies(this, false)
+            }
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
@@ -808,16 +834,37 @@ private fun LinkPeekWebPreview(
                 ): WebResourceResponse? {
                     val req = request ?: return null
                     if (req.isForMainFrame) return null
+                    val reqUri = req.url ?: return null
+                    val scheme = reqUri.scheme?.lowercase()
+                    if (scheme == "data" || scheme == "blob") return null
                     val decision = adblockController.checkNetworkRequest(
-                        requestUrl = req.url?.toString().orEmpty(),
+                        requestUrl = reqUri.toString(),
                         sourceUrl = cleanUrl,
-                        resourceType = "other",
+                        resourceType = inferPeekAdblockResourceType(req),
                     )
                     return AdblockWebResponses.toWebResourceResponse(decision)
                 }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?,
+                ): Boolean {
+                    // Recover cleanly without crashing Focal when the isolated preview renderer dies
+                    (view?.parent as? ViewGroup)?.removeView(view)
+                    if (view != null) {
+                        view.post { latestOnRenderProcessGone.value.invoke() }
+                    } else {
+                        latestOnRenderProcessGone.value.invoke()
+                    }
+                    return true
+                }
             }
             if (WebViewSession.isAllowedNavigationUrl(cleanUrl)) {
-                loadUrl(cleanUrl)
+                if (gpcEnabled && !cleanUrl.equals("about:blank", ignoreCase = true)) {
+                    loadUrl(cleanUrl, mapOf("Sec-GPC" to "1"))
+                } else {
+                    loadUrl(cleanUrl)
+                }
             }
         }
     }
@@ -825,10 +872,15 @@ private fun LinkPeekWebPreview(
     DisposableEffect(previewWebView) {
         onDispose {
             (previewWebView.parent as? ViewGroup)?.removeView(previewWebView)
-            previewWebView.stopLoading()
-            previewWebView.clearHistory()
-            previewWebView.clearCache(true)
-            previewWebView.destroy()
+            runCatching {
+                previewWebView.stopLoading()
+                previewWebView.webChromeClient = null
+                previewWebView.webViewClient = WebViewClient()
+                previewWebView.loadUrl("about:blank")
+                previewWebView.clearHistory()
+                previewWebView.clearCache(true)
+                previewWebView.destroy()
+            }
 
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 try {
@@ -857,6 +909,42 @@ private fun LinkPeekWebPreview(
                 }
             },
         )
+    }
+}
+
+private fun inferPeekAdblockResourceType(request: WebResourceRequest): String {
+    if (request.isForMainFrame) return "main_frame"
+    val headers = request.requestHeaders
+    val secFetchDest = headers?.entries
+        ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+        ?.value
+        ?.trim()
+        ?.lowercase()
+    when (secFetchDest) {
+        "script", "worker", "sharedworker", "serviceworker" -> return "script"
+        "style" -> return "stylesheet"
+        "image" -> return "image"
+        "font" -> return "font"
+        "iframe", "frame", "fencedframe", "embed", "object" -> return "sub_frame"
+        "audio", "video", "track" -> return "media"
+        "document" -> return "main_frame"
+        "empty" -> return "xmlhttprequest"
+    }
+    val accept = headers?.entries
+        ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
+        ?.value
+        ?.lowercase()
+        .orEmpty()
+    val path = request.url?.path?.lowercase().orEmpty()
+    return when {
+        accept.contains("text/css") || path.endsWith(".css") -> "stylesheet"
+        accept.contains("image/") || path.endsWith(".png") || path.endsWith(".jpg") ||
+            path.endsWith(".webp") || path.endsWith(".gif") || path.endsWith(".svg") -> "image"
+        path.endsWith(".js") || path.endsWith(".mjs") || accept.contains("javascript") -> "script"
+        path.endsWith(".woff2") || path.endsWith(".woff") || path.endsWith(".ttf") -> "font"
+        accept.contains("application/json") ||
+            headers?.keys?.any { it.equals("X-Requested-With", ignoreCase = true) } == true -> "xmlhttprequest"
+        else -> "other"
     }
 }
 

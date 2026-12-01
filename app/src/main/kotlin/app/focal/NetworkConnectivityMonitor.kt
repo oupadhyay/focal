@@ -1,0 +1,185 @@
+package app.focal
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Build
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class NetworkValidationState {
+    OFFLINE,
+    CAPTIVE_PORTAL,
+    UNVALIDATED,
+    VALIDATED_ONLINE,
+}
+
+data class NetworkSnapshot(
+    val state: NetworkValidationState = NetworkValidationState.VALIDATED_ONLINE,
+    val networkHandle: Long = 0L,
+    val isMetered: Boolean = false,
+) {
+    val isValidatedOnline: Boolean
+        get() = state == NetworkValidationState.VALIDATED_ONLINE
+
+    val isCaptivePortal: Boolean
+        get() = state == NetworkValidationState.CAPTIVE_PORTAL
+
+    val isOffline: Boolean
+        get() = state == NetworkValidationState.OFFLINE
+}
+
+interface ConnectivityObserver {
+    val snapshot: StateFlow<NetworkSnapshot>
+    fun startObserving()
+    fun stopObserving()
+}
+
+/**
+ * Foreground-scoped [ConnectivityManager] observer that distinguishes real validated internet
+ * (`NET_CAPABILITY_INTERNET && NET_CAPABILITY_VALIDATED && !NET_CAPABILITY_CAPTIVE_PORTAL`)
+ * from offline states and hotel/airport captive portals without draining battery in the background.
+ */
+class AndroidNetworkConnectivityMonitor(
+    context: Context,
+) : ConnectivityObserver {
+
+    private val connectivityManager =
+        context.applicationContext.getSystemService(ConnectivityManager::class.java)
+
+    private val _snapshot = MutableStateFlow(readCurrentSnapshot())
+    override val snapshot: StateFlow<NetworkSnapshot> = _snapshot.asStateFlow()
+
+    private val lock = Any()
+    private var registeredCallback: ConnectivityManager.NetworkCallback? = null
+
+    override fun startObserving() {
+        synchronized(lock) {
+            _snapshot.value = readCurrentSnapshot()
+            if (registeredCallback != null) return
+            val cm = connectivityManager ?: return
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    updateFromNetwork(network, cm.getNetworkCapabilities(network))
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    networkCapabilities: NetworkCapabilities,
+                ) {
+                    updateFromNetwork(network, networkCapabilities)
+                }
+
+                override fun onLost(network: Network) {
+                    // Re-read the active default network (handles seamless Wi-Fi <-> Cellular handoff
+                    // where the old network's onLost fires after the new default is already active).
+                    _snapshot.value = readCurrentSnapshot()
+                }
+
+                override fun onUnavailable() {
+                    _snapshot.value = NetworkSnapshot(
+                        state = NetworkValidationState.OFFLINE,
+                        networkHandle = 0L,
+                        isMetered = false,
+                    )
+                }
+            }
+            val registered = runCatching {
+                cm.registerDefaultNetworkCallback(callback)
+                true
+            }.getOrDefault(false)
+            if (registered) {
+                registeredCallback = callback
+            }
+        }
+    }
+
+    override fun stopObserving() {
+        synchronized(lock) {
+            val cb = registeredCallback ?: return
+            registeredCallback = null
+            runCatching {
+                connectivityManager?.unregisterNetworkCallback(cb)
+            }
+        }
+    }
+
+    private fun updateFromNetwork(
+        network: Network,
+        capabilities: NetworkCapabilities?,
+    ) {
+        val cm = connectivityManager
+        val active = cm?.activeNetwork
+        if (active != null && active != network) {
+            // Ignore callbacks from non-default secondary networks.
+            return
+        }
+        _snapshot.value = classifyCapabilities(
+            networkHandle = network.networkHandle,
+            capabilities = capabilities,
+        )
+    }
+
+    private fun readCurrentSnapshot(): NetworkSnapshot {
+        val cm = connectivityManager ?: return NetworkSnapshot(
+            state = NetworkValidationState.VALIDATED_ONLINE,
+            networkHandle = 0L,
+            isMetered = false,
+        )
+        return runCatching {
+            val active = cm.activeNetwork
+                ?: return NetworkSnapshot(state = NetworkValidationState.OFFLINE, networkHandle = 0L)
+            val caps = cm.getNetworkCapabilities(active)
+            classifyCapabilities(active.networkHandle, caps)
+        }.getOrDefault(
+            NetworkSnapshot(state = NetworkValidationState.VALIDATED_ONLINE, networkHandle = 0L),
+        )
+    }
+
+    companion object {
+        internal fun classifyCapabilities(
+            networkHandle: Long,
+            capabilities: NetworkCapabilities?,
+        ): NetworkSnapshot {
+            if (capabilities == null) {
+                return NetworkSnapshot(
+                    state = NetworkValidationState.OFFLINE,
+                    networkHandle = 0L,
+                    isMetered = false,
+                )
+            }
+            val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            if (!hasInternet) {
+                return NetworkSnapshot(
+                    state = NetworkValidationState.OFFLINE,
+                    networkHandle = networkHandle,
+                    isMetered = false,
+                )
+            }
+            val isMetered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val isCaptivePortal =
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+            if (isCaptivePortal) {
+                return NetworkSnapshot(
+                    state = NetworkValidationState.CAPTIVE_PORTAL,
+                    networkHandle = networkHandle,
+                    isMetered = isMetered,
+                )
+            }
+            val isValidated =
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val state = if (isValidated || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                NetworkValidationState.VALIDATED_ONLINE
+            } else {
+                NetworkValidationState.UNVALIDATED
+            }
+            return NetworkSnapshot(
+                state = state,
+                networkHandle = networkHandle,
+                isMetered = isMetered,
+            )
+        }
+    }
+}

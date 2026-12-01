@@ -56,6 +56,8 @@ import java.net.InetAddress
 import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 enum class BuiltInFaviconMark {
@@ -82,7 +84,9 @@ enum class BuiltInFaviconMark {
  *   that exact host, and bounds concurrent origin HTTP fetches via a 4-permit [Semaphore].
  */
 object FaviconCache {
+    private const val FAVICONS_DIR_NAME = "favicons"
     private const val MAX_MEMORY_ENTRIES = 128
+    private const val MAX_DISK_CACHE_FILES = 250
     private const val MAX_HOST_FLOW_ENTRIES = 256
     private const val MAX_CONCURRENT_NETWORK_FETCHES = 4
     private const val MAX_ICON_DIMENSION_PX = 96
@@ -251,6 +255,41 @@ object FaviconCache {
     }
 
     /**
+     * Evicts in-memory cached favicon bitmaps and clears transient session failure state
+     * (safe to invoke from `ComponentCallbacks2.onTrimMemory`).
+     */
+    fun trimMemory() {
+        synchronized(memoryCache) {
+            memoryCache.clear()
+        }
+        failedHostsSession.clear()
+        for ((host, flow) in hostFlows) {
+            flow.value = null
+            if (flow.subscriptionCount.value == 0) {
+                hostFlows.remove(host, flow)
+            }
+        }
+    }
+
+    /**
+     * Clears in-memory favicon caches, negative-cache state, in-flight requests, and all
+     * persisted icon files in `cacheDir/favicons`.
+     */
+    fun clearAll(context: Context) {
+        trimMemory()
+        inFlightByHost.values.forEach { it.cancel() }
+        inFlightByHost.clear()
+        runCatching {
+            val dir = File(context.applicationContext.cacheDir, FAVICONS_DIR_NAME)
+            if (dir.isDirectory) {
+                dir.listFiles()?.forEach { it.deleteRecursively() }
+            }
+        }
+    }
+
+    internal fun emptyFlow(): StateFlow<Bitmap?> = emptyHostFlow
+
+    /**
      * Returns a per-host [StateFlow] of the cached [Bitmap] so composables observing one domain
      * never recompose when unrelated domains finish loading.
      */
@@ -301,6 +340,17 @@ object FaviconCache {
                 }
             }
         }
+    }
+
+    internal fun buildExplicitCacheKey(host: String, explicitIconUrl: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(explicitIconUrl.trim().toByteArray(Charsets.UTF_8))
+        val shortHex = buildString(16) {
+            for (i in 0 until 8) {
+                append(((digest[i].toInt() and 0xFF) + 0x100).toString(16).substring(1))
+            }
+        }
+        return "$host#$shortHex"
     }
 
     /**
@@ -374,75 +424,95 @@ object FaviconCache {
         val host = normalizeHost(urlOrDomain)
         if (host.isEmpty()) return null
 
-        if (explicitIconUrl == null) {
-            synchronized(memoryCache) {
-                memoryCache[host]?.takeUnless { it.bitmap.isRecycled }?.let { return it.imageBitmap }
-            }
+        val normalizedExplicitUrl = explicitIconUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitCacheKey = normalizedExplicitUrl?.let { buildExplicitCacheKey(host, it) }
+
+        // 1. Check in-memory cache first (applies to both implicit and explicit icon URLs)
+        synchronized(memoryCache) {
+            memoryCache[host]?.takeUnless { it.bitmap.isRecycled }?.let { return it.imageBitmap }
         }
 
-        // 1. Check local disk cache (`cacheDir/favicons/<sha256>.png`) strictly on Dispatchers.IO
-        if (explicitIconUrl == null) {
-            val diskBmp = withContext(Dispatchers.IO) {
-                readDiskCache(appContext, host)?.let { decoded ->
-                    val normalized = scaleDownIfNeeded(decoded)
-                    if (normalized !== decoded && !decoded.isRecycled) {
-                        decoded.recycle()
-                    }
-                    normalized
+        // 2. Skip external disk/network fetches when a crisp built-in vector mark already exists
+        if (resolveBuiltInMark(host) != null) return null
+
+        // 3. Honor negative session cache before touching disk or network
+        if (failedHostsSession.contains(host) ||
+            (explicitCacheKey != null && failedHostsSession.contains(explicitCacheKey))
+        ) {
+            return null
+        }
+
+        // 4. Check local disk cache (`cacheDir/favicons/<sha256>.png`) strictly on Dispatchers.IO
+        val diskBmp = withContext(Dispatchers.IO) {
+            readDiskCache(appContext, host)?.let { decoded ->
+                val normalized = scaleDownIfNeeded(decoded)
+                if (normalized !== decoded && !decoded.isRecycled) {
+                    decoded.recycle()
                 }
+                normalized
             }
-            if (diskBmp != null) {
-                return putMemoryCache(host, diskBmp)
-            }
+        }
+        if (diskBmp != null) {
+            return putMemoryCache(host, diskBmp)
         }
 
         if (!allowNetworkFetch) return null
-        val hasBuiltIn = resolveBuiltInMark(host) != null
-        // Skip blind external network probes when a crisp built-in vector brand mark already exists
-        if (hasBuiltIn && explicitIconUrl == null) return null
-        if (explicitIconUrl == null && failedHostsSession.contains(host)) return null
 
-        val key = if (explicitIconUrl != null) "$host|$explicitIconUrl" else host
-        val deferred = inFlightByHost.computeIfAbsent(key) {
+        val inFlightKey = explicitCacheKey ?: host
+        val deferred = inFlightByHost.computeIfAbsent(inFlightKey) {
             scope.async {
                 try {
                     networkFetchSemaphore.withPermit {
-                        val candidates = buildOriginIconCandidates(host, explicitIconUrl)
+                        val candidates = buildOriginIconCandidates(host, normalizedExplicitUrl)
                         for (candidate in candidates) {
                             val decoded = downloadAndDecodeBitmap(candidate) ?: continue
-                            if (hasBuiltIn && (decoded.width < 28 || decoded.height < 28)) {
-                                if (!decoded.isRecycled) decoded.recycle()
-                                continue
-                            }
                             val normalizedBmp = scaleDownIfNeeded(decoded)
                             if (normalizedBmp !== decoded && !decoded.isRecycled) {
                                 decoded.recycle()
                             }
                             writeDiskCache(appContext, host, normalizedBmp)
                             failedHostsSession.remove(host)
+                            if (explicitCacheKey != null) {
+                                failedHostsSession.remove(explicitCacheKey)
+                            }
                             return@withPermit putMemoryCache(host, normalizedBmp)
                         }
-                        if (explicitIconUrl == null) {
-                            failedHostsSession.add(host)
+                        failedHostsSession.add(host)
+                        if (explicitCacheKey != null) {
+                            failedHostsSession.add(explicitCacheKey)
                         }
                         null
                     }
                 } finally {
-                    inFlightByHost.remove(key)
+                    inFlightByHost.remove(inFlightKey)
                 }
             }
         }
         return runCatching { deferred.await() }.getOrNull()
     }
 
+    internal fun isAllowedRedirectProtocolTransition(
+        fromProtocol: String?,
+        toProtocol: String?,
+    ): Boolean {
+        val from = fromProtocol?.lowercase(Locale.ROOT) ?: return false
+        val to = toProtocol?.lowercase(Locale.ROOT) ?: return false
+        if (to != "https" && to != "http") return false
+        if (from == "https" && to == "http") return false
+        return true
+    }
+
     private fun downloadAndDecodeBitmap(initialUrl: String): Bitmap? {
         var currentUrl = initialUrl
+        var hasUsedHttps = false
         for (hop in 0..MAX_REDIRECT_HOPS) {
             val parsed = runCatching { URL(currentUrl) }.getOrNull() ?: return null
-            val protocol = parsed.protocol?.lowercase()
+            val protocol = parsed.protocol?.lowercase(Locale.ROOT)
             if (protocol != "https" && protocol != "http") return null
+            if (hasUsedHttps && protocol == "http") return null
+            if (protocol == "https") hasUsedHttps = true
             val targetHost = parsed.host ?: return null
-            if (isDisallowedLocalAddress(targetHost)) return null
+            if (isBlockedHost(targetHost)) return null
 
             var conn: HttpURLConnection? = null
             try {
@@ -457,7 +527,9 @@ object FaviconCache {
                 val code = conn.responseCode
                 if (code in 301..308) {
                     val location = conn.getHeaderField("Location")?.trim() ?: return null
-                    currentUrl = runCatching { URL(parsed, location).toString() }.getOrNull() ?: return null
+                    val nextParsed = runCatching { URL(parsed, location) }.getOrNull() ?: return null
+                    if (!isAllowedRedirectProtocolTransition(protocol, nextParsed.protocol)) return null
+                    currentUrl = nextParsed.toString()
                     continue
                 }
                 if (code != HttpURLConnection.HTTP_OK) return null
@@ -507,15 +579,148 @@ object FaviconCache {
         return decoded?.takeIf { it.width > 0 && it.height > 0 }
     }
 
-    private fun isDisallowedLocalAddress(host: String): Boolean {
-        val lower = host.lowercase()
-        if (lower == "localhost" || lower.endsWith(".local") || lower.endsWith(".internal")) return true
+    /**
+     * Strict SSRF host guard resolving **all** A/AAAA records via [InetAddress.getAllByName]
+     * and rejecting if any address is loopback, site-local, link-local, any-local, multicast,
+     * IPv6 ULA (`fc00::/7`), CGNAT (`100.64.0.0/10`), IPv4-mapped IPv6 (`::ffff:x.x.x.x`),
+     * or `0.0.0.0/8`.
+     */
+    internal fun isBlockedHost(host: String): Boolean {
+        val clean = host.trim().removePrefix("[").removeSuffix("]").trimEnd('.').lowercase(Locale.ROOT)
+        if (clean.isEmpty()) return true
+        if (
+            clean == "localhost" ||
+            clean.endsWith(".localhost") ||
+            clean.endsWith(".local") ||
+            clean.endsWith(".internal") ||
+            clean.endsWith(".home.arpa")
+        ) {
+            return true
+        }
         return try {
-            val addr = InetAddress.getByName(host)
-            addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress
+            val addresses = InetAddress.getAllByName(clean)
+            if (addresses.isEmpty()) return true
+            addresses.any { isPrivateOrReservedAddress(it) }
         } catch (_: Throwable) {
             true
         }
+    }
+
+    internal fun isPrivateOrReservedAddress(addr: InetAddress): Boolean {
+        if (
+            addr.isLoopbackAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isAnyLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return true
+        }
+        return isPrivateOrReservedIpBytes(addr.address)
+    }
+
+    internal fun isPrivateOrReservedIpBytes(bytes: ByteArray): Boolean {
+        return when (bytes.size) {
+            4 -> isPrivateOrReservedIpv4(
+                bytes[0].toInt() and 0xFF,
+                bytes[1].toInt() and 0xFF,
+                bytes[2].toInt() and 0xFF,
+                bytes[3].toInt() and 0xFF,
+            )
+            16 -> isPrivateOrReservedIpv6(bytes)
+            else -> true
+        }
+    }
+
+    private fun isPrivateOrReservedIpv4(b0: Int, b1: Int, b2: Int, b3: Int): Boolean {
+        return when {
+            b0 == 0 -> true // 0.0.0.0/8 ("this network")
+            b0 == 10 -> true // 10.0.0.0/8 (RFC 1918)
+            b0 == 100 && (b1 and 0xC0) == 64 -> true // 100.64.0.0/10 (CGNAT RFC 6598)
+            b0 == 127 -> true // 127.0.0.0/8 (loopback)
+            b0 == 169 && b1 == 254 -> true // 169.254.0.0/16 (link-local / cloud metadata)
+            b0 == 172 && (b1 and 0xF0) == 16 -> true // 172.16.0.0/12 (RFC 1918)
+            b0 == 192 && b1 == 0 && b2 == 0 -> true // 192.0.0.0/24 (IETF protocol assignments)
+            b0 == 192 && b1 == 0 && b2 == 2 -> true // 192.0.2.0/24 (TEST-NET-1)
+            b0 == 192 && b1 == 168 -> true // 192.168.0.0/16 (RFC 1918)
+            b0 == 198 && (b1 and 0xFE) == 18 -> true // 198.18.0.0/15 (benchmarking)
+            b0 == 198 && b1 == 51 && b2 == 100 -> true // 198.51.100.0/24 (TEST-NET-2)
+            b0 == 203 && b1 == 0 && b2 == 113 -> true // 203.0.113.0/24 (TEST-NET-3)
+            b0 >= 224 -> true // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved + 255.255.255.255
+            else -> false
+        }
+    }
+
+    private fun isPrivateOrReservedIpv6(bytes: ByteArray): Boolean {
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+
+        // All-zero unspecified (::) and loopback (::1)
+        val first15Zero = (0 until 15).all { bytes[it].toInt() == 0 }
+        if (first15Zero && (bytes[15].toInt() == 0 || bytes[15].toInt() == 1)) return true
+
+        // Unique Local Addresses (ULA): fc00::/7
+        if ((b0 and 0xFE) == 0xFC) return true
+        // Link-local: fe80::/10
+        if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+        // Deprecated site-local: fec0::/10
+        if (b0 == 0xFE && (b1 and 0xC0) == 0xC0) return true
+        // Multicast: ff00::/8
+        if (b0 == 0xFF) return true
+        // Documentation prefix: 2001:db8::/32
+        if (b0 == 0x20 && b1 == 0x01 && (bytes[2].toInt() and 0xFF) == 0x0D && (bytes[3].toInt() and 0xFF) == 0xB8) {
+            return true
+        }
+
+        // IPv4-mapped IPv6 (::ffff:x.x.x.x)
+        val isIpv4Mapped = (0 until 10).all { bytes[it].toInt() == 0 } &&
+            (bytes[10].toInt() and 0xFF) == 0xFF &&
+            (bytes[11].toInt() and 0xFF) == 0xFF
+        if (isIpv4Mapped) {
+            return isPrivateOrReservedIpv4(
+                bytes[12].toInt() and 0xFF,
+                bytes[13].toInt() and 0xFF,
+                bytes[14].toInt() and 0xFF,
+                bytes[15].toInt() and 0xFF,
+            )
+        }
+
+        // IPv4-compatible IPv6 (::x.x.x.x)
+        val isIpv4Compatible = (0 until 12).all { bytes[it].toInt() == 0 }
+        if (isIpv4Compatible) {
+            return isPrivateOrReservedIpv4(
+                bytes[12].toInt() and 0xFF,
+                bytes[13].toInt() and 0xFF,
+                bytes[14].toInt() and 0xFF,
+                bytes[15].toInt() and 0xFF,
+            )
+        }
+
+        // NAT64 well-known prefix (64:ff9b::/96)
+        val isNat64 = b0 == 0x00 && b1 == 0x64 &&
+            (bytes[2].toInt() and 0xFF) == 0xFF &&
+            (bytes[3].toInt() and 0xFF) == 0x9B &&
+            (4 until 12).all { bytes[it].toInt() == 0 }
+        if (isNat64) {
+            return isPrivateOrReservedIpv4(
+                bytes[12].toInt() and 0xFF,
+                bytes[13].toInt() and 0xFF,
+                bytes[14].toInt() and 0xFF,
+                bytes[15].toInt() and 0xFF,
+            )
+        }
+
+        // 6to4 (2002::/16) carries embedded IPv4 in bytes[2..5]
+        if (b0 == 0x20 && b1 == 0x02) {
+            return isPrivateOrReservedIpv4(
+                bytes[2].toInt() and 0xFF,
+                bytes[3].toInt() and 0xFF,
+                bytes[4].toInt() and 0xFF,
+                bytes[5].toInt() and 0xFF,
+            )
+        }
+
+        return false
     }
 
     private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray {
@@ -551,7 +756,7 @@ object FaviconCache {
     }
 
     private fun diskFileForHost(context: Context, host: String): File {
-        val dir = File(context.applicationContext.cacheDir, "favicons")
+        val dir = File(context.applicationContext.cacheDir, FAVICONS_DIR_NAME)
         if (!dir.exists()) {
             dir.mkdirs()
         }
@@ -562,6 +767,22 @@ object FaviconCache {
             }
         }
         return File(dir, "$hex.png")
+    }
+
+    internal fun pruneDiskCacheIfNeeded(
+        dir: File,
+        maxFiles: Int = MAX_DISK_CACHE_FILES,
+    ) {
+        if (maxFiles <= 0 || !dir.isDirectory) return
+        val pngFiles = dir.listFiles { file ->
+            file.isFile && file.name.endsWith(".png")
+        } ?: return
+        if (pngFiles.size <= maxFiles) return
+        pngFiles.sortBy { it.lastModified() }
+        val toDelete = pngFiles.size - maxFiles
+        for (i in 0 until toDelete) {
+            pngFiles[i].delete()
+        }
     }
 
     private fun readDiskCache(context: Context, host: String): Bitmap? {
@@ -575,21 +796,34 @@ object FaviconCache {
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = computePowerOfTwoSampleSize(boundsOpts.outWidth, boundsOpts.outHeight)
             }
-            BitmapFactory.decodeFile(path, decodeOpts)?.takeIf { it.width > 0 && it.height > 0 }
+            val decoded = BitmapFactory.decodeFile(path, decodeOpts)?.takeIf { it.width > 0 && it.height > 0 }
+            if (decoded != null) {
+                runCatching { file.setLastModified(System.currentTimeMillis()) }
+            }
+            decoded
         } catch (_: Throwable) {
             null
         }
     }
 
     private fun writeDiskCache(context: Context, host: String, bitmap: Bitmap) {
+        val target = diskFileForHost(context, host)
+        val parent = target.parentFile ?: return
+        val tmp = File(parent, "${target.name}.${UUID.randomUUID()}.tmp")
         try {
-            val target = diskFileForHost(context, host)
-            val tmp = File(target.parentFile, "${target.name}.tmp")
             FileOutputStream(tmp).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
-            tmp.renameTo(target)
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.delete()
+                    return
+                }
+            }
+            pruneDiskCacheIfNeeded(parent)
         } catch (_: Throwable) {
+            tmp.delete()
         }
     }
 }
@@ -600,7 +834,8 @@ object FaviconCache {
  *
  * Resolution order:
  * 1. [liveBitmap] from active `WebChromeClient.onReceivedIcon` (supports ephemeral private tabs in RAM).
- * 2. Cached high-DPI site favicon (`apple-touch-icon.png` / `favicon.ico`) from [FaviconCache].
+ * 2. Cached high-DPI site favicon (`apple-touch-icon.png` / `favicon.ico`) from [FaviconCache]
+ *    (strictly bypassed when [isPrivate] is `true` so Private Aperture domains never leak to disk or RAM cache).
  * 3. Instant `0ms` bespoke vector brand mark for built-in sites (`IMDb`, `GitHub`, `HN`, `Wikipedia`,
  *    `Android`, `Reddit`, `YouTube`, `Ars`, `Docs.rs`, `Google`, `DuckDuckGo`) or a minimal optical
  *    wireframe globe while fetching unknown domains.
@@ -613,6 +848,7 @@ fun SiteFavicon(
     allowNetworkFetch: Boolean = true,
     size: Dp = 24.dp,
     cornerRadius: Dp = 6.dp,
+    isPrivate: Boolean = false,
 ) {
     val context = LocalContext.current
 
@@ -623,15 +859,21 @@ fun SiteFavicon(
         liveBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.asImageBitmap()
     }
 
-    val hostFlow = remember(host) { FaviconCache.observeHost(host) }
+    val hostFlow = remember(host, isPrivate) {
+        if (isPrivate) FaviconCache.emptyFlow() else FaviconCache.observeHost(host)
+    }
     val cachedRawBitmap by hostFlow.collectAsState()
-    val cachedImageBitmap = remember(cachedRawBitmap) {
-        cachedRawBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.asImageBitmap()
+    val cachedImageBitmap = remember(cachedRawBitmap, isPrivate) {
+        if (isPrivate) {
+            null
+        } else {
+            cachedRawBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }?.asImageBitmap()
+        }
     }
 
-    val shouldAllowNetworkFetch = allowNetworkFetch && builtInMark == null
-    LaunchedEffect(host, shouldAllowNetworkFetch) {
-        if (host.isNotEmpty() && cachedRawBitmap == null) {
+    val shouldAllowNetworkFetch = !isPrivate && allowNetworkFetch && builtInMark == null
+    LaunchedEffect(host, shouldAllowNetworkFetch, isPrivate) {
+        if (!isPrivate && host.isNotEmpty() && cachedRawBitmap == null) {
             FaviconCache.ensureLoaded(
                 appContext = context.applicationContext,
                 urlOrDomain = host,

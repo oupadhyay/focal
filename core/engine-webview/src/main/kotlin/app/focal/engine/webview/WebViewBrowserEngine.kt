@@ -11,6 +11,7 @@ import app.focal.engine.api.BrowserEngine
 import app.focal.engine.api.EngineSession
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Production System `WebView` [BrowserEngine] implementation.
@@ -18,9 +19,9 @@ import java.util.concurrent.ConcurrentHashMap
  * Coordinates:
  * - [WarmWebViewPool] Zygote idle pre-warming (`< 220ms` cold launch).
  * - [AdblockController] native Rust filter matching across all sessions.
- * - Ephemeral Private Aperture (`◎`) `ProfileStore` (`"focal_ephemeral"`) lifecycle:
- *   automatically wipes cookies, `localStorage`, IndexedDB, and HTTP cache the moment
- *   the last private session is disposed, without ever touching the default user profile.
+ * - Ephemeral Private Aperture (`◎`) `ProfileStore` (`"focal_ephemeral"` & `"focal_link_peek"`)
+ *   lifecycle: wipes leftover disk-backed profiles on cold start after any prior crash/OOM and
+ *   on explicit [clearEphemeralData] / [shutdown], while preserving open hibernated Private tabs.
  */
 class WebViewBrowserEngine(
     context: Context,
@@ -32,6 +33,7 @@ class WebViewBrowserEngine(
     private val warmPool = WarmWebViewPool(appContext, targetPoolSize = 1)
     private val activeSessions = ConcurrentHashMap<String, WebViewSession>()
     private val activePrivateSessionIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val coldStartEphemeralSweepDone = AtomicBoolean(false)
 
     @Volatile
     private var globalTimersPaused: Boolean = false
@@ -40,13 +42,20 @@ class WebViewBrowserEngine(
     private var nativeTimersActuallyPaused: Boolean = false
 
     override fun warmup() {
-        warmPool.scheduleBackgroundProviderWarmup()
+        warmPool.scheduleBackgroundProviderWarmup {
+            sweepStaleEphemeralProfilesOnColdStart()
+        }
     }
 
     @SuppressLint("RequiresFeature")
     override fun createSession(isPrivate: Boolean, spaceId: String?): EngineSession {
         if (isPrivate && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             runOnMainSyncOrPost {
+                // If a private tab is opened before background warmup finishes its cold-start
+                // sweep, wipe any leftover profiles from a prior crash/OOM before binding.
+                if (activePrivateSessionIds.isEmpty() && coldStartEphemeralSweepDone.compareAndSet(false, true)) {
+                    wipeEphemeralProfilesOnMain()
+                }
                 runCatching {
                     ProfileStore.getInstance().getOrCreateProfile(WebViewSession.EPHEMERAL_PROFILE_NAME)
                 }
@@ -63,15 +72,18 @@ class WebViewBrowserEngine(
         )
 
         activeSessions[session.sessionId] = session
-        if (globalTimersPaused || nativeTimersActuallyPaused) {
-            globalTimersPaused = false
-            nativeTimersActuallyPaused = false
-            runOnMainSyncOrPost {
-                runCatching { session.webView.resumeTimers() }
-            }
-        }
         if (isPrivate) {
             activePrivateSessionIds.add(session.sessionId)
+        }
+        if (globalTimersPaused || nativeTimersActuallyPaused) {
+            globalTimersPaused = false
+            runOnMainSyncOrPost {
+                if (!globalTimersPaused && !session.isDisposed) {
+                    if (runCatching { session.webView.resumeTimers() }.isSuccess) {
+                        nativeTimersActuallyPaused = false
+                    }
+                }
+            }
         }
         return session
     }
@@ -83,24 +95,29 @@ class WebViewBrowserEngine(
 
     override fun setGlobalTimersPaused(paused: Boolean) {
         globalTimersPaused = paused
-        val anchorSession = activeSessions.values.firstOrNull() ?: return
-        if (paused) {
-            if (nativeTimersActuallyPaused) return
-            nativeTimersActuallyPaused = true
-            runOnMainSyncOrPost {
-                if (globalTimersPaused) {
-                    runCatching { anchorSession.webView.pauseTimers() }
+        runOnMainSyncOrPost {
+            val desiredPaused = globalTimersPaused
+            if (desiredPaused) {
+                if (nativeTimersActuallyPaused) return@runOnMainSyncOrPost
+                val liveWebView = findLiveWebViewForTimers() ?: return@runOnMainSyncOrPost
+                if (runCatching { liveWebView.pauseTimers() }.isSuccess) {
+                    nativeTimersActuallyPaused = true
                 }
-            }
-        } else {
-            if (!nativeTimersActuallyPaused) return
-            nativeTimersActuallyPaused = false
-            runOnMainSyncOrPost {
-                if (!globalTimersPaused) {
-                    runCatching { anchorSession.webView.resumeTimers() }
+            } else {
+                if (!nativeTimersActuallyPaused) return@runOnMainSyncOrPost
+                val liveWebView = findLiveWebViewForTimers() ?: return@runOnMainSyncOrPost
+                if (runCatching { liveWebView.resumeTimers() }.isSuccess) {
+                    nativeTimersActuallyPaused = false
                 }
             }
         }
+    }
+
+    private fun findLiveWebViewForTimers(): android.webkit.WebView? {
+        val activeView = activeSessions.values
+            .firstOrNull { !it.isDisposed }
+            ?.webView
+        return activeView ?: warmPool.peekStandbyWebView()
     }
 
     override fun trimMemory() {
@@ -108,11 +125,22 @@ class WebViewBrowserEngine(
     }
 
     private fun handleSessionDisposed(session: WebViewSession) {
+        // Synchronously remove disposed session so setGlobalTimersPaused never picks a destroyed WebView.
         activeSessions.remove(session.sessionId)
         if (session.isPrivate) {
             activePrivateSessionIds.remove(session.sessionId)
+            // Intentionally do NOT call clearEphemeralData() here: hibernating a background Private
+            // tab disposes its WebView while other or hibernated Private tabs remain open.
+            // BrowserSessionViewModel owns calling clearEphemeralData() when all private tabs close.
+        }
+    }
+
+    private fun sweepStaleEphemeralProfilesOnColdStart() {
+        if (activePrivateSessionIds.isNotEmpty()) return
+        if (!coldStartEphemeralSweepDone.compareAndSet(false, true)) return
+        runOnMainSyncOrPost {
             if (activePrivateSessionIds.isEmpty()) {
-                clearEphemeralData()
+                wipeEphemeralProfilesOnMain()
             }
         }
     }
@@ -120,31 +148,38 @@ class WebViewBrowserEngine(
     @SuppressLint("RequiresFeature")
     override fun clearEphemeralData() {
         runOnMainSyncOrPost {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            wipeEphemeralProfilesOnMain()
+        }
+    }
+
+    @SuppressLint("RequiresFeature")
+    private fun wipeEphemeralProfilesOnMain() {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            val store = runCatching { ProfileStore.getInstance() }.getOrNull() ?: return
+            for (profileName in EPHEMERAL_PROFILE_NAMES) {
                 try {
-                    val store = ProfileStore.getInstance()
-                    val ephemeral = store.getProfile(WebViewSession.EPHEMERAL_PROFILE_NAME)
-                    ephemeral?.cookieManager?.removeAllCookies(null)
-                    ephemeral?.webStorage?.deleteAllData()
-                    store.deleteProfile(WebViewSession.EPHEMERAL_PROFILE_NAME)
+                    val profile = store.getProfile(profileName)
+                    if (profile != null) {
+                        profile.cookieManager.removeAllCookies(null)
+                        profile.webStorage.deleteAllData()
+                        store.deleteProfile(profileName)
+                    }
                 } catch (_: RuntimeException) {
-                    // Profile may still have a tearing-down WebView; cookies/storage already cleared above
+                    // Profile may still have a tearing-down WebView; cookies/storage already cleared above.
                 }
             }
-            // Pre-MULTI_PROFILE fallback WebViews disable domStorageEnabled, databaseEnabled,
-            // cache, and document.cookie per-instance in WebViewSession, so we NEVER touch global
-            // WebStorage.getInstance() or CookieManager.getInstance() here (preserving regular tabs).
         }
+        // Pre-MULTI_PROFILE fallback WebViews disable domStorageEnabled, databaseEnabled,
+        // cache, and document.cookie per-instance in WebViewSession, so we NEVER touch global
+        // WebStorage.getInstance() or CookieManager.getInstance() here (preserving regular tabs).
     }
 
     override fun shutdown() {
         setGlobalTimersPaused(false)
         activeSessions.clear()
         warmPool.shutdown()
-        if (activePrivateSessionIds.isNotEmpty()) {
-            activePrivateSessionIds.clear()
-            clearEphemeralData()
-        }
+        activePrivateSessionIds.clear()
+        clearEphemeralData()
     }
 
     private fun runOnMainSyncOrPost(block: () -> Unit) {
@@ -153,5 +188,12 @@ class WebViewBrowserEngine(
         } else {
             mainHandler.post(block)
         }
+    }
+
+    companion object {
+        private val EPHEMERAL_PROFILE_NAMES = arrayOf(
+            WebViewSession.EPHEMERAL_PROFILE_NAME,
+            WebViewSession.LINK_PEEK_PROFILE_NAME,
+        )
     }
 }

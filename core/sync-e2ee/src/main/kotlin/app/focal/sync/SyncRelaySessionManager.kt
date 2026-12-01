@@ -198,9 +198,22 @@ class SyncRelaySessionManager(
     private val allowInsecureLocalhost: Boolean = false,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
-    private companion object {
+    internal companion object {
         const val PERSIST_DEBOUNCE_MS = 250L
         const val BACKGROUND_DISCONNECT_GRACE_MS = 30_000L
+        const val MAX_INCOMING_WIRE_FRAME_BYTES = 64 * 1024
+        private const val MAX_SYNC_URL_LENGTH = 8_192
+
+        internal fun isSafeSyncHttpUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty() || trimmed.length > MAX_SYNC_URL_LENGTH) return false
+            if (trimmed.any { it.isISOControl() }) return false
+            val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return false
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            val host = uri.host?.trim()
+            return !host.isNullOrBlank()
+        }
     }
 
     private val okHttpClient: OkHttpClient by lazy {
@@ -443,6 +456,8 @@ class SyncRelaySessionManager(
     }
 
     fun handleIncomingEncryptedWireFrame(wireFrame: String) {
+        if (wireFrame.isEmpty() || wireFrame.length > MAX_INCOMING_WIRE_FRAME_BYTES) return
+        if (wireFrame.toByteArray(StandardCharsets.UTF_8).size > MAX_INCOMING_WIRE_FRAME_BYTES) return
         val keys = activeKeys ?: return
         try {
             val envelope = FocalSyncCrypto.decryptEnvelope(
@@ -456,19 +471,22 @@ class SyncRelaySessionManager(
 
             when (val ev = envelope.event) {
                 is SyncEvent.TabHandoffEvent -> {
+                    if (!isSafeSyncHttpUrl(ev.url)) return
+                    val sanitizedHandoff = ev.copy(url = ev.url.trim())
                     _state.update {
                         it.copy(
-                            incomingHandoff = ev,
-                            peerDeviceName = ev.sourceDeviceName ?: it.peerDeviceName,
+                            incomingHandoff = sanitizedHandoff,
+                            peerDeviceName = sanitizedHandoff.sourceDeviceName ?: it.peerDeviceName,
                         )
                     }
                 }
                 is SyncEvent.PresenceTabsEvent -> {
                     if (ev.platform == "desktop") {
+                        val safeTabs = ev.tabs.filter { isSafeSyncHttpUrl(it.url) }
                         _state.update {
                             it.copy(
                                 peerDeviceName = ev.deviceName,
-                                desktopPresenceTabs = ev.tabs,
+                                desktopPresenceTabs = safeTabs,
                             )
                         }
                     } else {
@@ -478,8 +496,14 @@ class SyncRelaySessionManager(
                     }
                 }
                 is SyncEvent.SpacesSnapshotEvent -> {
-                    _state.update { it.copy(latestSpacesSnapshot = ev) }
-                    _incomingSpacesSnapshots.tryEmit(ev)
+                    val sanitizedSpaces = ev.spaces.map { space ->
+                        space.copy(
+                            bookmarks = space.bookmarks.filter { isSafeSyncHttpUrl(it.url) },
+                        )
+                    }
+                    val sanitizedSnapshot = ev.copy(spaces = sanitizedSpaces)
+                    _state.update { it.copy(latestSpacesSnapshot = sanitizedSnapshot) }
+                    _incomingSpacesSnapshots.tryEmit(sanitizedSnapshot)
                 }
             }
         } catch (_: FocalCryptoException) {
@@ -618,6 +642,7 @@ class SyncRelaySessionManager(
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         if (connectionGeneration.get() != generation) return
+                        if (text.length > MAX_INCOMING_WIRE_FRAME_BYTES + 16) return
                         handleIncomingEncryptedWireFrame(text.trim())
                     }
 

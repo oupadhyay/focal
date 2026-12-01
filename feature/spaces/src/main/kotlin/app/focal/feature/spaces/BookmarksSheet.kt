@@ -51,8 +51,12 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.os.Build
+import android.os.PersistableBundle
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -115,7 +119,7 @@ fun BookmarksSheet(
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val gestureLease = LocalGestureLeaseController.current
     val sheetBaseTint = rememberUpdatedState(colors.effectiveSheetGlass)
 
@@ -259,7 +263,14 @@ fun BookmarksSheet(
                         syncState = uiState.syncState,
                         onGenerateNewSession = onStartE2eePairing,
                         onCopyPairingUri = { uri ->
-                            clipboard.setText(AnnotatedString(uri))
+                            val cm = context.getSystemService(ClipboardManager::class.java)
+                            val clip = ClipData.newPlainText("Focal Sync Pairing Link", uri)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                clip.description.extras = PersistableBundle().apply {
+                                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                }
+                            }
+                            cm?.setPrimaryClip(clip)
                         },
                         onBackToBookmarks = { showPairingModal = false },
                     )

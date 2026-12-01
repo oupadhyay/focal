@@ -4,7 +4,9 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.session.MediaSessionManager
 import android.os.Looper
+import android.os.Process
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -75,6 +77,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.Executor
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -82,6 +85,7 @@ import kotlin.math.max
 data class MediaMiniPlayerState(
     val sessionTabId: String,
     val media: ActiveMediaSessionInfo,
+    val isPrivate: Boolean = false,
 )
 
 /**
@@ -151,13 +155,23 @@ object MediaMiniPlayerSwipePhysics {
  * Switching away from a playing tab keeps its media session active in [activeMedia] and routes
  * Play/Pause and speed (`1.0×/1.25×/1.5×/2.0×`) commands directly to the owning background tab.
  *
- * Users can swipe away the floating [MediaMiniPlayerDock] via [dismissMiniPlayer] to uncover page
- * content without interrupting background playback or Android's system media notification:
- * [activeMedia] stays live for [FocalMediaSessionService] while [dockMedia] hides the dismissed
- * session until the track/page changes, media ends and restarts, or a paused session resumes play.
+ * Privacy & security invariants:
+ * - Private Aperture media is never exposed in [dockMedia] while viewing Regular Aperture.
+ * - External Media3 lockscreen / notification metadata for private tabs is redacted to
+ *   `"Private Media"` / `"Private Aperture"`.
+ * - Media3 commands explicitly target [activeMedia]'s `sessionTabId` rather than whichever tab
+ *   happens to occupy the in-app mini-player dock.
  */
 object FocalMediaBridge {
     val SupportedRates: List<Float> = listOf(1.0f, 1.25f, 1.5f, 2.0f)
+
+    internal const val PRIVATE_MEDIA_TITLE = "Private Media"
+    internal const val PRIVATE_MEDIA_ARTIST = "Private Aperture"
+
+    private data class TrackedTabMedia(
+        val info: ActiveMediaSessionInfo,
+        val isPrivate: Boolean,
+    )
 
     private data class DismissedMediaSignature(
         val domain: String,
@@ -166,9 +180,10 @@ object FocalMediaBridge {
     )
 
     private val lock = Any()
-    private val mediaByTabId = LinkedHashMap<String, ActiveMediaSessionInfo>()
+    private val mediaByTabId = LinkedHashMap<String, TrackedTabMedia>()
     private val dismissedByTabId = HashMap<String, DismissedMediaSignature>()
     private var selectedTabId: String? = null
+    private var isPrivateApertureActive: Boolean = false
     private var controllerFuture: ListenableFuture<MediaController>? = null
 
     private val _activeMedia = MutableStateFlow<MediaMiniPlayerState?>(null)
@@ -177,12 +192,28 @@ object FocalMediaBridge {
     private val _dockMedia = MutableStateFlow<MediaMiniPlayerState?>(null)
     val dockMedia: StateFlow<MediaMiniPlayerState?> = _dockMedia.asStateFlow()
 
+    @Volatile
     var onTogglePlayPauseForTab: ((tabId: String, play: Boolean) -> Unit)? = null
+
+    @Volatile
     var onPlaybackRateForTab: ((tabId: String, rate: Float) -> Unit)? = null
+
+    @Volatile
     var onRequestPipForTab: ((tabId: String) -> Unit)? = null
 
+    @Volatile
     var onTogglePlayPauseCommand: ((Boolean) -> Unit)? = null
+
+    @Volatile
     var onPlaybackRateCommand: ((Float) -> Unit)? = null
+
+    fun clearMediaHandlers() {
+        onTogglePlayPauseForTab = null
+        onPlaybackRateForTab = null
+        onRequestPipForTab = null
+        onTogglePlayPauseCommand = null
+        onPlaybackRateCommand = null
+    }
 
     fun nextCycledSpeed(currentRate: Float): Float {
         val idx = SupportedRates.indexOfFirst { kotlin.math.abs(it - currentRate) < 0.05f }
@@ -193,7 +224,40 @@ object FocalMediaBridge {
         }
     }
 
-    fun updateActiveMedia(tabId: String, info: ActiveMediaSessionInfo?) {
+    /**
+     * Resolves lockscreen / system Media3 metadata, redacting Private Aperture sessions so private
+     * tab titles and domains never leak to system notifications or Bluetooth displays.
+     */
+    internal fun resolveExternalMediaMetadata(state: MediaMiniPlayerState?): Pair<String, String> {
+        if (state == null) return "Focal Media" to "Focal Browser"
+        if (state.isPrivate) return PRIVATE_MEDIA_TITLE to PRIVATE_MEDIA_ARTIST
+        return state.media.title.ifBlank { "Focal Media" } to
+            state.media.domain.ifBlank { "Focal Browser" }
+    }
+
+    /**
+     * Pure controller access-control policy for [FocalMediaSessionService.onGetSession].
+     */
+    internal fun isTrustedMediaController(
+        ownPackageName: String,
+        ownUid: Int,
+        callerPackageName: String,
+        callerUid: Int,
+        isControllerTrusted: Boolean,
+        isSystemManagerTrusted: Boolean,
+    ): Boolean {
+        val isOwnApp = callerPackageName == ownPackageName &&
+            (callerUid == ownUid || callerUid < 0)
+        val isSystemUid = callerUid == Process.SYSTEM_UID ||
+            (callerUid >= 0 && callerUid < Process.FIRST_APPLICATION_UID)
+        return isOwnApp || isSystemUid || isControllerTrusted || isSystemManagerTrusted
+    }
+
+    fun updateActiveMedia(
+        tabId: String,
+        info: ActiveMediaSessionInfo?,
+        isPrivate: Boolean = false,
+    ) {
         val (resolvedActive, resolvedDock) = synchronized(lock) {
             if (info == null) {
                 mediaByTabId.remove(tabId)
@@ -208,10 +272,24 @@ object FocalMediaBridge {
                     }
                 }
                 mediaByTabId.remove(tabId)
-                mediaByTabId[tabId] = info
+                mediaByTabId[tabId] = TrackedTabMedia(info = info, isPrivate = isPrivate)
             }
-            resolveEffectiveMediaLocked(excludeDismissed = false) to
-                resolveEffectiveMediaLocked(excludeDismissed = true)
+            resolveEffectiveMediaLocked(forDock = false) to
+                resolveEffectiveMediaLocked(forDock = true)
+        }
+        _activeMedia.value = resolvedActive
+        _dockMedia.value = resolvedDock
+    }
+
+    /**
+     * Updates whether the user is currently viewing Private Aperture (`◎`), ensuring private
+     * media sessions are strictly filtered out of [dockMedia] whenever Regular Aperture is active.
+     */
+    fun onApertureChanged(isPrivateAperture: Boolean) {
+        val (resolvedActive, resolvedDock) = synchronized(lock) {
+            isPrivateApertureActive = isPrivateAperture
+            resolveEffectiveMediaLocked(forDock = false) to
+                resolveEffectiveMediaLocked(forDock = true)
         }
         _activeMedia.value = resolvedActive
         _dockMedia.value = resolvedDock
@@ -224,9 +302,15 @@ object FocalMediaBridge {
     fun dismissMiniPlayer(tabId: String? = null) {
         val resolvedDock = synchronized(lock) {
             val target = if (tabId != null) {
-                mediaByTabId[tabId]?.let { MediaMiniPlayerState(sessionTabId = tabId, media = it) }
+                mediaByTabId[tabId]?.let {
+                    MediaMiniPlayerState(
+                        sessionTabId = tabId,
+                        media = it.info,
+                        isPrivate = it.isPrivate,
+                    )
+                }
             } else {
-                resolveEffectiveMediaLocked(excludeDismissed = true)
+                resolveEffectiveMediaLocked(forDock = true)
             }
             if (target != null) {
                 dismissedByTabId[target.sessionTabId] = DismissedMediaSignature(
@@ -235,7 +319,7 @@ object FocalMediaBridge {
                     dismissedWhilePlaying = target.media.isPlaying,
                 )
             }
-            resolveEffectiveMediaLocked(excludeDismissed = true)
+            resolveEffectiveMediaLocked(forDock = true)
         }
         _dockMedia.value = resolvedDock
     }
@@ -243,8 +327,8 @@ object FocalMediaBridge {
     fun onSelectedTabChanged(tabId: String?) {
         val (resolvedActive, resolvedDock) = synchronized(lock) {
             selectedTabId = tabId
-            resolveEffectiveMediaLocked(excludeDismissed = false) to
-                resolveEffectiveMediaLocked(excludeDismissed = true)
+            resolveEffectiveMediaLocked(forDock = false) to
+                resolveEffectiveMediaLocked(forDock = true)
         }
         _activeMedia.value = resolvedActive
         _dockMedia.value = resolvedDock
@@ -254,8 +338,8 @@ object FocalMediaBridge {
         val (resolvedActive, resolvedDock) = synchronized(lock) {
             mediaByTabId.remove(tabId)
             dismissedByTabId.remove(tabId)
-            resolveEffectiveMediaLocked(excludeDismissed = false) to
-                resolveEffectiveMediaLocked(excludeDismissed = true)
+            resolveEffectiveMediaLocked(forDock = false) to
+                resolveEffectiveMediaLocked(forDock = true)
         }
         _activeMedia.value = resolvedActive
         _dockMedia.value = resolvedDock
@@ -266,54 +350,87 @@ object FocalMediaBridge {
             mediaByTabId.clear()
             dismissedByTabId.clear()
             selectedTabId = null
+            isPrivateApertureActive = false
         }
         _activeMedia.value = null
         _dockMedia.value = null
     }
 
-    fun dispatchTogglePlayPause(play: Boolean) {
-        val target = _dockMedia.value ?: _activeMedia.value ?: return
+    fun dispatchTogglePlayPause(play: Boolean, targetTabId: String? = null) {
+        val resolvedTabId = targetTabId ?: (_dockMedia.value ?: _activeMedia.value)?.sessionTabId ?: return
         val tabHandler = onTogglePlayPauseForTab
         if (tabHandler != null) {
-            tabHandler(target.sessionTabId, play)
+            tabHandler(resolvedTabId, play)
         } else {
             onTogglePlayPauseCommand?.invoke(play)
         }
     }
 
-    fun dispatchPlaybackRate(rate: Float) {
-        val target = _dockMedia.value ?: _activeMedia.value ?: return
+    fun dispatchPlaybackRate(rate: Float, targetTabId: String? = null) {
+        val resolvedTabId = targetTabId ?: (_dockMedia.value ?: _activeMedia.value)?.sessionTabId ?: return
         val tabHandler = onPlaybackRateForTab
         if (tabHandler != null) {
-            tabHandler(target.sessionTabId, rate)
+            tabHandler(resolvedTabId, rate)
         } else {
             onPlaybackRateCommand?.invoke(rate)
         }
     }
 
-    fun dispatchRequestPip() {
-        val target = _dockMedia.value ?: _activeMedia.value ?: return
-        onRequestPipForTab?.invoke(target.sessionTabId)
+    fun dispatchRequestPip(targetTabId: String? = null) {
+        val resolvedTabId = targetTabId ?: (_dockMedia.value ?: _activeMedia.value)?.sessionTabId ?: return
+        onRequestPipForTab?.invoke(resolvedTabId)
     }
 
     /**
      * Connects a Media3 [MediaController] to [FocalMediaSessionService] so Android automatically
      * binds the service and promotes/updates system media playback notifications on playback.
+     * Automatically clears failed or disconnected futures so subsequent playback attempts reconnect.
      */
     fun ensureServiceConnected(context: Context) {
         val appContext = context.applicationContext
+        var staleToRelease: ListenableFuture<MediaController>? = null
         synchronized(lock) {
             val existing = controllerFuture
-            if (existing != null && !existing.isCancelled) return
+            if (existing != null) {
+                if (existing.isCancelled) {
+                    controllerFuture = null
+                } else if (existing.isDone) {
+                    val connected = runCatching { existing.get().isConnected }.getOrDefault(false)
+                    if (connected) return
+                    staleToRelease = existing
+                    controllerFuture = null
+                } else {
+                    return
+                }
+            }
             try {
                 val token = SessionToken(
                     appContext,
                     ComponentName(appContext, FocalMediaSessionService::class.java),
                 )
-                controllerFuture = MediaController.Builder(appContext, token).buildAsync()
+                val future = MediaController.Builder(appContext, token).buildAsync()
+                controllerFuture = future
+                future.addListener(
+                    {
+                        val healthy = runCatching { future.get().isConnected }.getOrDefault(false)
+                        if (!healthy) {
+                            synchronized(lock) {
+                                if (controllerFuture === future) {
+                                    controllerFuture = null
+                                }
+                            }
+                            runCatching { MediaController.releaseFuture(future) }
+                        }
+                    },
+                    Executor { runnable -> runnable.run() },
+                )
             } catch (_: Throwable) {
+                controllerFuture = null
                 // Ignore in headless test environments without MediaSessionService binding
             }
+        }
+        staleToRelease?.let { old ->
+            runCatching { MediaController.releaseFuture(old) }
         }
     }
 
@@ -330,34 +447,55 @@ object FocalMediaBridge {
         }
     }
 
-    private fun resolveEffectiveMediaLocked(excludeDismissed: Boolean): MediaMiniPlayerState? {
+    private fun resolveEffectiveMediaLocked(forDock: Boolean): MediaMiniPlayerState? {
         if (mediaByTabId.isEmpty()) return null
         val selId = selectedTabId
-        fun isAllowed(tabId: String): Boolean = !excludeDismissed || !dismissedByTabId.containsKey(tabId)
+        fun isAllowed(tabId: String, entry: TrackedTabMedia): Boolean {
+            if (!forDock) return true
+            if (dismissedByTabId.containsKey(tabId)) return false
+            if (entry.isPrivate && !isPrivateApertureActive) return false
+            return true
+        }
 
         // 1. Prefer the currently visible tab if it is actively playing
-        if (selId != null && isAllowed(selId)) {
-            val selInfo = mediaByTabId[selId]
-            if (selInfo != null && selInfo.isPlaying) {
-                return MediaMiniPlayerState(sessionTabId = selId, media = selInfo)
+        if (selId != null) {
+            val selEntry = mediaByTabId[selId]
+            if (selEntry != null && isAllowed(selId, selEntry) && selEntry.info.isPlaying) {
+                return MediaMiniPlayerState(
+                    sessionTabId = selId,
+                    media = selEntry.info,
+                    isPrivate = selEntry.isPrivate,
+                )
             }
         }
 
-        // 2. Otherwise keep any playing background tab pinned in MediaMiniPlayerDock
-        val playingBg = mediaByTabId.entries.lastOrNull { isAllowed(it.key) && it.value.isPlaying }
+        // 2. Otherwise keep any playing background tab pinned
+        val playingBg = mediaByTabId.entries.lastOrNull { isAllowed(it.key, it.value) && it.value.info.isPlaying }
         if (playingBg != null) {
-            return MediaMiniPlayerState(sessionTabId = playingBg.key, media = playingBg.value)
+            return MediaMiniPlayerState(
+                sessionTabId = playingBg.key,
+                media = playingBg.value.info,
+                isPrivate = playingBg.value.isPrivate,
+            )
         }
 
         // 3. Fall back to paused media on the selected tab, or most recent paused media tab
-        if (selId != null && isAllowed(selId)) {
+        if (selId != null) {
             val selPaused = mediaByTabId[selId]
-            if (selPaused != null) {
-                return MediaMiniPlayerState(sessionTabId = selId, media = selPaused)
+            if (selPaused != null && isAllowed(selId, selPaused)) {
+                return MediaMiniPlayerState(
+                    sessionTabId = selId,
+                    media = selPaused.info,
+                    isPrivate = selPaused.isPrivate,
+                )
             }
         }
-        val latestPaused = mediaByTabId.entries.lastOrNull { isAllowed(it.key) } ?: return null
-        return MediaMiniPlayerState(sessionTabId = latestPaused.key, media = latestPaused.value)
+        val latestPaused = mediaByTabId.entries.lastOrNull { isAllowed(it.key, it.value) } ?: return null
+        return MediaMiniPlayerState(
+            sessionTabId = latestPaused.key,
+            media = latestPaused.value.info,
+            isPrivate = latestPaused.value.isPrivate,
+        )
     }
 }
 
@@ -398,7 +536,25 @@ class FocalMediaSessionService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
-        return mediaSession
+        val isSystemManagerTrusted = runCatching {
+            val manager = getSystemService(MediaSessionManager::class.java)
+            manager?.isTrustedForMediaControl(
+                MediaSessionManager.RemoteUserInfo(
+                    controllerInfo.packageName,
+                    -1,
+                    controllerInfo.uid,
+                ),
+            ) == true
+        }.getOrDefault(false)
+        val allowed = FocalMediaBridge.isTrustedMediaController(
+            ownPackageName = packageName,
+            ownUid = Process.myUid(),
+            callerPackageName = controllerInfo.packageName,
+            callerUid = controllerInfo.uid,
+            isControllerTrusted = controllerInfo.isTrusted,
+            isSystemManagerTrusted = isSystemManagerTrusted,
+        )
+        return if (allowed) mediaSession else null
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -441,12 +597,17 @@ private class WebEngineBridgePlayer(
             )
             .build()
 
+        val (title, artist) = FocalMediaBridge.resolveExternalMediaMetadata(currentState)
         val metadata = MediaMetadata.Builder()
-            .setTitle(current?.title ?: "Focal Media")
-            .setArtist(current?.domain ?: "Focal Browser")
+            .setTitle(title)
+            .setArtist(artist)
             .build()
 
-        val itemId = currentState?.sessionTabId ?: "focal_active_web_media"
+        val itemId = when {
+            currentState == null -> "focal_active_web_media"
+            currentState.isPrivate -> "focal_private_web_media"
+            else -> currentState.sessionTabId
+        }
         val itemData = MediaItemData.Builder(itemId)
             .setMediaItem(
                 MediaItem.Builder()
@@ -472,13 +633,21 @@ private class WebEngineBridgePlayer(
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-        FocalMediaBridge.dispatchTogglePlayPause(playWhenReady)
+        val activeTabId = FocalMediaBridge.activeMedia.value?.sessionTabId
+        FocalMediaBridge.dispatchTogglePlayPause(
+            play = playWhenReady,
+            targetTabId = activeTabId,
+        )
         invalidateState()
         return Futures.immediateVoidFuture()
     }
 
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {
-        FocalMediaBridge.dispatchPlaybackRate(playbackParameters.speed)
+        val activeTabId = FocalMediaBridge.activeMedia.value?.sessionTabId
+        FocalMediaBridge.dispatchPlaybackRate(
+            rate = playbackParameters.speed,
+            targetTabId = activeTabId,
+        )
         invalidateState()
         return Futures.immediateVoidFuture()
     }

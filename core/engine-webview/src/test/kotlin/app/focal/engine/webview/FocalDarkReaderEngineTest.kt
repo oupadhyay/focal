@@ -133,4 +133,67 @@ class FocalDarkReaderEngineTest {
         assertTrue(disableJs.contains("window.__focalDarkReader.disable()"))
         assertTrue(disableJs.contains(FocalDarkReaderEngine.BASE_STYLE_ID))
     }
+
+    @Test
+    fun generatedEnableScript_enforcesLeakFreeObserversWeakRefsAndVisualFidelityGuards() {
+        val enableJs = FocalDarkReaderEngine.buildEnableScript()
+
+        // P0-3: WeakMap + WeakRef tracking instead of strong Map<Element, ...> DOM retention
+        assertTrue("origMap must use WeakMap", enableJs.contains("origMap: new WeakMap()"))
+        assertFalse("origMap must not use strong Map", enableJs.contains("origMap: new Map()"))
+        assertTrue("Must track elements with WeakRef", enableJs.contains("new WeakRef(el)"))
+        assertTrue("Must compact trackedRefs", enableJs.contains("compactTrackedRefs"))
+        assertTrue("pendingSet must use WeakSet", enableJs.contains("pendingSet: new WeakSet()"))
+        assertTrue("Must clean up removedNodes from maps", enableJs.contains("m.removedNodes"))
+
+        // P0-2: MutationObserver must only attach to Document or ShadowRoot (nodeType === 11)
+        assertTrue(
+            "enqueueRoot must only observe Document or ShadowRoot",
+            enableJs.contains("if (root === document || root.nodeType === 11)"),
+        )
+        assertTrue(
+            "observeRoot must reject regular DOM elements",
+            enableJs.contains("if (root !== document && (!root || root.nodeType !== 11)) return;"),
+        )
+
+        // P1-7: Visual fidelity & performance invariants
+        assertTrue(
+            "Must protect background-clip: text gradient headlines",
+            enableJs.contains("cs.backgroundClip === 'text'") &&
+                enableJs.contains("cs.webkitBackgroundClip === 'text'"),
+        )
+        assertTrue(
+            "Must use head-index queue instead of O(N^2) splice",
+            enableJs.contains("state.pendingHead"),
+        )
+        assertFalse(
+            "Must not use O(N^2) pendingQueue.splice",
+            enableJs.contains("pendingQueue.splice("),
+        )
+        assertTrue(
+            "MutationObserver must watch style, class, data-theme, and data-color-mode",
+            enableJs.contains("attributeFilter: ['style', 'class', 'data-theme', 'data-color-mode']"),
+        )
+        assertTrue(
+            "Must propagate overPhotoMap top-down without calling getComputedStyle on parentElement",
+            enableJs.contains("overPhotoMap: new WeakMap()") &&
+                !enableJs.contains("getComputedStyle(el.parentElement)"),
+        )
+        assertTrue(
+            "Must skip re-transforming Focal-applied inline properties for idempotency",
+            enableJs.contains("isFocalApplied(el, applied,"),
+        )
+        assertTrue(
+            "Base input rule must exclude button-like input types",
+            enableJs.contains(
+                "input:not([type=\"submit\"]):not([type=\"button\"]):not([type=\"reset\"]):not([type=\"image\"]):not([type=\"color\"]):not([type=\"checkbox\"]):not([type=\"radio\"]):not([type=\"range\"])",
+            ),
+        )
+        assertTrue(
+            "Must re-evaluate root darkness on DOMContentLoaded and load",
+            enableJs.contains("addEventListener('DOMContentLoaded'") &&
+                enableJs.contains("addEventListener('load'") &&
+                enableJs.contains("reevaluateRootDarkness"),
+        )
+    }
 }

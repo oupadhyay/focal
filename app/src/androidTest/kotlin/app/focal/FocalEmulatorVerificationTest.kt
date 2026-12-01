@@ -13,6 +13,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -676,6 +677,30 @@ class FocalEmulatorVerificationTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun networkErrorRecovery_rendersSmokedGlassCanvasAndPreservesDomain() {
+        // Cold launch opens Search Sheet directly; navigate to an unreachable .invalid domain
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodesWithText("Search or enter address").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNode(hasSetTextAction()).performTextInput("https://unreachable-focal-test.invalid/")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Go").performClick()
+
+        // Verify Chromium's error triggers Focal's Smoked Glass recovery overlay (never stark chrome-error://)
+        composeRule.waitUntil(timeoutMillis = 20_000L) {
+            composeRule.onAllNodesWithTag("page_error_recovery_canvas").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("page_error_retry_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("page_error_recovery_canvas").assertIsDisplayed()
+        composeRule.onNodeWithTag("page_error_retry_button").assertIsDisplayed()
+        composeRule.onAllNodesWithText("chrome-error", substring = true).fetchSemanticsNodes().let { nodes ->
+            assertTrue("chrome-error:// URL must never leak to UI", nodes.isEmpty())
+        }
+        SystemClock.sleep(350L)
+        captureEmulatorScreenshot("07i_emulator_network_error_recovery.png")
     }
 
     private fun captureEmulatorScreenshot(fileName: String) {

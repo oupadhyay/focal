@@ -15,10 +15,16 @@
  */
 
 export const MAX_FRAME_BYTES = 64 * 1024; // 64 KB
+export const MIN_WIRE_FRAME_DECODED_BYTES = 28; // 12-byte IV + 16-byte AES-256-GCM tag
 export const MAX_FCM_INLINE_WIRE_FRAME_BYTES = 3072; // <= 3 KB inline in FCM data; > 3 KB sends wakeOnly
 export const MAX_ROOM_CONNECTIONS = 16;
 export const RING_BUFFER_CAPACITY = 100;
 export const RING_BUFFER_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const RATE_LIMIT_WINDOW_MS = 60_000; // 1 minute sliding window
+export const MAX_WS_FRAMES_PER_MINUTE = 120;
+export const MAX_WAKEUP_REQUESTS_PER_MINUTE = 30;
+export const MAX_FCM_TOKEN_LENGTH = 4096;
+export const MAX_DEVICE_TAG_LENGTH = 128;
 
 const STORAGE_KEY_RING_BUFFER = "ringBuffer";
 const STORAGE_KEY_PUSH_TARGETS = "pushTargets";
@@ -54,6 +60,9 @@ interface WakeupRequestBody {
 
 const ROOM_ROUTE_REGEX = /^\/v1\/rooms\/([^/]+)(\/wakeup)?$/;
 const ROOM_ID_HEX_REGEX = /^[0-9a-f]{64}$/;
+const WIRE_FRAME_BASE64URL_REGEX = /^[A-Za-z0-9_-]+$/;
+const FCM_TOKEN_ASCII_REGEX = /^[\x21-\x7E]+$/;
+const DEVICE_TAG_ASCII_REGEX = /^[\x20-\x7E]+$/;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", {
@@ -66,6 +75,44 @@ const textDecoder = new TextDecoder("utf-8", {
  */
 export function isValidRoomId(roomId: string): boolean {
   return typeof roomId === "string" && ROOM_ID_HEX_REGEX.test(roomId);
+}
+
+/**
+ * Validates that an opaque ciphertext `wireFrame` is unpadded RFC 4648 §5 base64url
+ * (`^[A-Za-z0-9_-]+$`, `len % 4 !== 1`), fits within `MAX_FRAME_BYTES`, and decodes
+ * to at least `28` bytes (`12-byte IV + 16-byte AES-GCM auth tag`).
+ */
+export function isValidWireFrame(wireFrame: string): boolean {
+  if (typeof wireFrame !== "string") {
+    return false;
+  }
+  const len = wireFrame.length;
+  if (len === 0 || len > MAX_FRAME_BYTES || len % 4 === 1) {
+    return false;
+  }
+  if (!WIRE_FRAME_BASE64URL_REGEX.test(wireFrame)) {
+    return false;
+  }
+  const decodedBytes = Math.floor((len * 3) / 4);
+  return decodedBytes >= MIN_WIRE_FRAME_DECODED_BYTES;
+}
+
+export function isValidFcmToken(token: string): boolean {
+  return (
+    typeof token === "string" &&
+    token.length >= 1 &&
+    token.length <= MAX_FCM_TOKEN_LENGTH &&
+    FCM_TOKEN_ASCII_REGEX.test(token)
+  );
+}
+
+export function isValidDeviceTag(tag: string): boolean {
+  return (
+    typeof tag === "string" &&
+    tag.length >= 1 &&
+    tag.length <= MAX_DEVICE_TAG_LENGTH &&
+    DEVICE_TAG_ASCII_REGEX.test(tag)
+  );
 }
 
 function jsonResponse(body: Record<string, unknown>, status: number): Response {
@@ -101,6 +148,8 @@ export class FocalRoomDO implements DurableObject {
   private readonly env: Env;
   private readonly nowFn: () => number;
   private readonly fetchFn: typeof fetch;
+  private readonly wsFrameTimestamps: number[] = [];
+  private readonly wakeupTimestamps: number[] = [];
 
   constructor(
     state: DurableObjectState,
@@ -156,10 +205,31 @@ export class FocalRoomDO implements DurableObject {
       );
     }
 
-    const deviceTagHeader =
-      request.headers.get("X-Focal-Device-Tag")?.trim() || null;
-    const fcmTokenHeader =
-      request.headers.get("X-Focal-Fcm-Token")?.trim() || null;
+    const rawDeviceTagHeader = request.headers.get("X-Focal-Device-Tag");
+    let deviceTagHeader: string | null = null;
+    if (rawDeviceTagHeader !== null) {
+      const trimmed = rawDeviceTagHeader.trim();
+      if (!isValidDeviceTag(trimmed)) {
+        return jsonResponse(
+          { error: `Invalid X-Focal-Device-Tag (expected 1..${MAX_DEVICE_TAG_LENGTH} printable ASCII chars)` },
+          400
+        );
+      }
+      deviceTagHeader = trimmed;
+    }
+
+    const rawFcmTokenHeader = request.headers.get("X-Focal-Fcm-Token");
+    let fcmTokenHeader: string | null = null;
+    if (rawFcmTokenHeader !== null) {
+      const trimmed = rawFcmTokenHeader.trim();
+      if (!isValidFcmToken(trimmed)) {
+        return jsonResponse(
+          { error: `Invalid X-Focal-Fcm-Token (expected 1..${MAX_FCM_TOKEN_LENGTH} printable ASCII chars)` },
+          400
+        );
+      }
+      fcmTokenHeader = trimmed;
+    }
 
     await this.state.storage.put(STORAGE_KEY_ROOM_ID, roomId);
     if (fcmTokenHeader && deviceTagHeader) {
@@ -222,6 +292,21 @@ export class FocalRoomDO implements DurableObject {
       }
     } else {
       this.safeClose(ws, 1003, "Unsupported WebSocket frame type");
+      return;
+    }
+
+    if (!isValidWireFrame(wireFrame)) {
+      this.safeClose(ws, 1007, "Invalid wire frame format");
+      return;
+    }
+
+    if (
+      !this.consumeRateLimitToken(
+        this.wsFrameTimestamps,
+        MAX_WS_FRAMES_PER_MINUTE
+      )
+    ) {
+      this.safeClose(ws, 1008, "Room frame rate limit exceeded");
       return;
     }
 
@@ -294,10 +379,39 @@ export class FocalRoomDO implements DurableObject {
     }
   }
 
+  private consumeRateLimitToken(
+    timestamps: number[],
+    maxPerWindow: number
+  ): boolean {
+    const now = this.nowFn();
+    const windowStart = now - RATE_LIMIT_WINDOW_MS;
+    let dropCount = 0;
+    while (dropCount < timestamps.length && timestamps[dropCount]! <= windowStart) {
+      dropCount += 1;
+    }
+    if (dropCount > 0) {
+      timestamps.splice(0, dropCount);
+    }
+    if (timestamps.length >= maxPerWindow) {
+      return false;
+    }
+    timestamps.push(now);
+    return true;
+  }
+
   private async handleHttpWakeup(
     request: Request,
     roomId: string
   ): Promise<Response> {
+    if (
+      !this.consumeRateLimitToken(
+        this.wakeupTimestamps,
+        MAX_WAKEUP_REQUESTS_PER_MINUTE
+      )
+    ) {
+      return jsonResponse({ error: "Rate limit exceeded" }, 429);
+    }
+
     const rawBodyBytes = await request.arrayBuffer();
     if (rawBodyBytes.byteLength > MAX_FRAME_BYTES * 2) {
       return jsonResponse({ error: "Payload too large" }, 413);
@@ -305,22 +419,55 @@ export class FocalRoomDO implements DurableObject {
 
     let parsed: WakeupRequestBody;
     try {
-      parsed = JSON.parse(textDecoder.decode(rawBodyBytes)) as WakeupRequestBody;
+      const decoded = JSON.parse(textDecoder.decode(rawBodyBytes));
+      if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+        return jsonResponse({ error: "Invalid JSON body" }, 400);
+      }
+      parsed = decoded as WakeupRequestBody;
     } catch {
       return jsonResponse({ error: "Invalid JSON body" }, 400);
     }
 
-    const senderTag =
-      typeof parsed.deviceTag === "string" && parsed.deviceTag.trim().length > 0
-        ? parsed.deviceTag.trim()
-        : null;
+    let senderTag: string | null = null;
+    if (parsed.deviceTag !== undefined) {
+      if (typeof parsed.deviceTag !== "string") {
+        return jsonResponse({ error: "deviceTag must be a string" }, 400);
+      }
+      const trimmedTag = parsed.deviceTag.trim();
+      if (!isValidDeviceTag(trimmedTag)) {
+        return jsonResponse(
+          { error: `Invalid deviceTag (expected 1..${MAX_DEVICE_TAG_LENGTH} printable ASCII chars)` },
+          400
+        );
+      }
+      senderTag = trimmedTag;
+    }
 
-    if (
-      typeof parsed.fcmToken === "string" &&
-      parsed.fcmToken.trim().length > 0 &&
-      senderTag
-    ) {
-      await this.upsertPushTarget(parsed.fcmToken.trim(), senderTag);
+    let refreshedRegisteredToken = false;
+    if (parsed.fcmToken !== undefined) {
+      if (typeof parsed.fcmToken !== "string") {
+        return jsonResponse({ error: "fcmToken must be a string" }, 400);
+      }
+      const trimmedToken = parsed.fcmToken.trim();
+      if (!isValidFcmToken(trimmedToken)) {
+        return jsonResponse(
+          { error: `Invalid fcmToken (expected 1..${MAX_FCM_TOKEN_LENGTH} printable ASCII chars)` },
+          400
+        );
+      }
+      // Prevent open unauthenticated push-relay abuse: /wakeup may only refresh a token
+      // that was already registered for this room via a WebSocket connection.
+      const existingRegistered = await this.refreshExistingPushTarget(
+        trimmedToken,
+        senderTag
+      );
+      if (!existingRegistered) {
+        return jsonResponse(
+          { error: "fcmToken must be registered via WebSocket session first" },
+          403
+        );
+      }
+      refreshedRegisteredToken = true;
     }
 
     if (parsed.wireFrame !== undefined) {
@@ -328,10 +475,16 @@ export class FocalRoomDO implements DurableObject {
         return jsonResponse({ error: "wireFrame must be a string" }, 400);
       }
       const frameBytes = textEncoder.encode(parsed.wireFrame).byteLength;
-      if (frameBytes === 0 || frameBytes > MAX_FRAME_BYTES) {
+      if (frameBytes > MAX_FRAME_BYTES) {
         return jsonResponse(
           { error: `wireFrame must be 1..${MAX_FRAME_BYTES} bytes` },
           413
+        );
+      }
+      if (!isValidWireFrame(parsed.wireFrame)) {
+        return jsonResponse(
+          { error: "Invalid wireFrame: expected base64url ciphertext (>= 28 decoded bytes)" },
+          400
         );
       }
 
@@ -346,7 +499,7 @@ export class FocalRoomDO implements DurableObject {
       return jsonResponse({ ok: true, pushedCount }, 202);
     }
 
-    return jsonResponse({ ok: true, registered: Boolean(parsed.fcmToken) }, 200);
+    return jsonResponse({ ok: true, registered: refreshedRegisteredToken }, 200);
   }
 
   private async loadActiveRingBuffer(): Promise<BufferedCiphertextFrame[]> {
@@ -398,6 +551,9 @@ export class FocalRoomDO implements DurableObject {
     fcmToken: string,
     deviceTag: string
   ): Promise<void> {
+    if (!isValidFcmToken(fcmToken) || !isValidDeviceTag(deviceTag)) {
+      return;
+    }
     const now = this.nowFn();
     const cutoff = now - RING_BUFFER_TTL_MS;
     const existing =
@@ -409,14 +565,40 @@ export class FocalRoomDO implements DurableObject {
       (item) => item.updatedAtMs > cutoff && item.deviceTag !== deviceTag
     );
     filtered.push({
-      fcmToken: fcmToken.slice(0, 4096),
-      deviceTag: deviceTag.slice(0, 128),
+      fcmToken,
+      deviceTag,
       updatedAtMs: now,
     });
 
     const bounded = filtered.slice(-MAX_ROOM_CONNECTIONS);
     await this.state.storage.put(STORAGE_KEY_PUSH_TARGETS, bounded);
     await this.state.storage.setAlarm(now + RING_BUFFER_TTL_MS);
+  }
+
+  private async refreshExistingPushTarget(
+    fcmToken: string,
+    deviceTag: string | null
+  ): Promise<boolean> {
+    const now = this.nowFn();
+    const cutoff = now - RING_BUFFER_TTL_MS;
+    const existing =
+      (await this.state.storage.get<StoredPushTarget[]>(
+        STORAGE_KEY_PUSH_TARGETS
+      )) ?? [];
+
+    const active = existing.filter((item) => item.updatedAtMs > cutoff);
+    const match = active.find(
+      (item) =>
+        item.fcmToken === fcmToken &&
+        (deviceTag === null || item.deviceTag === deviceTag)
+    );
+    if (!match) {
+      return false;
+    }
+    match.updatedAtMs = now;
+    await this.state.storage.put(STORAGE_KEY_PUSH_TARGETS, active);
+    await this.state.storage.setAlarm(now + RING_BUFFER_TTL_MS);
+    return true;
   }
 
   /**
@@ -447,6 +629,7 @@ export class FocalRoomDO implements DurableObject {
     const eligible = targets.filter(
       (t) =>
         t.updatedAtMs > cutoff &&
+        isValidFcmToken(t.fcmToken) &&
         (senderDeviceTag === null || t.deviceTag !== senderDeviceTag)
     );
     if (eligible.length === 0) {

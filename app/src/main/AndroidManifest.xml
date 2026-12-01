@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -157,17 +158,6 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/focal_quick_launch_widget_info" />
         </receiver>
-
-        <!-- Scoped FileProvider for opt-in GitHub Release APK installs -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/focal_file_paths" />
-        </provider>
 
         <!-- Native PackageInstaller.Session callback receiver for in-app self-updates -->
         <receiver

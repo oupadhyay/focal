@@ -6,6 +6,7 @@ import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -19,8 +20,11 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -32,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebSettingsCompat
@@ -72,6 +77,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
+import java.net.URI
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -85,11 +91,11 @@ import kotlin.coroutines.resume
  * - **`shouldInterceptRequest`**: Wired directly to [AdblockController.checkNetworkRequest] on
  *   Chromium's background network I/O worker thread, returning [AdblockWebResponses]'s zero-alloc
  *   static `200` singleton `WebResourceResponse` when blocked, plus [WebViewAssetLoader] serving
- *   bundled `Allo` and `Switzer` variable fonts with CORS headers.
+ *   only the 2 bundled `Allo` and `Switzer` variable fonts with CORS headers.
  * - **`WebViewCompat.addDocumentStartJavaScript`**: Pre-paint cosmetic CSS injection, live
  *   per-origin overrides (`Allo + Switzer` fonts, dark surface), dirty-form tracking
  *   (`window.__focalFormDirty`), and `<video>`/`<audio>` playback rate hooks inside a private
- *   lexical closure (`delete window.focalBridge`).
+ *   lexical closure (`delete window.focalBridge`) authenticated by a per-session token.
  * - **Private Aperture `◎` Isolation**: Assigns `"focal_ephemeral"` profile via `ProfileStore`
  *   when `WebViewFeature.MULTI_PROFILE` is supported, and isolates fallback WebViews without
  *   ever touching global user storage.
@@ -113,10 +119,18 @@ class WebViewSession internal constructor(
         const val JS_BRIDGE_NAME = "focalBridge"
         const val ASSET_LOADER_DOMAIN = "appassets.androidplatform.net"
 
+        // Only expose the two bundled editorial font resources under `/res/`; never expose
+        // arbitrary Android resources (strings, drawables, XML) to untrusted web pages.
+        private val ALLOWED_ASSET_FONT_PATHS: Set<String> = setOf(
+            "font/allo_variable.ttf",
+            "font/switzer_variable.ttf",
+        )
+
         // WebViewCompat.addWebMessageListener and addDocumentStartJavaScript only accept "*"
         // for arbitrary web hosts (bare scheme wildcards without a domain are rejected by
         // Chromium's OriginMatcher with IllegalArgumentException). All bridge callbacks strictly
-        // enforce sourceOrigin.scheme in {"https", "http"} and a non-blank sourceOrigin.host.
+        // enforce sourceOrigin.scheme in {"https", "http"}, non-blank sourceOrigin.host, and a
+        // per-session secret token injected only via document-start script.
         val ALLOWED_BRIDGE_ORIGIN_RULES: Set<String> = setOf("*")
 
         private const val DESKTOP_USER_AGENT =
@@ -158,6 +172,34 @@ class WebViewSession internal constructor(
             if (colonIdx <= 0) return true
             val scheme = trimmed.substring(0, colonIdx).lowercase(Locale.ROOT)
             return scheme in BLOCKED_EXTERNAL_SCHEMES
+        }
+
+        /**
+         * Validates and normalizes a WebView permission or geolocation origin into canonical
+         * `scheme://host[:port]` form. Returns `null` for opaque (`null`, `"null"`, `about:`,
+         * `data:`, `blob:`, `file:`) and non-HTTPS origins (except `http://localhost` /
+         * `http://127.0.0.1` / `http://[::1]` for local development).
+         */
+        internal fun normalizeTrustedPermissionOrigin(rawOrigin: String?): String? {
+            val trimmed = rawOrigin?.trim() ?: return null
+            if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return null
+            val uri = try {
+                URI(trimmed)
+            } catch (_: Exception) {
+                return null
+            }
+            val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+            val host = uri.host?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: return null
+            val isAllowedScheme = when (scheme) {
+                "https" -> true
+                "http" -> host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == "::1"
+                else -> false
+            }
+            if (!isAllowedScheme) return null
+            val port = uri.port
+            val isDefaultPort = (scheme == "https" && port == 443) || (scheme == "http" && port == 80)
+            val portSuffix = if (port > 0 && !isDefaultPort) ":$port" else ""
+            return "$scheme://$host$portSuffix"
         }
     }
 
@@ -205,7 +247,14 @@ class WebViewSession internal constructor(
         },
     )
     private val disposed = AtomicBoolean(false)
+    internal val isDisposed: Boolean
+        get() = disposed.get()
+
+    private val bridgeSessionToken: String = UUID.randomUUID().toString().replace("-", "")
     private val sessionBlockedCount = AtomicLong(0L)
+    private val navigationGeneration = AtomicLong(0L)
+    private val lastUserCancelledGeneration = AtomicLong(-1L)
+    private val failedLoadGeneration = AtomicLong(-1L)
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val translationGeneration = AtomicLong(0L)
     private var activeTranslationJob: Job? = null
@@ -215,10 +264,20 @@ class WebViewSession internal constructor(
     private val historyFrames = HistoryFrameStore()
     private val cosmeticCssCache = LruCache<String, String>(COSMETIC_CSS_CACHE_MAX_ENTRIES)
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
-    private val assetLoader: WebViewAssetLoader = WebViewAssetLoader.Builder()
-        .setDomain(ASSET_LOADER_DOMAIN)
-        .addPathHandler("/res/", WebViewAssetLoader.ResourcesPathHandler(appContext.applicationContext))
-        .build()
+    private val assetLoader: WebViewAssetLoader = run {
+        val resourcesHandler = WebViewAssetLoader.ResourcesPathHandler(appContext.applicationContext)
+        val restrictedFontHandler = WebViewAssetLoader.PathHandler { path ->
+            if (path in ALLOWED_ASSET_FONT_PATHS) {
+                resourcesHandler.handle(path)
+            } else {
+                null
+            }
+        }
+        WebViewAssetLoader.Builder()
+            .setDomain(ASSET_LOADER_DOMAIN)
+            .addPathHandler("/res/", restrictedFontHandler)
+            .build()
+    }
 
     @Volatile
     private var currentOverrides = OriginOverrides(origin = "")
@@ -228,6 +287,21 @@ class WebViewSession internal constructor(
 
     @Volatile
     private var gpcEnabled: Boolean = true
+
+    @Volatile
+    private var multiProfileBound: Boolean = false
+
+    @Volatile
+    private var isWebViewPaused: Boolean = false
+
+    @Volatile
+    private var rendererGone: Boolean = false
+
+    @Volatile
+    private var lastCommittedNonErrorUrl: String = ""
+
+    @Volatile
+    private var lastRequestedUrl: String = ""
 
     @Volatile
     private var externalAppNavigationInterceptor: ((ExternalAppNavigationRequest) -> Boolean)? = null
@@ -288,28 +362,43 @@ class WebViewSession internal constructor(
         }
         if (isPrivate) {
             view.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-            val multiProfileBound = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
+            val bound = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
                 runCatching { WebViewCompat.setProfile(view, EPHEMERAL_PROFILE_NAME) }.isSuccess
-            if (multiProfileBound) {
+            multiProfileBound = bound
+            if (bound) {
                 view.settings.domStorageEnabled = true
                 view.settings.databaseEnabled = true
+                runCatching {
+                    val profile = ProfileStore.getInstance().getProfile(EPHEMERAL_PROFILE_NAME)
+                    profile?.cookieManager?.setAcceptThirdPartyCookies(view, false)
+                }
             } else {
                 // Pre-MULTI_PROFILE fallback: disable persistent DOM/WebSQL storage on this
                 // private WebView so regular user profile storage is never polluted or wiped.
                 view.settings.domStorageEnabled = false
                 view.settings.databaseEnabled = false
+                runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(view, false) }
             }
             view.settings.saveFormData = false
             view.settings.cacheMode = WebSettings.LOAD_NO_CACHE
-            runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(view, false) }
+            view.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         } else {
+            multiProfileBound = false
             view.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_YES
             runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(view, false) }
         }
     }
 
     private fun installWebMessageBridge(view: WebView) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        // Gate bridge registration on DOCUMENT_START_SCRIPT so focalBridge is never exposed
+        // globally without the document-start closure deleting window.focalBridge and binding
+        // the per-session secret token.
+        if (
+            !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        ) {
+            return
+        }
 
         runCatching {
             WebViewCompat.addWebMessageListener(
@@ -317,15 +406,61 @@ class WebViewSession internal constructor(
                 JS_BRIDGE_NAME,
                 ALLOWED_BRIDGE_ORIGIN_RULES,
             ) { _, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, replyProxy: JavaScriptReplyProxy ->
-                val originScheme = sourceOrigin.scheme?.lowercase()
-                val originHost = sourceOrigin.host?.lowercase()
+                if (disposed.get()) return@addWebMessageListener
+                val originScheme = sourceOrigin.scheme?.lowercase(Locale.ROOT)
+                val originHost = sourceOrigin.host?.lowercase(Locale.ROOT)
                 if ((originScheme != "https" && originScheme != "http") || originHost.isNullOrBlank()) {
                     return@addWebMessageListener
                 }
 
                 val raw = message.data ?: return@addWebMessageListener
+
+                // Offload parsing of large `dom_classes_ids` JSON payloads off the main thread.
+                if (raw.contains("\"dom_classes_ids\"")) {
+                    if (currentOverrides.blockAdsAndTrackers) {
+                        sessionScope.launch(Dispatchers.Default) {
+                            try {
+                                val json = JSONObject(raw)
+                                if (json.optString("token") != bridgeSessionToken) return@launch
+                                if (json.optString("type") != "dom_classes_ids") return@launch
+                                val verifiedUrl = verifySameOriginUrl(
+                                    reportedUrl = json.optString("url", ""),
+                                    sourceOrigin = sourceOrigin,
+                                    originScheme = originScheme,
+                                    originHost = originHost,
+                                )
+                                val classes = jsonArrayToStringList(json.optJSONArray("classes"), limit = 512)
+                                val ids = jsonArrayToStringList(json.optJSONArray("ids"), limit = 512)
+                                if (classes.isEmpty() && ids.isEmpty()) return@launch
+                                val dynamicCss = adblockController.cosmeticCssForClassesAndIds(
+                                    url = verifiedUrl,
+                                    classes = classes,
+                                    ids = ids,
+                                )
+                                if (dynamicCss.isNotBlank() && !disposed.get()) {
+                                    val reply = JSONObject()
+                                        .put("type", "cosmetic_dynamic_css")
+                                        .put("css", dynamicCss)
+                                        .toString()
+                                    runOnMain {
+                                        if (!disposed.get()) {
+                                            runCatching { replyProxy.postMessage(reply) }
+                                        }
+                                    }
+                                }
+                            } catch (_: Exception) {
+                                // Ignore malformed guest-page bridge frames
+                            }
+                        }
+                    }
+                    return@addWebMessageListener
+                }
+
                 try {
                     val json = JSONObject(raw)
+                    if (json.optString("token") != bridgeSessionToken) {
+                        return@addWebMessageListener
+                    }
                     when (json.optString("type")) {
                         "doc_start" -> {
                             val verifiedUrl = verifySameOriginUrl(
@@ -363,39 +498,6 @@ class WebViewSession internal constructor(
                                                 if (!disposed.get()) {
                                                     runCatching { replyProxy.postMessage(reply) }
                                                 }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        "dom_classes_ids" -> {
-                            val verifiedUrl = verifySameOriginUrl(
-                                reportedUrl = json.optString("url", ""),
-                                sourceOrigin = sourceOrigin,
-                                originScheme = originScheme,
-                                originHost = originHost,
-                            )
-                            if (currentOverrides.blockAdsAndTrackers) {
-                                val rawClasses = json.optJSONArray("classes")
-                                val rawIds = json.optJSONArray("ids")
-                                sessionScope.launch(Dispatchers.Default) {
-                                    val classes = jsonArrayToStringList(rawClasses, limit = 512)
-                                    val ids = jsonArrayToStringList(rawIds, limit = 512)
-                                    if (classes.isEmpty() && ids.isEmpty()) return@launch
-                                    val dynamicCss = adblockController.cosmeticCssForClassesAndIds(
-                                        url = verifiedUrl,
-                                        classes = classes,
-                                        ids = ids,
-                                    )
-                                    if (dynamicCss.isNotBlank() && !disposed.get()) {
-                                        val reply = JSONObject()
-                                            .put("type", "cosmetic_dynamic_css")
-                                            .put("css", dynamicCss)
-                                            .toString()
-                                        runOnMain {
-                                            if (!disposed.get()) {
-                                                runCatching { replyProxy.postMessage(reply) }
                                             }
                                         }
                                     }
@@ -504,11 +606,11 @@ class WebViewSession internal constructor(
         }
 
         // Single unified document-start IIFE that captures `window.focalBridge` into a private
-        // lexical closure and immediately deletes `window.focalBridge` from the global object.
+        // lexical closure, deletes `window.focalBridge`, and signs frames with `bridgeSessionToken`.
         runCatching {
             documentScriptHandlers += WebViewCompat.addDocumentStartJavaScript(
                 view,
-                FOCAL_DOCUMENT_START_BOOTSTRAP_JS,
+                buildDocumentStartBootstrapJs(bridgeSessionToken),
                 ALLOWED_BRIDGE_ORIGIN_RULES,
             )
         }
@@ -744,12 +846,21 @@ class WebViewSession internal constructor(
                 view: WebView?,
                 request: WebResourceRequest?,
             ): WebResourceResponse? {
+                if (disposed.get()) return null
                 val req = request ?: return null
                 val reqUrl = req.url ?: return null
 
-                // Serve bundled Allo & Switzer variable fonts via WebViewAssetLoader with CORS
+                // Serve ONLY the 2 bundled Allo & Switzer variable fonts via restricted WebViewAssetLoader with CORS
                 if (reqUrl.host.equals(ASSET_LOADER_DOMAIN, ignoreCase = true)) {
-                    val assetResp = assetLoader.shouldInterceptRequest(reqUrl) ?: return null
+                    val assetResp = assetLoader.shouldInterceptRequest(reqUrl)
+                        ?: return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            404,
+                            "Not Found",
+                            emptyMap(),
+                            AdblockWebResponses.ZeroAllocationEmptyInputStream,
+                        )
                     val headers = HashMap<String, String>()
                     assetResp.responseHeaders?.let { headers.putAll(it) }
                     headers["Access-Control-Allow-Origin"] = "*"
@@ -775,6 +886,11 @@ class WebViewSession internal constructor(
                 if (req.isForMainFrame) return null
                 if (!currentOverrides.blockAdsAndTrackers) return null
 
+                // Short-circuit non-network URIs (`data:`, `blob:`, `about:`, `javascript:`, etc.)
+                // before invoking JNI so inline assets never cross FFI.
+                val scheme = reqUrl.scheme?.lowercase(Locale.ROOT)
+                if (scheme != "http" && scheme != "https") return null
+
                 val requestUrl = reqUrl.toString()
                 val sourceUrl = _state.value.url
                 val resourceType = inferAdblockResourceType(req)
@@ -787,15 +903,50 @@ class WebViewSession internal constructor(
                 if (!decision.matched) return null
 
                 val nextCount = sessionBlockedCount.incrementAndGet()
-                _telemetry.update { it.copy(blockedTrackersInSession = nextCount) }
+                _telemetry.update {
+                    it.copy(blockedTrackersInSession = maxOf(it.blockedTrackersInSession, nextCount))
+                }
 
                 // Returns static singleton 200 empty WebResourceResponse (zero allocations per blocked tracker!)
                 return AdblockWebResponses.toWebResourceResponse(decision)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (disposed.get()) return
+                if (WebViewErrorClassifier.isInternalErrorPageUrl(url)) return
+
                 val safeUrl = url.orEmpty()
                 val nextDomain = extractHostDomain(safeUrl)
+                navigationGeneration.incrementAndGet()
+                failedLoadGeneration.set(-1L)
+                if (!safeUrl.equals("about:blank", ignoreCase = true)) {
+                    lastRequestedUrl = safeUrl
+                }
+
+                // P0-2: Reset site overrides to clean defaults when navigating to a different origin
+                // so previous origin's desktop UA, JS disabled, zoom, dark surface, or hidden selectors
+                // never bleed into the new host before DB overrides are resolved.
+                var resetOverrides: OriginOverrides? = null
+                if (
+                    currentOverrides.origin.isNotBlank() &&
+                    nextDomain.isNotBlank() &&
+                    !currentOverrides.origin.equals(nextDomain, ignoreCase = true)
+                ) {
+                    val cleanDefaults = OriginOverrides(origin = nextDomain)
+                    currentOverrides = cleanDefaults
+                    resetOverrides = cleanDefaults
+                    view?.settings?.let { settings ->
+                        settings.javaScriptEnabled = cleanDefaults.javascriptEnabled
+                        settings.textZoom = cleanDefaults.pageZoomPercent
+                        settings.userAgentString = defaultMobileUserAgent
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                            runCatching {
+                                WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false)
+                            }
+                        }
+                    }
+                }
+
                 lastAppliedBottomInsetPx = -1
                 hasInjectedLiveOverrides = false
                 hasInjectedDarkReader = false
@@ -821,8 +972,10 @@ class WebViewSession internal constructor(
                         pageLanguageTag = null,
                         translationStatus = PageTranslationStatus(),
                         activeMedia = null,
+                        activeOverrides = resetOverrides ?: prev.activeOverrides,
                         findInPageState = FindInPageState(),
                         isElementZapperActive = false,
+                        loadError = null,
                         canGoBack = view?.canGoBack() == true,
                         canGoForward = view?.canGoForward() == true,
                     )
@@ -830,9 +983,15 @@ class WebViewSession internal constructor(
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                if (disposed.get()) return
                 val safeUrl = url ?: view?.url.orEmpty()
+                val isErrorCommit = WebViewErrorClassifier.isInternalErrorPageUrl(safeUrl) ||
+                    failedLoadGeneration.get() == navigationGeneration.get()
+                if (!isErrorCommit && safeUrl.isNotBlank() && !safeUrl.equals("about:blank", ignoreCase = true)) {
+                    lastCommittedNonErrorUrl = safeUrl
+                }
                 _state.update { current ->
-                    if (safeUrl.isNotBlank()) {
+                    if (!isErrorCommit && safeUrl.isNotBlank()) {
                         current.copy(
                             url = safeUrl,
                             domain = extractHostDomain(safeUrl),
@@ -850,7 +1009,17 @@ class WebViewSession internal constructor(
             }
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
+                if (disposed.get()) return
                 val safeUrl = url.orEmpty()
+                if (
+                    WebViewErrorClassifier.isInternalErrorPageUrl(safeUrl) ||
+                    failedLoadGeneration.get() == navigationGeneration.get()
+                ) {
+                    return
+                }
+                if (!safeUrl.equals("about:blank", ignoreCase = true)) {
+                    lastCommittedNonErrorUrl = safeUrl
+                }
                 if (_state.value.isElementZapperActive) {
                     _state.update { it.copy(isElementZapperActive = false) }
                 }
@@ -867,7 +1036,7 @@ class WebViewSession internal constructor(
                     if (currentOverrides.blockAdsAndTrackers && safeUrl.isNotBlank()) {
                         val parsedUri = runCatching { Uri.parse(safeUrl) }.getOrNull()
                         val cacheKey = if (parsedUri?.scheme != null && parsedUri.host != null) {
-                            "${parsedUri.scheme?.lowercase()}://${parsedUri.host?.lowercase()}"
+                            "${parsedUri.scheme?.lowercase(Locale.ROOT)}://${parsedUri.host?.lowercase(Locale.ROOT)}"
                         } else {
                             safeUrl
                         }
@@ -900,7 +1069,20 @@ class WebViewSession internal constructor(
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                if (disposed.get()) return
                 val safeUrl = url ?: view?.url.orEmpty()
+                val viewUrl = view?.url
+                if (
+                    WebViewErrorClassifier.isInternalErrorPageUrl(safeUrl) ||
+                    (viewUrl != null && WebViewErrorClassifier.isInternalErrorPageUrl(viewUrl)) ||
+                    failedLoadGeneration.get() == navigationGeneration.get()
+                ) {
+                    return
+                }
+                failedLoadGeneration.set(-1L)
+                if (!safeUrl.equals("about:blank", ignoreCase = true)) {
+                    lastCommittedNonErrorUrl = safeUrl
+                }
                 val totalBlocked = sessionBlockedCount.get()
                 applyLiveOverridesJs(view, safeUrl)
                 applyHiddenSelectorsForPage(view, safeUrl, onlyIfNonEmpty = false)
@@ -912,17 +1094,25 @@ class WebViewSession internal constructor(
                 _telemetry.update {
                     it.copy(
                         loadProgress = 100,
-                        blockedTrackersInSession = totalBlocked,
+                        blockedTrackersInSession = maxOf(it.blockedTrackersInSession, totalBlocked),
                     )
                 }
+                val resolvedTitle = view?.title
+                    ?.trim()
+                    ?.takeIf { t ->
+                        t.isNotBlank() &&
+                            !t.equals("Webpage not available", ignoreCase = true) &&
+                            !WebViewErrorClassifier.isInternalErrorPageUrl(t)
+                    }
                 _state.update {
                     it.copy(
                         url = safeUrl,
                         domain = extractHostDomain(safeUrl),
-                        title = view?.title?.takeIf { t -> t.isNotBlank() } ?: it.title,
+                        title = resolvedTitle ?: it.title,
                         isLoading = false,
                         loadProgress = 100,
                         blockedTrackersInSession = totalBlocked,
+                        loadError = null,
                         canGoBack = view?.canGoBack() == true,
                         canGoForward = view?.canGoForward() == true,
                     )
@@ -930,7 +1120,145 @@ class WebViewSession internal constructor(
                 _events.tryEmit(EngineSessionEvent.PageLoaded(url = safeUrl))
             }
 
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?,
+            ) {
+                if (disposed.get() || request == null || error == null) return
+                if (!request.isForMainFrame) return
+
+                val gen = navigationGeneration.get()
+                if (lastUserCancelledGeneration.get() == gen) return
+
+                val failingUrl = request.url?.toString()?.takeIf {
+                    it.isNotBlank() && !WebViewErrorClassifier.isInternalErrorPageUrl(it)
+                } ?: lastRequestedUrl.takeIf {
+                    it.isNotBlank() && !WebViewErrorClassifier.isInternalErrorPageUrl(it)
+                } ?: _state.value.url.takeIf {
+                    it.isNotBlank() && !WebViewErrorClassifier.isInternalErrorPageUrl(it)
+                } ?: return
+
+                val classified = WebViewErrorClassifier.classifyMainFrameErrorOrNull(
+                    url = failingUrl,
+                    errorCode = error.errorCode,
+                    description = error.description?.toString(),
+                    method = request.method,
+                    navigationGeneration = gen,
+                    nowEpochMs = System.currentTimeMillis(),
+                ) ?: return
+
+                failedLoadGeneration.set(gen)
+                val domain = classified.domain.ifBlank { extractHostDomain(failingUrl) }
+                _telemetry.update { it.copy(loadProgress = 100) }
+                _state.update { prev ->
+                    prev.copy(
+                        url = failingUrl,
+                        domain = domain,
+                        isHttps = failingUrl.startsWith("https://", ignoreCase = true),
+                        isLoading = false,
+                        loadProgress = 100,
+                        loadError = classified,
+                        canGoBack = view?.canGoBack() == true,
+                        canGoForward = view?.canGoForward() == true,
+                    )
+                }
+                _events.tryEmit(EngineSessionEvent.MainFrameLoadFailed(classified))
+            }
+
+            override fun onReceivedSslError(
+                view: WebView?,
+                handler: SslErrorHandler?,
+                error: SslError?,
+            ) {
+                // Fail-closed: NEVER proceed past TLS/SSL certificate validation failures.
+                runCatching { handler?.cancel() }
+                if (disposed.get() || error == null) return
+
+                val failingUrl = error.url?.trim().orEmpty()
+                if (failingUrl.isEmpty() || WebViewErrorClassifier.isInternalErrorPageUrl(failingUrl)) return
+
+                // Only show a full-page SSL error if the certificate belongs to the current
+                // main-frame navigation target (never blank a page over a third-party tracker SSL error).
+                val currentMainUrl = lastRequestedUrl
+                    .ifBlank { _state.value.url }
+                    .ifBlank { view?.url.orEmpty() }
+                if (!isMatchingMainFrameSslUrl(failingUrl, currentMainUrl)) return
+
+                val gen = navigationGeneration.get()
+                if (lastUserCancelledGeneration.get() == gen) return
+
+                val classified = WebViewErrorClassifier.classifySslError(
+                    url = failingUrl,
+                    primaryError = error.primaryError,
+                    navigationGeneration = gen,
+                    nowEpochMs = System.currentTimeMillis(),
+                )
+                failedLoadGeneration.set(gen)
+                val domain = classified.domain.ifBlank { extractHostDomain(failingUrl) }
+                _telemetry.update { it.copy(loadProgress = 100) }
+                _state.update { prev ->
+                    prev.copy(
+                        url = failingUrl,
+                        domain = domain,
+                        isHttps = failingUrl.startsWith("https://", ignoreCase = true),
+                        isLoading = false,
+                        loadProgress = 100,
+                        loadError = classified,
+                        canGoBack = view?.canGoBack() == true,
+                        canGoForward = view?.canGoForward() == true,
+                    )
+                }
+                _events.tryEmit(EngineSessionEvent.MainFrameLoadFailed(classified))
+            }
+
+            // Note: onReceivedHttpError is intentionally NOT overridden to set `loadError`, because
+            // HTTP 4xx/5xx responses (GitHub 404, login 401/403, Cloudflare 503 challenges) carry
+            // full server-rendered HTML that must remain visible to the user and never auto-reload.
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?,
+            ): Boolean {
+                if (disposed.get()) return true
+                rendererGone = true
+                val didCrash = detail?.didCrash() == true
+                val lastUrl = lastCommittedNonErrorUrl
+                    .ifBlank { lastRequestedUrl }
+                    .ifBlank { _state.value.url }
+                    .takeUnless { WebViewErrorClassifier.isInternalErrorPageUrl(it) }
+                    .orEmpty()
+                val gen = navigationGeneration.get()
+                val classified = WebViewErrorClassifier.classifyRendererGone(
+                    url = lastUrl,
+                    didCrash = didCrash,
+                    navigationGeneration = gen,
+                    nowEpochMs = System.currentTimeMillis(),
+                )
+                failedLoadGeneration.set(gen)
+                _telemetry.update { it.copy(loadProgress = 100) }
+                _state.update { prev ->
+                    prev.copy(
+                        url = lastUrl.ifBlank { prev.url },
+                        domain = classified.domain.ifBlank { prev.domain },
+                        isLoading = false,
+                        loadProgress = 100,
+                        activeMedia = null,
+                        loadError = classified,
+                    )
+                }
+                _events.tryEmit(
+                    EngineSessionEvent.RenderProcessGone(
+                        didCrash = didCrash,
+                        lastUrl = lastUrl,
+                    ),
+                )
+                // Always return true so renderer crashes or LMKD kills never crash the Focal host process.
+                return true
+            }
+
             override fun onScaleChanged(view: WebView?, oldScale: Float, newScale: Float) {
+                if (disposed.get()) return
                 val baseScale = view?.resources?.displayMetrics?.density ?: 1f
                 val normalized = (newScale / baseScale.coerceAtLeast(0.5f)).coerceAtLeast(0.5f)
                 _telemetry.update { it.copy(currentScaleFactor = normalized) }
@@ -939,6 +1267,8 @@ class WebViewSession internal constructor(
 
         view.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (disposed.get()) return
+                if (failedLoadGeneration.get() == navigationGeneration.get()) return
                 _telemetry.update { it.copy(loadProgress = newProgress) }
                 val loading = newProgress < 100
                 if (_state.value.isLoading != loading) {
@@ -953,34 +1283,53 @@ class WebViewSession internal constructor(
             }
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
-                if (!title.isNullOrBlank()) {
-                    _state.update { it.copy(title = title) }
+                if (disposed.get()) return
+                if (failedLoadGeneration.get() == navigationGeneration.get()) return
+                val currentViewUrl = view?.url
+                if (currentViewUrl != null && WebViewErrorClassifier.isInternalErrorPageUrl(currentViewUrl)) {
+                    return
                 }
+                val safeTitle = title?.trim().orEmpty()
+                if (
+                    safeTitle.isEmpty() ||
+                    safeTitle.equals("Webpage not available", ignoreCase = true) ||
+                    WebViewErrorClassifier.isInternalErrorPageUrl(safeTitle)
+                ) {
+                    return
+                }
+                _state.update { it.copy(title = safeTitle) }
             }
 
             override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
+                if (disposed.get()) return
+                if (failedLoadGeneration.get() == navigationGeneration.get()) return
                 if (icon != null && !icon.isRecycled && icon.width > 0 && icon.height > 0) {
                     val safeCopy = runCatching { icon.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: icon
                     _state.update { it.copy(favicon = safeCopy) }
                     val currentUrl = view?.url ?: _state.value.url
-                    FaviconCache.onLiveIconReceived(
-                        urlOrDomain = currentUrl,
-                        bitmap = safeCopy,
-                        appContext = appContext,
-                        isPrivate = isPrivate,
-                    )
+                    if (!WebViewErrorClassifier.isInternalErrorPageUrl(currentUrl)) {
+                        FaviconCache.onLiveIconReceived(
+                            urlOrDomain = currentUrl,
+                            bitmap = safeCopy,
+                            appContext = appContext,
+                            isPrivate = isPrivate,
+                        )
+                    }
                 }
             }
 
             override fun onReceivedTouchIconUrl(view: WebView?, url: String?, precomposed: Boolean) {
+                if (disposed.get()) return
                 if (!url.isNullOrBlank()) {
                     val currentUrl = view?.url ?: _state.value.url
-                    FaviconCache.prefetchExplicitIconUrl(
-                        pageUrlOrDomain = currentUrl,
-                        iconUrl = url,
-                        appContext = appContext,
-                        isPrivate = isPrivate,
-                    )
+                    if (!WebViewErrorClassifier.isInternalErrorPageUrl(currentUrl)) {
+                        FaviconCache.prefetchExplicitIconUrl(
+                            pageUrlOrDomain = currentUrl,
+                            iconUrl = url,
+                            appContext = appContext,
+                            isPrivate = isPrivate,
+                        )
+                    }
                 }
             }
 
@@ -1014,7 +1363,7 @@ class WebViewSession internal constructor(
                     }
                 }
 
-                val emitted = _events.tryEmit(
+                val emitted = _events.subscriptionCount.value > 0 && _events.tryEmit(
                     EngineSessionEvent.FileChooserRequested(
                         mimeTypes = mimeTypes,
                         allowMultiple = allowMultiple,
@@ -1041,6 +1390,11 @@ class WebViewSession internal constructor(
                     runCatching { req.deny() }
                     return
                 }
+                val trustedOrigin = normalizeTrustedPermissionOrigin(req.origin?.toString())
+                if (trustedOrigin == null) {
+                    runCatching { req.deny() }
+                    return
+                }
                 val labels = resources.map { resource ->
                     when (resource) {
                         PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "Camera"
@@ -1050,13 +1404,10 @@ class WebViewSession internal constructor(
                         else -> resource
                     }
                 }.distinct()
-                val rawOrigin = req.origin?.toString().orEmpty()
-                val displayOrigin = extractHostDomain(rawOrigin)
-                    .ifBlank { rawOrigin.ifBlank { _state.value.domain } }
                 val decided = AtomicBoolean(false)
-                val emitted = _events.tryEmit(
+                val emitted = _events.subscriptionCount.value > 0 && _events.tryEmit(
                     EngineSessionEvent.SitePermissionRequested(
-                        origin = displayOrigin,
+                        origin = trustedOrigin,
                         resources = labels,
                         onDecision = { granted ->
                             if (decided.compareAndSet(false, true)) {
@@ -1084,15 +1435,15 @@ class WebViewSession internal constructor(
             ) {
                 val cb = callback ?: return
                 val rawOrigin = origin.orEmpty()
-                if (disposed.get() || rawOrigin.isBlank()) {
+                val trustedOrigin = normalizeTrustedPermissionOrigin(origin)
+                if (disposed.get() || trustedOrigin == null) {
                     runCatching { cb.invoke(rawOrigin, false, false) }
                     return
                 }
-                val displayOrigin = extractHostDomain(rawOrigin).ifBlank { rawOrigin }
                 val decided = AtomicBoolean(false)
-                val emitted = _events.tryEmit(
+                val emitted = _events.subscriptionCount.value > 0 && _events.tryEmit(
                     EngineSessionEvent.SitePermissionRequested(
-                        origin = displayOrigin,
+                        origin = trustedOrigin,
                         resources = listOf("Location"),
                         onDecision = { granted ->
                             if (decided.compareAndSet(false, true)) {
@@ -1111,6 +1462,21 @@ class WebViewSession internal constructor(
         }
     }
 
+    private fun isMatchingMainFrameSslUrl(sslUrl: String, candidateMainUrl: String): Boolean {
+        if (sslUrl.isBlank() || candidateMainUrl.isBlank()) return false
+        if (sslUrl.equals(candidateMainUrl, ignoreCase = true)) return true
+        val a = runCatching { Uri.parse(sslUrl) }.getOrNull() ?: return false
+        val b = runCatching { Uri.parse(candidateMainUrl) }.getOrNull() ?: return false
+        val schemeA = a.scheme?.lowercase(Locale.ROOT) ?: return false
+        val schemeB = b.scheme?.lowercase(Locale.ROOT) ?: return false
+        val hostA = a.host?.lowercase(Locale.ROOT) ?: return false
+        val hostB = b.host?.lowercase(Locale.ROOT) ?: return false
+        if (schemeA != schemeB || hostA != hostB || a.port != b.port) return false
+        val pathA = a.path.orEmpty().ifEmpty { "/" }
+        val pathB = b.path.orEmpty().ifEmpty { "/" }
+        return pathA == pathB || _state.value.isLoading
+    }
+
     override fun loadUrl(url: String, headers: Map<String, String>) {
         if (!isAllowedNavigationUrl(url) || disposed.get()) return
         runOnMain {
@@ -1123,6 +1489,9 @@ class WebViewSession internal constructor(
             if (!isAllowedNavigationUrl(cleaned)) return@runOnMain
             val isBlankTarget = cleaned.equals("about:blank", ignoreCase = true)
             if (!isBlankTarget) {
+                navigationGeneration.incrementAndGet()
+                failedLoadGeneration.set(-1L)
+                lastRequestedUrl = cleaned
                 captureHistorySnapshotIfNotRecent()?.let { snapshot ->
                     historyFrames.pushBack(snapshot)
                 }
@@ -1140,6 +1509,7 @@ class WebViewSession internal constructor(
                         translationStatus = PageTranslationStatus(),
                         findInPageState = FindInPageState(),
                         isElementZapperActive = false,
+                        loadError = null,
                     )
                 }
             }
@@ -1159,17 +1529,90 @@ class WebViewSession internal constructor(
 
     override fun reload() = runOnMain {
         if (disposed.get()) return@runOnMain
+        if (_state.value.loadError != null) {
+            retryFailedLoad(expectedGeneration = null)
+            return@runOnMain
+        }
+        navigationGeneration.incrementAndGet()
+        failedLoadGeneration.set(-1L)
         cancelAndResetTranslation(resetState = true)
-        webView.reload()
+        _state.update { it.copy(loadError = null) }
+        val currentViewUrl = webView.url
+        val fallbackUrl = lastRequestedUrl.ifBlank { _state.value.url }
+        if (
+            (WebViewErrorClassifier.isInternalErrorPageUrl(currentViewUrl) ||
+                currentViewUrl.equals("about:blank", ignoreCase = true)) &&
+            isAllowedNavigationUrl(fallbackUrl) &&
+            !fallbackUrl.equals("about:blank", ignoreCase = true)
+        ) {
+            val headers = if (gpcEnabled) mapOf("Sec-GPC" to "1") else emptyMap()
+            if (headers.isEmpty()) {
+                webView.loadUrl(fallbackUrl)
+            } else {
+                webView.loadUrl(fallbackUrl, headers)
+            }
+        } else {
+            webView.reload()
+        }
     }
 
-    override fun stopLoading() = runOnMain {
-        if (!disposed.get()) webView.stopLoading()
+    override fun retryFailedLoad(expectedGeneration: Long?): Boolean {
+        if (disposed.get()) return false
+        val err = _state.value.loadError ?: return false
+        if (expectedGeneration != null && err.navigationGeneration != expectedGeneration) {
+            return false
+        }
+        val targetUrl = err.url
+        if (!isAllowedNavigationUrl(targetUrl) || targetUrl.equals("about:blank", ignoreCase = true)) {
+            return false
+        }
+
+        val nextGen = navigationGeneration.incrementAndGet()
+        failedLoadGeneration.set(-1L)
+        lastRequestedUrl = targetUrl
+        _telemetry.update { it.copy(loadProgress = 8) }
+        _state.update {
+            it.copy(
+                url = targetUrl,
+                domain = extractHostDomain(targetUrl),
+                isLoading = true,
+                loadProgress = 8,
+                isHttps = targetUrl.startsWith("https://", ignoreCase = true),
+                loadError = null,
+            )
+        }
+
+        runOnMain {
+            if (disposed.get() || navigationGeneration.get() != nextGen) return@runOnMain
+            cancelAndResetTranslation(resetState = false)
+            // Load err.url directly WITHOUT calling webView.reload() so first-load failures or
+            // chrome-error:// commits reload the target URL instead of about:blank / chrome-error://,
+            // and do NOT mutate historyFrames.
+            val headers = if (gpcEnabled) mapOf("Sec-GPC" to "1") else emptyMap()
+            runCatching {
+                if (headers.isEmpty()) {
+                    webView.loadUrl(targetUrl)
+                } else {
+                    webView.loadUrl(targetUrl, headers)
+                }
+            }
+        }
+        return true
+    }
+
+    override fun stopLoading() {
+        lastUserCancelledGeneration.set(navigationGeneration.get())
+        runOnMain {
+            if (!disposed.get()) webView.stopLoading()
+        }
     }
 
     override fun goBack(): Boolean {
         if (disposed.get()) return false
         return if (webView.canGoBack()) {
+            navigationGeneration.incrementAndGet()
+            failedLoadGeneration.set(-1L)
+            _state.update { it.copy(loadError = null) }
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 if (_state.value.isElementZapperActive) {
                     setElementZapperActive(false)
@@ -1189,6 +1632,9 @@ class WebViewSession internal constructor(
     override fun goForward(): Boolean {
         if (disposed.get()) return false
         return if (webView.canGoForward()) {
+            navigationGeneration.incrementAndGet()
+            failedLoadGeneration.set(-1L)
+            _state.update { it.copy(loadError = null) }
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 if (_state.value.isElementZapperActive) {
                     setElementZapperActive(false)
@@ -1228,15 +1674,25 @@ class WebViewSession internal constructor(
                     )
                 }
             }
-            applyLiveOverridesJs(webView, webView.url)
-            applyHiddenSelectorsJs(webView, overrides.hiddenCssSelectors)
+            val activeUrl = webView.url
+            applyLiveOverridesJs(webView, activeUrl)
+            val activeHost = extractHostDomain(activeUrl.orEmpty())
+            if (
+                overrides.origin.isNotBlank() &&
+                activeHost.isNotBlank() &&
+                overrides.origin.equals(activeHost, ignoreCase = true)
+            ) {
+                applyHiddenSelectorsJs(webView, overrides.hiddenCssSelectors)
+            }
         }
     }
 
     private fun applyLiveOverridesJs(view: WebView?, pageUrl: String? = null) {
+        if (disposed.get()) return
         val target = view ?: return
         val ov = currentOverrides
         val effectiveUrl = pageUrl?.takeIf { it.isNotBlank() } ?: target.url.orEmpty()
+        if (WebViewErrorClassifier.isInternalErrorPageUrl(effectiveUrl)) return
         val pageDomain = extractHostDomain(effectiveUrl)
         val matchesOrigin = ov.origin.isBlank() ||
             pageDomain.isBlank() ||
@@ -1289,6 +1745,7 @@ class WebViewSession internal constructor(
     }
 
     private fun injectCssRuleBlock(view: WebView?, styleId: String, css: String) {
+        if (disposed.get()) return
         val target = view ?: return
         val escapedCss = JSONObject.quote(css)
         val js = """
@@ -1306,7 +1763,15 @@ class WebViewSession internal constructor(
     }
 
     override fun indexDomParagraphs(onResult: (List<IndexedDomParagraph>) -> Unit) {
+        if (disposed.get()) {
+            onResult(emptyList())
+            return
+        }
         runOnMain {
+            if (disposed.get()) {
+                onResult(emptyList())
+                return@runOnMain
+            }
             webView.evaluateJavascript(FOCAL_INDEX_PARAGRAPHS_JS) { rawJson ->
                 val list = parseEvaluateJsJsonArray(rawJson) { obj ->
                     IndexedDomParagraph(
@@ -1321,7 +1786,35 @@ class WebViewSession internal constructor(
     }
 
     override fun extractReadableArticle(onResult: (ReadableDocument) -> Unit) {
+        if (disposed.get()) {
+            val s = _state.value
+            onResult(
+                ReadableDocument(
+                    url = s.url,
+                    title = s.title.ifBlank { s.domain },
+                    byline = null,
+                    siteName = s.domain,
+                    paragraphs = emptyList(),
+                    estimatedReadMinutes = 1,
+                ),
+            )
+            return
+        }
         runOnMain {
+            if (disposed.get()) {
+                val s = _state.value
+                onResult(
+                    ReadableDocument(
+                        url = s.url,
+                        title = s.title.ifBlank { s.domain },
+                        byline = null,
+                        siteName = s.domain,
+                        paragraphs = emptyList(),
+                        estimatedReadMinutes = 1,
+                    ),
+                )
+                return@runOnMain
+            }
             webView.evaluateJavascript(FOCAL_EXTRACT_READABLE_JS) { rawJson ->
                 val currentState = _state.value
                 val doc = try {
@@ -1359,7 +1852,9 @@ class WebViewSession internal constructor(
     }
 
     override fun scrollToGroundedParagraph(paraId: Int) {
+        if (disposed.get()) return
         runOnMain {
+            if (disposed.get()) return@runOnMain
             val js = """
                 (function() {
                   const target = document.querySelector('[data-focal-para-id="$paraId"]');
@@ -1389,7 +1884,15 @@ class WebViewSession internal constructor(
     }
 
     override fun checkHasUnsentFormInput(onResult: (Boolean) -> Unit) {
+        if (disposed.get()) {
+            onResult(false)
+            return
+        }
         runOnMain {
+            if (disposed.get()) {
+                onResult(false)
+                return@runOnMain
+            }
             webView.evaluateJavascript("(function(){ return !!window.__focalFormDirty; })()") { raw ->
                 val dirty = raw?.trim().equals("true", ignoreCase = true)
                 _state.update { it.copy(hasUnsentFormDraft = dirty) }
@@ -1570,6 +2073,7 @@ class WebViewSession internal constructor(
     }
 
     override fun restoreOriginalPageLanguage() {
+        if (disposed.get()) return
         runOnMain {
             cancelAndResetTranslation(resetState = true)
             if (!disposed.get()) {
@@ -1590,8 +2094,15 @@ class WebViewSession internal constructor(
 
     private fun captureHistorySnapshotIfNotRecent(): Bitmap? {
         if (disposed.get()) return null
+        if (_state.value.loadError != null || failedLoadGeneration.get() == navigationGeneration.get()) {
+            return null
+        }
         val currentUrl = _state.value.url
-        if (currentUrl.isBlank() || currentUrl.equals("about:blank", ignoreCase = true)) {
+        if (
+            currentUrl.isBlank() ||
+            currentUrl.equals("about:blank", ignoreCase = true) ||
+            WebViewErrorClassifier.isInternalErrorPageUrl(currentUrl)
+        ) {
             return null
         }
         val nowMs = SystemClock.elapsedRealtime()
@@ -1610,12 +2121,18 @@ class WebViewSession internal constructor(
 
     private fun captureSnapshotSync(maxWidthPx: Int): Bitmap? {
         if (disposed.get()) return null
+        if (_state.value.loadError != null || failedLoadGeneration.get() == navigationGeneration.get()) {
+            return null
+        }
         val currentUrl = _state.value.url
+        val liveViewUrl = webView.url
         val viewW = webView.width
         val viewH = webView.height
         if (
             currentUrl.isBlank() ||
             currentUrl.equals("about:blank", ignoreCase = true) ||
+            WebViewErrorClassifier.isInternalErrorPageUrl(currentUrl) ||
+            (liveViewUrl != null && WebViewErrorClassifier.isInternalErrorPageUrl(liveViewUrl)) ||
             viewW <= 0 ||
             viewH <= 0
         ) {
@@ -1658,8 +2175,10 @@ class WebViewSession internal constructor(
         }
 
     override fun setPlaybackRate(rate: Float) {
+        if (disposed.get()) return
         val clamped = rate.coerceIn(0.5f, 3.0f)
         runOnMain {
+            if (disposed.get()) return@runOnMain
             val js = """
                 (function() {
                   window.__focalPreferredPlaybackRate = $clamped;
@@ -1676,7 +2195,20 @@ class WebViewSession internal constructor(
     }
 
     override fun setMediaPlaying(playing: Boolean) {
+        if (disposed.get()) return
         runOnMain {
+            if (disposed.get()) return@runOnMain
+            // P1-3: If resuming playback on a background-paused WebView, wake the WebView and
+            // restore IMPORTANT renderer priority BEFORE calling m.play() so Chromium executes it.
+            if (playing && isWebViewPaused) {
+                isWebViewPaused = false
+                runCatching { webView.onResume() }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching {
+                        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                    }
+                }
+            }
             val cmd = if (playing) "m.play().catch(function(){});" else "m.pause();"
             val js = """
                 (function() {
@@ -1692,7 +2224,9 @@ class WebViewSession internal constructor(
     }
 
     override fun requestElementFullscreenOrPip() {
+        if (disposed.get()) return
         runOnMain {
+            if (disposed.get()) return@runOnMain
             val js = """
                 (function() {
                   const v = document.querySelector('video');
@@ -1818,7 +2352,9 @@ class WebViewSession internal constructor(
         if (disposed.get()) return
         runOnMain {
             if (disposed.get()) return@runOnMain
-            if (active) {
+            val keepAlive = active || _state.value.activeMedia?.isPlaying == true
+            if (keepAlive) {
+                isWebViewPaused = false
                 runCatching { webView.onResume() }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     runCatching {
@@ -1826,13 +2362,11 @@ class WebViewSession internal constructor(
                     }
                 }
             } else {
-                // Only pause WebView and waive renderer priority when media is not actively playing
-                if (_state.value.activeMedia?.isPlaying != true) {
-                    runCatching { webView.onPause() }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        runCatching {
-                            webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
-                        }
+                isWebViewPaused = true
+                runCatching { webView.onPause() }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching {
+                        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
                     }
                 }
             }
@@ -1854,13 +2388,16 @@ class WebViewSession internal constructor(
             if (restoredList != null) {
                 val restoredUrl = restoredList.currentItem?.url ?: webView.url.orEmpty()
                 val restoredTitle = restoredList.currentItem?.title ?: webView.title.orEmpty()
-                if (restoredUrl.isNotBlank()) {
+                if (restoredUrl.isNotBlank() && !WebViewErrorClassifier.isInternalErrorPageUrl(restoredUrl)) {
+                    lastCommittedNonErrorUrl = restoredUrl
+                    lastRequestedUrl = restoredUrl
                     _state.update { prev ->
                         prev.copy(
                             url = restoredUrl,
                             domain = extractHostDomain(restoredUrl),
                             title = restoredTitle.ifBlank { prev.title },
                             isHttps = restoredUrl.startsWith("https://", ignoreCase = true),
+                            loadError = null,
                             canGoBack = webView.canGoBack(),
                             canGoForward = webView.canGoForward(),
                         )
@@ -1881,6 +2418,7 @@ class WebViewSession internal constructor(
     }
 
     private fun applyHiddenSelectorsJs(view: WebView?, selectors: List<String>) {
+        if (disposed.get()) return
         val target = view ?: return
         target.evaluateJavascript(ElementZapperScripts.buildHiddenSelectorsCssScript(selectors), null)
     }
@@ -1890,6 +2428,7 @@ class WebViewSession internal constructor(
         pageUrl: String,
         onlyIfNonEmpty: Boolean,
     ) {
+        if (disposed.get()) return
         val target = view ?: return
         val ov = currentOverrides
         val pageDomain = extractHostDomain(pageUrl)
@@ -1902,9 +2441,16 @@ class WebViewSession internal constructor(
     }
 
     private fun applyBottomChromeInsetJs(view: WebView?, insetPx: Int) {
+        if (disposed.get()) return
         val target = view ?: return
         val currentUrl = target.url ?: _state.value.url
-        if (currentUrl.isBlank() || currentUrl.equals("about:blank", ignoreCase = true)) return
+        if (
+            currentUrl.isBlank() ||
+            currentUrl.equals("about:blank", ignoreCase = true) ||
+            WebViewErrorClassifier.isInternalErrorPageUrl(currentUrl)
+        ) {
+            return
+        }
         val density = target.resources?.displayMetrics?.density?.coerceAtLeast(1f) ?: 1f
         val cssPx = if (insetPx <= 0) 0 else kotlin.math.round(insetPx / density).toInt()
         target.evaluateJavascript(ElementZapperScripts.buildBottomInsetCssScript(cssPx), null)
@@ -1918,6 +2464,8 @@ class WebViewSession internal constructor(
 
     override fun dispose() {
         if (!disposed.compareAndSet(false, true)) return
+        // Remove synchronously from engine's active session registry before tearing down WebView.
+        onSessionDisposed(this)
         externalAppNavigationInterceptor = null
         translationGeneration.incrementAndGet()
         sessionScope.cancel()
@@ -1926,40 +2474,48 @@ class WebViewSession internal constructor(
         lastHistorySnapshotUrl = ""
         lastHistorySnapshotAtMs = 0L
         runOnMain {
-            try {
-                cancelPendingFileChooser()
-                hrefMessageHandler.removeCallbacksAndMessages(null)
-                activeTranslationJob?.cancel()
-                activeTranslationJob = null
-                runCatching { gpcScriptHandler?.remove() }
-                gpcScriptHandler = null
-                documentScriptHandlers.forEach { handler -> runCatching { handler.remove() } }
-                documentScriptHandlers.clear()
-                layoutChangeListener?.let { listener ->
-                    runCatching { webView.removeOnLayoutChangeListener(listener) }
-                }
-                layoutChangeListener = null
-                (webView as? FocalWebView)?.apply {
-                    pullToRefreshEnabled = false
-                    onPullToRefreshGesture = null
-                }
-                runCatching { webView.setFindListener(null) }
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                    runCatching { WebViewCompat.removeWebMessageListener(webView, JS_BRIDGE_NAME) }
-                }
-                (webView.parent as? ViewGroup)?.removeView(webView)
+            cancelPendingFileChooser()
+            hrefMessageHandler.removeCallbacksAndMessages(null)
+            activeTranslationJob?.cancel()
+            activeTranslationJob = null
+            runCatching { gpcScriptHandler?.remove() }
+            gpcScriptHandler = null
+            documentScriptHandlers.forEach { handler -> runCatching { handler.remove() } }
+            documentScriptHandlers.clear()
+            layoutChangeListener?.let { listener ->
+                runCatching { webView.removeOnLayoutChangeListener(listener) }
+            }
+            layoutChangeListener = null
+            (webView as? FocalWebView)?.apply {
+                pullToRefreshEnabled = false
+                onPullToRefreshGesture = null
+            }
+            runCatching { webView.webViewClient = WebViewClient() }
+            runCatching { webView.webChromeClient = null }
+            runCatching { webView.setDownloadListener(null) }
+            runCatching { webView.setFindListener(null) }
+            runCatching { webView.setOnScrollChangeListener(null) }
+            runCatching { webView.setOnTouchListener(null) }
+            runCatching { webView.setOnLongClickListener(null) }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                runCatching { WebViewCompat.removeWebMessageListener(webView, JS_BRIDGE_NAME) }
+            }
+            runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
+            runCatching {
                 (webView.context as? MutableContextWrapper)?.baseContext =
                     webView.context.applicationContext
-                webView.stopLoading()
-                if (isPrivate) {
-                    webView.clearHistory()
-                    webView.clearCache(true)
-                    webView.clearFormData()
-                }
-                webView.destroy()
-            } finally {
-                onSessionDisposed(this)
             }
+            runCatching { webView.stopLoading() }
+            if (isPrivate) {
+                runCatching { webView.clearHistory() }
+                if (multiProfileBound) {
+                    // Only clear HTTP disk cache when isolated to a ProfileStore profile;
+                    // on pre-MULTI_PROFILE WebViews clearCache(true) wipes the global regular cache.
+                    runCatching { webView.clearCache(true) }
+                }
+                runCatching { webView.clearFormData() }
+            }
+            runCatching { webView.destroy() }
         }
     }
 
@@ -2060,16 +2616,42 @@ private fun extractHostDomain(url: String): String {
 private fun inferAdblockResourceType(request: WebResourceRequest): String {
     if (request.isForMainFrame) return "main_frame"
     val headers = request.requestHeaders
-    val accept = headers?.get("Accept")?.lowercase().orEmpty()
-    val path = request.url?.path?.lowercase().orEmpty()
+    val secFetchDest = headers?.entries
+        ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+        ?.value
+        ?.trim()
+        ?.lowercase(Locale.ROOT)
+    when (secFetchDest) {
+        "document" -> return "main_frame"
+        "iframe", "frame", "fencedframe", "object", "embed" -> return "subdocument"
+        "script", "worker", "sharedworker", "serviceworker" -> return "script"
+        "style" -> return "stylesheet"
+        "image" -> return "image"
+        "font" -> return "font"
+        "audio", "video", "track" -> return "media"
+        "empty" -> return "xmlhttprequest"
+    }
+
+    val accept = headers?.entries
+        ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
+        ?.value
+        ?.lowercase(Locale.ROOT)
+        .orEmpty()
+    val path = request.url?.path?.lowercase(Locale.ROOT).orEmpty()
     return when {
         accept.contains("text/css") || path.endsWith(".css") -> "stylesheet"
-        accept.contains("image/") || path.endsWith(".png") || path.endsWith(".jpg") ||
-            path.endsWith(".webp") || path.endsWith(".gif") || path.endsWith(".svg") -> "image"
         path.endsWith(".js") || path.endsWith(".mjs") || accept.contains("javascript") -> "script"
-        path.endsWith(".woff2") || path.endsWith(".woff") || path.endsWith(".ttf") -> "font"
+        path.endsWith(".woff2") || path.endsWith(".woff") || path.endsWith(".ttf") || path.endsWith(".otf") -> "font"
+        path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".m3u8") ||
+            path.endsWith(".mp3") || path.endsWith(".ogg") ||
+            accept.contains("audio/") || accept.contains("video/") -> "media"
+        path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") ||
+            path.endsWith(".webp") || path.endsWith(".gif") || path.endsWith(".svg") ||
+            path.endsWith(".avif") || path.endsWith(".ico") ||
+            (accept.contains("image/") && !accept.contains("text/html")) -> "image"
+        accept.contains("text/html") -> "subdocument"
         accept.contains("application/json") ||
-            headers?.containsKey("X-Requested-With") == true -> "xmlhttprequest"
+            headers?.keys?.any { it.equals("X-Requested-With", ignoreCase = true) } == true -> "xmlhttprequest"
         else -> "other"
     }
 }
@@ -2114,12 +2696,22 @@ private const val FOCAL_EPHEMERAL_COOKIE_SHIELD_JS = """
 })();
 """
 
-private const val FOCAL_DOCUMENT_START_BOOTSTRAP_JS = """
+private fun buildDocumentStartBootstrapJs(sessionToken: String): String {
+    val quotedToken = JSONObject.quote(sessionToken)
+    return """
 (function() {
   const bridge = window.focalBridge;
   if (!bridge) return;
   try { delete window.focalBridge; } catch (_) {}
   if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
+  const TOKEN = $quotedToken;
+
+  function postBridge(payload) {
+    try {
+      payload.token = TOKEN;
+      bridge.postMessage(JSON.stringify(payload));
+    } catch (_) {}
+  }
 
   bridge.onmessage = function(event) {
     try {
@@ -2144,9 +2736,7 @@ private const val FOCAL_DOCUMENT_START_BOOTSTRAP_JS = """
     } catch (_) {}
   };
 
-  try {
-    bridge.postMessage(JSON.stringify({ type: 'doc_start', url: location.href }));
-  } catch (_) {}
+  postBridge({ type: 'doc_start', url: location.href });
 
   document.addEventListener('DOMContentLoaded', function() {
     if (window !== window.top) return;
@@ -2159,12 +2749,12 @@ private const val FOCAL_DOCUMENT_START_BOOTSTRAP_JS = """
       const iconNode = document.querySelector(
         'link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"], link[rel="icon"][sizes*="192"], link[rel="icon"][sizes*="128"], link[rel="icon"][sizes*="64"], link[rel="icon"][sizes*="32"], link[rel="icon"], link[rel="shortcut icon"]'
       );
-      bridge.postMessage(JSON.stringify({
+      postBridge({
         type: 'page_meta',
         readerEligible: chars >= 480,
         lang: document.documentElement.lang || '',
         iconUrl: (iconNode && iconNode.href) ? iconNode.href : ''
-      }));
+      });
 
       const classSet = new Set();
       const idSet = new Set();
@@ -2179,12 +2769,12 @@ private const val FOCAL_DOCUMENT_START_BOOTSTRAP_JS = """
         }
       }
       if (classSet.size > 0 || idSet.size > 0) {
-        bridge.postMessage(JSON.stringify({
+        postBridge({
           type: 'dom_classes_ids',
           url: location.href,
           classes: Array.from(classSet),
           ids: Array.from(idSet)
-        }));
+        });
       }
     } catch (_) {}
   }, { once: true });
@@ -2199,7 +2789,7 @@ private const val FOCAL_DOCUMENT_START_BOOTSTRAP_JS = """
       if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'range', 'reset', 'file', 'image', 'color'].indexOf(t) >= 0) return false;
       return (el.value || '').trim().length > 0;
     }
-    if (el.isContentEditable) return (el.innerText || '').trim().length > 0;
+    if (el.isContentEditable) return (el.textContent || '').trim().length > 0;
     return false;
   }
   function scanAnyEditableDirty() {
@@ -2212,9 +2802,10 @@ private const val FOCAL_DOCUMENT_START_BOOTSTRAP_JS = """
   function notifyDirty(val) {
     if (window.__focalFormDirty === val) return;
     window.__focalFormDirty = val;
-    try { bridge.postMessage(JSON.stringify({ type: 'form_dirty', dirty: val })); } catch (_) {}
+    postBridge({ type: 'form_dirty', dirty: val });
   }
   function handleEditableMutation(e) {
+    if (!e || !e.isTrusted) return;
     if (checkEditable(e.target)) {
       notifyDirty(true);
     } else if (window.__focalFormDirty) {
@@ -2223,43 +2814,66 @@ private const val FOCAL_DOCUMENT_START_BOOTSTRAP_JS = """
   }
   document.addEventListener('input', handleEditableMutation, { capture: true, passive: true });
   document.addEventListener('change', handleEditableMutation, { capture: true, passive: true });
-  document.addEventListener('reset', function() {
+  document.addEventListener('reset', function(e) {
+    if (e && !e.isTrusted) return;
     setTimeout(function() { notifyDirty(scanAnyEditableDirty()); }, 0);
   }, { capture: true, passive: true });
-  document.addEventListener('submit', function() {
+  document.addEventListener('submit', function(e) {
+    if (e && !e.isTrusted) return;
     notifyDirty(false);
   }, { capture: true, passive: true });
 
   window.__focalPreferredPlaybackRate = window.__focalPreferredPlaybackRate || 1.0;
+  function isRealMediaElement(el) {
+    if (!el || !el.tagName) return false;
+    const tag = el.tagName.toLowerCase();
+    if (tag !== 'video' && tag !== 'audio') return false;
+    if (typeof HTMLMediaElement !== 'undefined' && !(el instanceof HTMLMediaElement)) return false;
+    return document.contains(el);
+  }
   function reportMedia(el, playing) {
-    if (!el) return;
+    if (!isRealMediaElement(el)) return;
     if (window.__focalPreferredPlaybackRate && Math.abs(el.playbackRate - window.__focalPreferredPlaybackRate) > 0.02) {
       el.playbackRate = window.__focalPreferredPlaybackRate;
     }
-    try {
-      bridge.postMessage(JSON.stringify({
-        type: 'media_state',
-        active: true,
-        playing: playing,
-        rate: el.playbackRate || 1.0,
-        hasVideo: (el.tagName || '').toLowerCase() === 'video',
-        duration: Number.isFinite(el.duration) ? el.duration : 0,
-        currentTime: el.currentTime || 0,
-        title: document.title || ''
-      }));
-    } catch (_) {}
+    postBridge({
+      type: 'media_state',
+      active: true,
+      playing: playing,
+      rate: el.playbackRate || 1.0,
+      hasVideo: el.tagName.toLowerCase() === 'video',
+      duration: Number.isFinite(el.duration) ? el.duration : 0,
+      currentTime: el.currentTime || 0,
+      title: document.title || ''
+    });
+  }
+  function reportMediaInactive() {
+    const all = document.querySelectorAll('video, audio');
+    for (let i = 0; i < all.length; i++) {
+      const m = all[i];
+      if (isRealMediaElement(m) && !m.paused && !m.ended && m.readyState > 0) {
+        reportMedia(m, true);
+        return;
+      }
+    }
+    postBridge({ type: 'media_state', active: false, playing: false });
   }
   document.addEventListener('play', function(e) {
-    const t = (e.target && e.target.tagName || '').toLowerCase();
-    if (t === 'video' || t === 'audio') reportMedia(e.target, true);
+    if (isRealMediaElement(e.target)) reportMedia(e.target, true);
   }, true);
   document.addEventListener('pause', function(e) {
-    const t = (e.target && e.target.tagName || '').toLowerCase();
-    if (t === 'video' || t === 'audio') reportMedia(e.target, false);
+    if (isRealMediaElement(e.target)) reportMedia(e.target, false);
   }, true);
   document.addEventListener('ratechange', function(e) {
+    if (isRealMediaElement(e.target)) reportMedia(e.target, !e.target.paused);
+  }, true);
+  document.addEventListener('ended', function(e) {
     const t = (e.target && e.target.tagName || '').toLowerCase();
-    if (t === 'video' || t === 'audio') reportMedia(e.target, !e.target.paused);
+    if (t === 'video' || t === 'audio') reportMediaInactive();
+  }, true);
+  document.addEventListener('emptied', function(e) {
+    const t = (e.target && e.target.tagName || '').toLowerCase();
+    if (t === 'video' || t === 'audio') reportMediaInactive();
   }, true);
 
   window.addEventListener('__focal_zapper_event', function(e) {
@@ -2267,11 +2881,12 @@ private const val FOCAL_DOCUMENT_START_BOOTSTRAP_JS = """
       if (!window.__focalZapperActive) return;
       const sel = e && e.detail && typeof e.detail.selector === 'string' ? e.detail.selector : '';
       if (!sel) return;
-      bridge.postMessage(JSON.stringify({ type: 'element_zapped', selector: sel }));
+      postBridge({ type: 'element_zapped', selector: sel });
     } catch (_) {}
   });
 })();
 """
+}
 
 private const val FOCAL_INDEX_PARAGRAPHS_JS = """
 (function() {

@@ -65,6 +65,31 @@ data class PageTranslationStatus(
     val errorMessage: String? = null,
 )
 
+enum class PageLoadErrorKind {
+    OFFLINE,
+    DNS_FAILURE,
+    TRANSIENT_NETWORK,
+    CAPTIVE_PORTAL,
+    NON_RETRYABLE_NETWORK,
+    SSL_ERROR,
+    HTTP_ERROR,
+    RENDERER_CRASHED,
+}
+
+data class PageLoadError(
+    val url: String,
+    val domain: String,
+    val errorCode: Int,
+    val rawErrorName: String = "",
+    val httpStatusCode: Int? = null,
+    val kind: PageLoadErrorKind,
+    val isRetryable: Boolean,
+    val isAutoReloadEligible: Boolean,
+    val isPostResubmission: Boolean = false,
+    val navigationGeneration: Long = 0L,
+    val occurredAtEpochMs: Long = 0L,
+)
+
 data class FindInPageState(
     val query: String = "",
     val activeMatchOrdinal: Int = 0,
@@ -95,6 +120,7 @@ data class EngineSessionState(
     val activeOverrides: OriginOverrides? = null,
     val findInPageState: FindInPageState = FindInPageState(),
     val isElementZapperActive: Boolean = false,
+    val loadError: PageLoadError? = null,
 )
 
 data class EngineTelemetryState(
@@ -136,6 +162,15 @@ sealed interface EngineSessionEvent {
 
     data class PageLoaded(
         val url: String,
+    ) : EngineSessionEvent
+
+    data class MainFrameLoadFailed(
+        val error: PageLoadError,
+    ) : EngineSessionEvent
+
+    data class RenderProcessGone(
+        val didCrash: Boolean,
+        val lastUrl: String,
     ) : EngineSessionEvent
 
     data class DownloadRequested(
@@ -213,6 +248,10 @@ interface EngineSession {
 
     fun loadUrl(url: String, headers: Map<String, String> = emptyMap())
     fun reload()
+    fun retryFailedLoad(expectedGeneration: Long? = null): Boolean {
+        reload()
+        return true
+    }
     fun stopLoading()
     fun goBack(): Boolean
     fun goForward(): Boolean

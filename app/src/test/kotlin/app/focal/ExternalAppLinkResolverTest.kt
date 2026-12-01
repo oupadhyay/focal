@@ -259,4 +259,53 @@ class ExternalAppLinkResolverTest {
         assertEquals("Open in App", resolution.pillLabel)
         assertFalse(resolution.candidates.any { it.packageName == "com.android.chrome" })
     }
+
+    @Test
+    fun intentUri_reconstructsFreshIntentDroppingExtrasTypesFlagsNullDataAndroidAppAndBrowserPkg() {
+        registerBrowserHandler("com.android.chrome", "Chrome")
+
+        // Arbitrary extras, MIME type, and dangerous flags must be dropped completely
+        val dirtyIntentUri =
+            "intent://details?id=org.cris.aikyam#Intent;scheme=market;package=com.android.vending;" +
+                "type=text/html;launchFlags=0x10000003;" +
+                "S.injected_token=evil_secret;i.admin_flag=1;" +
+                "S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore;end"
+        val sanitized = ExternalAppLinkResolver.parseAndSanitizeIntentUri(
+            rawUrl = dirtyIntentUri,
+            ownPackageName = app.packageName,
+            excludedBrowserPackages = setOf("com.android.chrome"),
+        )
+        assertNotNull(sanitized)
+        val cleanIntent = sanitized!!.intent!!
+        assertEquals(Intent.ACTION_VIEW, cleanIntent.action)
+        assertEquals("market://details?id=org.cris.aikyam", cleanIntent.dataString)
+        assertEquals("com.android.vending", cleanIntent.`package`)
+        assertNull("Arbitrary MIME type must be stripped", cleanIntent.type)
+        assertNull("Arbitrary extras must be stripped", cleanIntent.extras)
+        assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, cleanIntent.flags)
+        assertEquals("https://play.google.com/store", sanitized.fallbackHttpUrl)
+
+        // Null-data intent (no scheme/data URI) must not produce a launchable Intent
+        val nullDataIntent =
+            "intent:#Intent;package=com.some.app;S.browser_fallback_url=https%3A%2F%2Fexample.com;end"
+        val nullDataParsed = ExternalAppLinkResolver.parseAndSanitizeIntentUri(nullDataIntent, app.packageName)
+        assertNotNull(nullDataParsed)
+        assertNull("Null-data intent:// must not produce an Intent", nullDataParsed!!.intent)
+        assertEquals("https://example.com", nullDataParsed.fallbackHttpUrl)
+
+        // android-app:// scheme must be blocked both directly and inside intent://
+        assertTrue(ExternalAppLinkResolver.isBlockedExternalScheme("android-app://com.android.settings"))
+        val androidAppIntent = "intent://com.android.settings#Intent;scheme=android-app;end"
+        assertNull(ExternalAppLinkResolver.parseAndSanitizeIntentUri(androidAppIntent, app.packageName))
+
+        // Browser package target inside intent:// must NOT be applied to setPackage()
+        val browserTargetIntent = "intent://example.com/page#Intent;scheme=https;package=com.android.chrome;end"
+        val strippedBrowser = ExternalAppLinkResolver.parseAndSanitizeIntentUri(
+            rawUrl = browserTargetIntent,
+            ownPackageName = app.packageName,
+            excludedBrowserPackages = setOf("com.android.chrome"),
+        )
+        assertNotNull(strippedBrowser)
+        assertNull("Browser package must not be applied via setPackage", strippedBrowser!!.intent?.`package`)
+    }
 }

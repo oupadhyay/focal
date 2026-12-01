@@ -58,14 +58,18 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalClipboardManager
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.os.Build
+import android.os.PersistableBundle
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
@@ -151,7 +155,7 @@ fun SearchSheet(
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
     val haptics = LocalHapticFeedback.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val detector = remember(pins) {
         DoubleSpaceSiteDetector().apply {
             for (pinEngine in DoubleSpaceSiteDetector.enginesFromPins(pins)) {
@@ -393,7 +397,14 @@ fun SearchSheet(
                                 .background(colors.surfacePillSubtle)
                                 .clickable {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    clipboard.setText(AnnotatedString(answer.copyValue))
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    val clip = ClipData.newPlainText("Focal Answer", answer.copyValue)
+                                    if (isPrivateAperture && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        clip.description.extras = PersistableBundle().apply {
+                                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                        }
+                                    }
+                                    cm?.setPrimaryClip(clip)
                                     copiedAnswerText = answer.copyValue
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),

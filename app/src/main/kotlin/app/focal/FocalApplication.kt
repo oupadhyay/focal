@@ -89,7 +89,8 @@ class FocalApplication : Application(), Configuration.Provider {
             launch {
                 // Keep Frame 1 + FocusEvent + Gboard reveal 100% uncontested on low-core devices
                 delay(450L)
-                nativeAdblockController.initializeOrLoadCache(File(cacheDir, "focal_adblock_engine.dat"))
+                runCatching { File(cacheDir, "focal_adblock_engine.dat").delete() }
+                nativeAdblockController.initializeOrLoadCache(File(cacheDir, "focal_adblock_engine_v2.dat"))
             }
             launch {
                 // Run a lightweight foreground 24h tidy sweep shortly after launch

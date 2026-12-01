@@ -1478,6 +1478,7 @@ fun TabSwitcherSheet(
                             allowNetworkFetch = !isPrivateAperture,
                             size = 32.dp,
                             cornerRadius = 8.dp,
+                            isPrivate = isPrivateAperture,
                         )
                     }
                 }
@@ -1501,6 +1502,7 @@ fun TabSwitcherSheet(
                         allowNetworkFetch = !isPrivateAperture,
                         size = 13.dp,
                         cornerRadius = 4.dp,
+                        isPrivate = isPrivateAperture,
                     )
                     Text(
                         text = currentDrag.tab.title.ifBlank { currentDrag.tab.domain.ifBlank { currentDrag.tab.url } },
@@ -1594,6 +1596,7 @@ private fun TabDeckCard(
                     allowNetworkFetch = !isPrivateAperture,
                     size = 16.dp,
                     cornerRadius = 8.dp,
+                    isPrivate = isPrivateAperture,
                 )
             }
 

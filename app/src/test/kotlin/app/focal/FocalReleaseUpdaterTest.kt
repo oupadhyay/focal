@@ -120,4 +120,89 @@ class FocalReleaseUpdaterTest {
             ),
         )
     }
+
+    @Test
+    fun isAllowedReleaseUrl_enforcesStrictGitHubHttpsAllowlist() {
+        for (allowed in listOf(
+            "https://api.github.com/repos/oupadhyay/focal/releases/latest",
+            "https://github.com/oupadhyay/focal/releases/download/v1.0.0/focal-arm64-v8a.apk",
+            "https://objects.githubusercontent.com/github-production-release-asset-123/asset.apk",
+            "https://release-assets.githubusercontent.com/github-production-release-asset-123/asset.apk",
+            "https://github-releases.githubusercontent.com/12345/asset.apk",
+        )) {
+            assertTrue("Expected allowed URL: $allowed", FocalReleaseVersionMath.isAllowedReleaseUrl(allowed))
+        }
+
+        for (blocked in listOf(
+            "http://github.com/oupadhyay/focal/releases/download/v1.0.0/focal.apk",
+            "https://evil.example.com/focal-arm64-v8a.apk",
+            "https://github.com.evil.com/focal-arm64-v8a.apk",
+            "https://raw.githubusercontent.com/attacker/repo/main/focal.apk",
+            "https://user:pass@github.com/oupadhyay/focal/releases/download/v1.0.0/focal.apk",
+            "file:///data/local/tmp/focal.apk",
+            "",
+        )) {
+            assertFalse("Expected blocked URL: $blocked", FocalReleaseVersionMath.isAllowedReleaseUrl(blocked))
+        }
+
+        val evilHostedAssets = listOf(
+            ReleaseAssetInfo("focal-arm64-v8a.apk", "https://evil.example.com/focal-arm64-v8a.apk"),
+            ReleaseAssetInfo("SHA256SUMS.txt", "https://evil.example.com/SHA256SUMS.txt"),
+        )
+        assertNull(FocalReleaseVersionMath.selectBestApkAsset(evilHostedAssets, listOf("arm64-v8a")))
+        assertNull(FocalReleaseVersionMath.selectChecksumAsset(evilHostedAssets))
+    }
+
+    @Test
+    fun selectBestApkAsset_matchesExactAbiBoundariesAndRefusesIncompatibleAbiFallback() {
+        val baseUrl = "https://github.com/oupadhyay/focal/releases/download/v1.0.0"
+        val abiAssets = listOf(
+            ReleaseAssetInfo("focal-x86_64.apk", "$baseUrl/focal-x86_64.apk"),
+            ReleaseAssetInfo("focal-arm64-v8a.apk", "$baseUrl/focal-arm64-v8a.apk"),
+        )
+
+        // x86 device MUST NOT falsely match focal-x86_64.apk and must NOT fall back to arm64-v8a
+        assertFalse(FocalReleaseVersionMath.matchesAbiToken("focal-x86_64.apk", "x86"))
+        assertTrue(FocalReleaseVersionMath.matchesAbiToken("focal-x86_64.apk", "x86_64"))
+        assertTrue(FocalReleaseVersionMath.matchesAbiToken("focal-x86.apk", "x86"))
+        assertNull(FocalReleaseVersionMath.selectBestApkAsset(abiAssets, listOf("x86")))
+        assertNull(FocalReleaseVersionMath.selectBestApkAsset(abiAssets, listOf("armeabi-v7a")))
+
+        // When both x86 and x86_64 are supported, x86_64 is preferred even if listed second
+        val x86BothAssets = abiAssets + ReleaseAssetInfo("focal-x86.apk", "$baseUrl/focal-x86.apk")
+        assertEquals(
+            "focal-x86_64.apk",
+            FocalReleaseVersionMath.selectBestApkAsset(x86BothAssets, listOf("x86", "x86_64"))?.name,
+        )
+        assertEquals(
+            "focal-x86.apk",
+            FocalReleaseVersionMath.selectBestApkAsset(x86BothAssets, listOf("x86"))?.name,
+        )
+
+        // When an ABI-neutral universal APK exists, incompatible-ABI devices fall back cleanly to it
+        val withUniversal = abiAssets + ReleaseAssetInfo("focal-universal.apk", "$baseUrl/focal-universal.apk")
+        assertEquals(
+            "focal-universal.apk",
+            FocalReleaseVersionMath.selectBestApkAsset(withUniversal, listOf("armeabi-v7a"))?.name,
+        )
+    }
+
+    @Test
+    fun areSignerDigestSetsMatching_failsClosedOnEmptyOrPartialOverlap() {
+        val certA = "a".repeat(64)
+        val certB = "b".repeat(64)
+
+        assertTrue(FocalReleaseVersionMath.areSignerDigestSetsMatching(setOf(certA), setOf(certA)))
+        assertTrue(FocalReleaseVersionMath.areSignerDigestSetsMatching(setOf(certA, certB), setOf(certB, certA)))
+
+        // Empty signer sets must ALWAYS fail closed
+        assertFalse(FocalReleaseVersionMath.areSignerDigestSetsMatching(emptySet(), setOf(certA)))
+        assertFalse(FocalReleaseVersionMath.areSignerDigestSetsMatching(setOf(certA), emptySet()))
+        assertFalse(FocalReleaseVersionMath.areSignerDigestSetsMatching(emptySet(), emptySet()))
+
+        // Partial overlap (subset/superset) must fail — exact current signer set equality required
+        assertFalse(FocalReleaseVersionMath.areSignerDigestSetsMatching(setOf(certA), setOf(certA, certB)))
+        assertFalse(FocalReleaseVersionMath.areSignerDigestSetsMatching(setOf(certA, certB), setOf(certA)))
+        assertFalse(FocalReleaseVersionMath.areSignerDigestSetsMatching(setOf(certA), setOf(certB)))
+    }
 }

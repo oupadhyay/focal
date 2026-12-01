@@ -1,0 +1,405 @@
+package app.focal
+
+import android.graphics.Bitmap
+import android.os.Bundle
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import app.focal.database.FocalDatabase
+import app.focal.database.TabMetadataEntity
+import app.focal.engine.api.ActiveMediaSessionInfo
+import app.focal.engine.api.BrowserEngine
+import app.focal.engine.api.EngineSession
+import app.focal.engine.api.EngineSessionEvent
+import app.focal.engine.api.EngineSessionState
+import app.focal.engine.api.IndexedDomParagraph
+import app.focal.engine.api.OriginOverrides
+import app.focal.engine.api.PageLoadError
+import app.focal.engine.api.PageLoadErrorKind
+import app.focal.engine.api.ReadableDocument
+import app.focal.feature.media.FocalMediaBridge
+import app.focal.sync.InMemorySyncStateStore
+import app.focal.sync.SyncRelaySessionManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.UUID
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class NetworkAutoReloadAndCoreLifecycleTest {
+
+    private lateinit var database: FocalDatabase
+    private lateinit var engine: FakeBrowserEngine
+    private lateinit var syncManager: SyncRelaySessionManager
+    private lateinit var connectivity: FakeConnectivityObserver
+    private var fakeClockMs: Long = 1_000_000L
+
+    @Before
+    fun setUp() {
+        FocalMediaBridge.clearAll()
+        FocalMediaBridge.clearMediaHandlers()
+        database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            FocalDatabase::class.java,
+        )
+            .allowMainThreadQueries()
+            .build()
+        engine = FakeBrowserEngine()
+        syncManager = SyncRelaySessionManager(
+            stateStore = InMemorySyncStateStore(),
+            autoConnectRestoredSession = false,
+        )
+        connectivity = FakeConnectivityObserver()
+        fakeClockMs = 1_000_000L
+    }
+
+    @After
+    fun tearDown() {
+        FocalMediaBridge.clearAll()
+        FocalMediaBridge.clearMediaHandlers()
+        database.close()
+    }
+
+    @Test
+    fun offlineLoadFailure_autoReloadsWhenConnectivityReturns_andStopsObserverInBackground() = runBlocking {
+        connectivity.emit(NetworkSnapshot(NetworkValidationState.OFFLINE, 0L))
+        val vm = createVm()
+        assertTrue("Foreground ViewModel should register connectivity observer", connectivity.observing)
+
+        vm.openUrlInTab("https://example.com/news")
+        val session = engine.sessions.single()
+        delay(60L)
+
+        // Emit offline failure
+        session.emitLoadFailure(
+            PageLoadError(
+                url = "https://example.com/news",
+                domain = "example.com",
+                errorCode = -1,
+                rawErrorName = "net::ERR_INTERNET_DISCONNECTED",
+                kind = PageLoadErrorKind.OFFLINE,
+                isRetryable = true,
+                isAutoReloadEligible = true,
+                navigationGeneration = 1L,
+            ),
+        )
+        delay(80L)
+        assertEquals(0, session.retryCalls.size)
+        assertTrue(vm.activeAutoReloadUiState.value?.isWaitingForNetwork == true)
+
+        // Backgrounding unregisters observer (battery contract)
+        vm.onAppForegroundChanged(false)
+        assertFalse(connectivity.observing)
+
+        // Returning to foreground re-registers observer
+        vm.onAppForegroundChanged(true)
+        assertTrue(connectivity.observing)
+
+        // Validated Wi-Fi comes online -> auto-reloads after 400ms debounce
+        connectivity.emit(NetworkSnapshot(NetworkValidationState.VALIDATED_ONLINE, 42L))
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(600L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertEquals(listOf<Long?>(1L), session.retryCalls)
+    }
+
+    @Test
+    fun renderProcessGone_recoversActiveTabOnce_andTripsCrashLoopBreakerOnRepeat() = runBlocking {
+        val vm = createVm()
+        vm.openUrlInTab("https://heavy-site.example.com")
+        val tabId = vm.selectedTabId.value!!
+        val firstSession = engine.sessions.last()
+        delay(60L)
+
+        // First renderer crash -> disposes dead WebView, creates fresh session, auto-reloads URL
+        firstSession.emitRenderProcessGone(didCrash = true, lastUrl = "https://heavy-site.example.com")
+        delay(100L)
+        assertTrue(firstSession.disposed)
+        val secondSession = vm.getSession(tabId) as FakeEngineSession
+        assertTrue(secondSession !== firstSession)
+        assertEquals("https://heavy-site.example.com", secondSession.lastLoadedUrl)
+
+        // Second crash 5s later -> trips 60s crash-loop breaker (no infinite reload!)
+        fakeClockMs += 5_000L
+        secondSession.emitRenderProcessGone(didCrash = true, lastUrl = "https://heavy-site.example.com")
+        delay(100L)
+        assertTrue(secondSession.disposed)
+        val thirdSession = vm.getSession(tabId) as FakeEngineSession
+        assertNull("Crash-loop breaker must not auto-reload on repeat crash", thirdSession.lastLoadedUrl)
+        assertEquals(PageLoadErrorKind.RENDERER_CRASHED, vm.activeAutoReloadUiState.value?.effectiveKind)
+    }
+
+    @Test
+    fun dismissingSearchAfterTogglingPrivate_reconcilesApertureBackToRegularSession() {
+        val vm = createVm()
+        vm.openUrlInTab("https://example.com", privateMode = false)
+        assertFalse(vm.isPrivateAperture.value)
+
+        vm.openSearchSheet(forNewTab = true, privateMode = true)
+        assertTrue(vm.isPrivateAperture.value)
+
+        // Dismissing search without navigating must reconcile back to the active regular tab (P0-1)
+        vm.setOverlaySheet(ActiveOverlaySheet.None)
+        assertFalse(vm.isPrivateAperture.value)
+    }
+
+    @Test
+    fun closingPrivateTab_neverRecordsUndoHistory_andBackgroundReLockExitsPrivateAperture() {
+        val vm = createVm()
+        vm.openUrlInTab("https://regular.example.com", privateMode = false)
+        val regularTabId = vm.selectedTabId.value!!
+        val regularMeta = TabMetadataEntity(
+            id = regularTabId,
+            spaceId = "personal",
+            url = "https://regular.example.com",
+            domain = "regular.example.com",
+            title = "Regular",
+            lastActiveEpochMs = 1_000L,
+            createdAtEpochMs = 1_000L,
+        )
+
+        vm.openUrlInTab("https://secret.example.com", privateMode = true, forceNewTab = true)
+        val privateTabId = vm.selectedTabId.value!!
+        assertTrue(vm.isPrivateAperture.value)
+
+        // Re-lock on background when biometric lock is enabled (Security P1-2)
+        vm.reLockPrivateApertureOnBackground(
+            biometricLockEnabled = true,
+            fallbackRegularTabs = listOf(regularMeta),
+        )
+        assertFalse(vm.isPrivateAperture.value)
+        assertEquals(regularTabId, vm.selectedTabId.value)
+        assertEquals(1, vm.privateTabs.value.size)
+
+        // Closing private tab must NOT populate _lastClosedTab (Logic P1-3)
+        vm.closeTab(privateTabId, listOf(regularMeta))
+        assertNull(vm.lastClosedTab.value)
+        assertEquals(1, engine.clearEphemeralCalls)
+    }
+
+    @Test
+    fun undoCloseRegularTab_isNotKilledByArchivedTabObserver() = runBlocking {
+        val vm = createVm()
+        vm.openUrlInTab("https://alpha.example.com", privateMode = false)
+        val tabId = vm.selectedTabId.value!!
+        delay(120L)
+        val activeTabs = database.tabMetadataDao().observeAllActiveTabs().first()
+        assertEquals(1, activeTabs.size)
+
+        vm.closeTab(tabId, activeTabs)
+        assertNotNull(vm.lastClosedTab.value)
+
+        vm.undoCloseTab()
+        delay(200L)
+
+        val restored = vm.getSession(tabId) as? FakeEngineSession
+        assertNotNull("Undone tab must remain alive and not killed by archive observer", restored)
+        assertFalse(restored!!.disposed)
+        assertEquals(tabId, vm.selectedTabId.value)
+    }
+
+    @Test
+    fun closingActiveTab_wakesHibernatedFallbackSessionInsteadOfLeavingNull() {
+        val vm = createVm()
+        val tabs = mutableListOf<TabMetadataEntity>()
+        for (i in 1..5) {
+            vm.openUrlInTab("https://tab$i.example.com", privateMode = false, forceNewTab = true)
+            val id = vm.selectedTabId.value!!
+            tabs.add(
+                TabMetadataEntity(
+                    id = id,
+                    spaceId = "personal",
+                    url = "https://tab$i.example.com",
+                    domain = "tab$i.example.com",
+                    title = "Tab $i",
+                    lastActiveEpochMs = 1_000L + i,
+                    createdAtEpochMs = 1_000L + i,
+                ),
+            )
+        }
+        // Tab 1 was hibernated by MAX_LIVE_WEBVIEW_SESSIONS = 4
+        assertNull(vm.getSession(tabs.first().id))
+
+        // Close Tab 5 while Tab 1 is first candidate in list -> Tab 1 must be woken immediately (P0-4)
+        val closingId = tabs.last().id
+        val orderedWithHibernatedFirst = listOf(tabs.first(), tabs.last())
+        vm.closeTab(closingId, orderedWithHibernatedFirst)
+
+        assertEquals(tabs.first().id, vm.selectedTabId.value)
+        assertNotNull("Hibernated fallback tab must be woken on closeTab", vm.getSession(tabs.first().id))
+    }
+
+    @Test
+    fun resumingPausedBackgroundMedia_wakesTimersAndSessionBeforeCallingPlay() = runBlocking {
+        val vm = createVm()
+        vm.openUrlInTab("https://podcast.example.com", privateMode = false)
+        val tabId = vm.selectedTabId.value!!
+        val session = vm.getSession(tabId) as FakeEngineSession
+
+        session.emitMedia(
+            ActiveMediaSessionInfo(title = "Episode 1", domain = "podcast.example.com", isPlaying = false),
+        )
+        delay(60L)
+        vm.onAppForegroundChanged(false)
+        assertTrue(engine.timersPausedState)
+        assertFalse(session.foregroundState)
+
+        // Lockscreen Play command must wake timers & session BEFORE calling setMediaPlaying(true) (P1-6)
+        FocalMediaBridge.onTogglePlayPauseForTab?.invoke(tabId, true)
+        assertFalse(engine.timersPausedState)
+        assertTrue(session.foregroundState)
+        assertEquals(listOf(true), session.mediaPlayCommands)
+    }
+
+    private fun createVm(): BrowserSessionViewModel = BrowserSessionViewModel(
+        browserEngine = engine,
+        database = database,
+        syncManager = syncManager,
+        thumbnailDiskCache = null,
+        monotonicClockMs = { fakeClockMs },
+        connectivityObserver = connectivity,
+    )
+
+    private class FakeConnectivityObserver : ConnectivityObserver {
+        private val _snapshot = MutableStateFlow(
+            NetworkSnapshot(NetworkValidationState.VALIDATED_ONLINE, 1L),
+        )
+        override val snapshot: StateFlow<NetworkSnapshot> = _snapshot.asStateFlow()
+        var observing: Boolean = false
+            private set
+
+        override fun startObserving() {
+            observing = true
+        }
+
+        override fun stopObserving() {
+            observing = false
+        }
+
+        fun emit(next: NetworkSnapshot) {
+            _snapshot.value = next
+        }
+    }
+
+    private class FakeBrowserEngine : BrowserEngine {
+        val sessions = mutableListOf<FakeEngineSession>()
+        var timersPausedState: Boolean = false
+        var clearEphemeralCalls: Int = 0
+
+        override fun warmup() = Unit
+        override fun createSession(isPrivate: Boolean, spaceId: String?): EngineSession {
+            return FakeEngineSession(
+                sessionId = UUID.randomUUID().toString(),
+                isPrivate = isPrivate,
+                spaceId = spaceId,
+            ).also { sessions += it }
+        }
+
+        override fun setGlobalTimersPaused(paused: Boolean) {
+            timersPausedState = paused
+        }
+
+        override fun clearEphemeralData() {
+            clearEphemeralCalls += 1
+        }
+
+        override fun shutdown() = Unit
+    }
+
+    private class FakeEngineSession(
+        override val sessionId: String,
+        override val isPrivate: Boolean,
+        override val spaceId: String?,
+    ) : EngineSession {
+        private val _state = MutableStateFlow(
+            EngineSessionState(sessionId = sessionId, isPrivate = isPrivate, spaceId = spaceId),
+        )
+        override val state: StateFlow<EngineSessionState> = _state.asStateFlow()
+
+        private val _events = MutableSharedFlow<EngineSessionEvent>(extraBufferCapacity = 16)
+        override val events: SharedFlow<EngineSessionEvent> = _events.asSharedFlow()
+
+        var disposed: Boolean = false
+        var foregroundState: Boolean = true
+        var lastLoadedUrl: String? = null
+        val retryCalls = mutableListOf<Long?>()
+        val mediaPlayCommands = mutableListOf<Boolean>()
+
+        fun emitMedia(info: ActiveMediaSessionInfo?) {
+            _state.value = _state.value.copy(activeMedia = info)
+        }
+
+        fun emitLoadFailure(error: PageLoadError) {
+            _state.value = _state.value.copy(isLoading = false, loadError = error, url = error.url, domain = error.domain)
+            _events.tryEmit(EngineSessionEvent.MainFrameLoadFailed(error))
+        }
+
+        fun emitRenderProcessGone(didCrash: Boolean, lastUrl: String) {
+            _events.tryEmit(EngineSessionEvent.RenderProcessGone(didCrash = didCrash, lastUrl = lastUrl))
+        }
+
+        override fun loadUrl(url: String, headers: Map<String, String>) {
+            lastLoadedUrl = url
+            _state.value = _state.value.copy(
+                url = url,
+                domain = url.substringAfter("://").substringBefore("/"),
+                loadError = null,
+            )
+        }
+
+        override fun reload() = Unit
+
+        override fun retryFailedLoad(expectedGeneration: Long?): Boolean {
+            retryCalls += expectedGeneration
+            _state.value = _state.value.copy(loadError = null)
+            return true
+        }
+
+        override fun stopLoading() = Unit
+        override fun goBack(): Boolean = false
+        override fun goForward(): Boolean = false
+        override fun setSiteOverrides(overrides: OriginOverrides) = Unit
+        override fun extractReadableArticle(onResult: (ReadableDocument) -> Unit) = Unit
+        override fun indexDomParagraphs(onResult: (List<IndexedDomParagraph>) -> Unit) = Unit
+        override fun scrollToGroundedParagraph(paraId: Int) = Unit
+        override fun checkHasUnsentFormInput(onResult: (Boolean) -> Unit) = onResult(false)
+        override fun setPlaybackRate(rate: Float) = Unit
+        override fun setMediaPlaying(playing: Boolean) {
+            mediaPlayCommands += playing
+        }
+
+        override fun requestElementFullscreenOrPip() = Unit
+        override fun findInPage(query: String) = Unit
+        override fun clearFindInPage() = Unit
+        override fun setForegroundActive(active: Boolean) {
+            foregroundState = active
+        }
+
+        override fun saveNavigationState(): Bundle = Bundle().apply { putString("url", _state.value.url) }
+        override fun restoreNavigationState(state: Bundle): Boolean {
+            val saved = state.getString("url").orEmpty()
+            if (saved.isBlank()) return false
+            _state.value = _state.value.copy(url = saved)
+            return true
+        }
+
+        override fun dispose() {
+            disposed = true
+        }
+    }
+}
