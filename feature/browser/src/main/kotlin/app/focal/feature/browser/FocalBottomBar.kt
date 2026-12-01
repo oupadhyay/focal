@@ -12,12 +12,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -51,8 +53,14 @@ import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.focal.design.FocalGlyphs
@@ -136,6 +144,8 @@ fun FocalBottomBar(
     ) {
         // 1. Left Capsule: Tab Counter Squircle (`48.dp` circular glass pill)
         Box {
+            val displayTabCount = tabCount.coerceAtLeast(1)
+            val displayTabCountText = if (displayTabCount > 99) "99+" else displayTabCount.toString()
             SmokedGlassBox(
                 shape = CircleShape,
                 glassTintState = barTintState,
@@ -149,9 +159,13 @@ fun FocalBottomBar(
                         ambientColor = Color.Black.copy(alpha = 0.35f),
                         spotColor = Color.Black.copy(alpha = 0.45f),
                     )
-                    .semantics { contentDescription = "Open Tabs" }
+                    .semantics {
+                        contentDescription = "Open Tabs"
+                        stateDescription = "$displayTabCount ${if (displayTabCount == 1) "tab" else "tabs"}"
+                    }
                     .combinedClickable(
                         onClick = onOpenTabSwitcher,
+                        onLongClickLabel = "Tab quick menu",
                         onLongClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             showTabQuickMenu = true
@@ -160,16 +174,17 @@ fun FocalBottomBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(width = 21.dp, height = 20.dp)
+                        .defaultMinSize(minWidth = 21.dp, minHeight = 20.dp)
                         .border(
                             width = 1.5.dp,
                             color = colors.inkPrimary.copy(alpha = 0.88f),
                             shape = RoundedCornerShape(6.dp),
-                        ),
+                        )
+                        .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = tabCount.coerceAtLeast(1).toString(),
+                        text = displayTabCountText,
                         style = typography.tabBadgeNumeral,
                         color = colors.inkPrimary,
                     )
@@ -225,6 +240,26 @@ fun FocalBottomBar(
                     ambientColor = Color.Black.copy(alpha = 0.35f),
                     spotColor = Color.Black.copy(alpha = 0.45f),
                 )
+                .focusable()
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    onClick(label = "Search or enter address") {
+                        latestOnTapSearch.value()
+                        true
+                    }
+                    if (latestTabCount.value > 1) {
+                        customActions = listOf(
+                            CustomAccessibilityAction("Next tab") {
+                                latestOnStepTab.value(1)
+                                true
+                            },
+                            CustomAccessibilityAction("Previous tab") {
+                                latestOnStepTab.value(-1)
+                                true
+                            },
+                        )
+                    }
+                }
                 .pointerInput(
                     slopPx,
                     tabCrossingStepPx,
@@ -369,19 +404,20 @@ fun FocalBottomBar(
                             size = 16.dp,
                             cornerRadius = 4.dp,
                         )
-                        if (!isHttps) {
-                            Text(
-                                text = "!",
-                                style = typography.captionMetadata,
-                                color = colors.inkSecondary,
-                            )
-                        }
                     } else {
                         Icon(
                             imageVector = if (isPrivateAperture) FocalGlyphs.Aperture else FocalGlyphs.Search,
-                            contentDescription = null,
+                            contentDescription = if (isPrivateAperture) "Private mode" else null,
                             tint = colors.inkSecondary,
                             modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    if (domainOrHint.isNotBlank() && !isHttps) {
+                        Icon(
+                            imageVector = FocalGlyphs.Unlocked,
+                            contentDescription = "Not secure",
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(13.dp),
                         )
                     }
                     Text(
@@ -534,7 +570,9 @@ fun SmartContextualPillsRow(
                     shape = CircleShape,
                     glassTintState = barTint,
                     borderSpecular = colors.borderSpecular,
-                    modifier = Modifier.clickable(onClick = onTriggerTranslate),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onTriggerTranslate),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -561,7 +599,9 @@ fun SmartContextualPillsRow(
                     shape = CircleShape,
                     glassTintState = barTint,
                     borderSpecular = colors.borderSpecular,
-                    modifier = Modifier.clickable(onClick = onOpenReader),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onOpenReader),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),

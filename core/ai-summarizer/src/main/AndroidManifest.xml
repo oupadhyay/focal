@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  HARD PRIVACY INVARIANT:
+  PRIVACY INVARIANT:
   :core:ai-summarizer intentionally declares ZERO permissions (specifically NO android.permission.INTERNET).
-  All summarization and DOM paragraph grounding run 100% on-device in RAM.
+  The default on-device summarizer and DOM paragraph grounding run 100% on-device in RAM.
+  The opt-in cloud assistant (app.focal.ai.cloud) only sends page text after the user connects
+  their own free Gemini / OpenRouter key AND explicitly summarizes or asks about a page; Private
+  tabs additionally require one-tap per-page consent. Network access is inherited from :app.
 -->
 <manifest />

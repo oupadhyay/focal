@@ -109,7 +109,9 @@ In `:core:adblock-rust`:
 
 ## 5. 100% On-Device Grounded Summarization (`:core:ai-summarizer`)
 
-**Hard Privacy Invariant**: `:core:ai-summarizer` has **zero `INTERNET` permission dependency** and zero cloud API clients. Page text never leaves device RAM.
+**Privacy Invariant**: the default on-device path has **zero network access**; page text never leaves device RAM.
+
+**Opt-in Cloud Assistant (`app.focal.ai.cloud`)**: users may connect their *own* free Gemini API key (Gemini 4 Hydrogen, AI Studio free tier) or OpenRouter account (`:free` models only, e.g. `google/gemma-4-31b-it:free`, every request capped with `provider.max_price = 0`). Page text is only sent when the user pinches to summarize or asks a follow-up; Private tabs always show the on-device summary first and require one-tap per-page consent. Keys are stored AES-256-GCM encrypted with an `AndroidKeyStore` key.
 
 ### Dual Local Runtime Strategy
 ```mermaid

@@ -82,10 +82,18 @@ import app.focal.sync.SyncEvent
 import java.util.Locale
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.key
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import app.focal.engine.api.PageLoadErrorKind
@@ -314,7 +322,12 @@ fun BrowserViewportScreen(
                         !isOverlaySheetOpen &&
                         !sessionState.isElementZapperActive,
                     isPageAtMinimumZoom = {
-                        (activeSession?.telemetry?.value?.currentScaleFactor ?: 1f) <= 1.04f
+                        val t = activeSession?.telemetry?.value
+                        if (t == null) {
+                            true
+                        } else {
+                            t.currentScaleFactor <= t.minScaleFactor.coerceAtLeast(0.15f) * 1.04f
+                        }
                     },
                     pinchProgressState = pinchProgressState,
                     pinchCenterYState = pinchCenterYState,
@@ -864,6 +877,7 @@ private fun PageLoadErrorRecoveryCanvas(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 22.dp, vertical = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -891,7 +905,9 @@ private fun PageLoadErrorRecoveryCanvas(
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.testTag("page_error_headline"),
+                    modifier = Modifier
+                        .testTag("page_error_headline")
+                        .semantics { heading() },
                 )
 
                 if (displayHost.isNotBlank()) {
@@ -916,6 +932,9 @@ private fun PageLoadErrorRecoveryCanvas(
                     style = typography.bodyCompact,
                     color = colors.inkSecondary,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics {
+                        liveRegion = LiveRegionMode.Polite
+                    },
                 )
 
                 if (recovery.rawErrorName.isNotBlank()) {
@@ -938,10 +957,11 @@ private fun PageLoadErrorRecoveryCanvas(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clip(CircleShape)
                                 .background(colors.surfacePillSubtle)
                                 .border(1.dp, colors.borderSpecular, CircleShape)
-                                .clickable(onClick = onCancelAutoReload)
+                                .clickable(role = Role.Button, onClick = onCancelAutoReload)
                                 .padding(vertical = 11.dp)
                                 .testTag("page_error_cancel_auto_reload"),
                             contentAlignment = Alignment.Center,
@@ -956,10 +976,11 @@ private fun PageLoadErrorRecoveryCanvas(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clip(CircleShape)
                                 .background(colors.surfacePillSubtle)
                                 .border(1.dp, colors.borderSpecular, CircleShape)
-                                .clickable(onClick = onGoBack)
+                                .clickable(role = Role.Button, onClick = onGoBack)
                                 .padding(vertical = 11.dp)
                                 .testTag("page_error_go_back"),
                             contentAlignment = Alignment.Center,
@@ -975,9 +996,10 @@ private fun PageLoadErrorRecoveryCanvas(
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(CircleShape)
                             .background(colors.surfacePillActive)
-                            .clickable(onClick = onRetry)
+                            .clickable(role = Role.Button, onClick = onRetry)
                             .padding(vertical = 11.dp)
                             .testTag("page_error_retry_button"),
                         contentAlignment = Alignment.Center,

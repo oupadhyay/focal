@@ -7,6 +7,10 @@ import app.focal.adblock.AdblockController
 import app.focal.adblock.NativeAdblockController
 import app.focal.ai.LocalSummarizer
 import app.focal.ai.OnDeviceSummarizer
+import app.focal.ai.cloud.AndroidKeyStoreCloudAiSettingsStore
+import app.focal.ai.cloud.CloudAiConnectionManager
+import app.focal.ai.cloud.CloudAiSettingsStore
+import app.focal.ai.cloud.CloudPageAssistant
 import app.focal.database.FocalDatabase
 import app.focal.database.FocalDatabaseDefaults
 import app.focal.engine.api.BrowserEngine
@@ -54,6 +58,15 @@ class FocalApplication : Application(), Configuration.Provider {
     lateinit var localSummarizer: LocalSummarizer
         private set
 
+    lateinit var cloudAiStore: CloudAiSettingsStore
+        private set
+
+    lateinit var cloudPageAssistant: CloudPageAssistant
+        private set
+
+    lateinit var cloudAiConnectionManager: CloudAiConnectionManager
+        private set
+
     lateinit var syncManager: SyncRelaySessionManager
         private set
 
@@ -69,6 +82,9 @@ class FocalApplication : Application(), Configuration.Provider {
             adblockController = adblockController,
         )
         localSummarizer = OnDeviceSummarizer(appContext = this)
+        cloudAiStore = AndroidKeyStoreCloudAiSettingsStore(this)
+        cloudPageAssistant = CloudPageAssistant()
+        cloudAiConnectionManager = CloudAiConnectionManager()
         syncManager = SyncRelaySessionManager(
             context = this,
             autoConnectRestoredSession = false,

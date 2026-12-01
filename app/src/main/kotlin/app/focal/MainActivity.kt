@@ -93,9 +93,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.focal.adblock.AdblockController
-import app.focal.ai.GroundedPageSummary
-import app.focal.ai.IndexedParagraph
 import app.focal.ai.LocalSummarizer
+import app.focal.ai.cloud.CloudAiConnectionManager
+import app.focal.ai.cloud.CloudAiSettingsStore
+import app.focal.ai.cloud.CloudPageAssistant
 import app.focal.database.BookmarkEntity
 import app.focal.database.DownloadRecordEntity
 import app.focal.database.FocalDatabase
@@ -127,7 +128,7 @@ import app.focal.engine.webview.OAuthUrlDetector
 import app.focal.feature.browser.BrowserViewportScreen
 import app.focal.feature.browser.LinkPeekSheet
 import app.focal.feature.browser.NetworkErrorRecoveryUi
-import app.focal.feature.browser.PinchSummarySheet
+import app.focal.feature.browser.PageAssistantSheet
 import app.focal.feature.browser.PullToRefreshPhysics
 import app.focal.feature.browser.ScrollVelocityBarController
 import app.focal.feature.media.FocalMediaBridge
@@ -211,6 +212,9 @@ class MainActivity : ComponentActivity() {
                 adblockController = focalApp.adblockController,
                 database = focalApp.database,
                 localSummarizer = focalApp.localSummarizer,
+                cloudAiStore = focalApp.cloudAiStore,
+                cloudPageAssistant = focalApp.cloudPageAssistant,
+                cloudAiConnectionManager = focalApp.cloudAiConnectionManager,
                 syncManager = focalApp.syncManager,
                 isAppInForeground = isAppInForegroundState,
                 isInPictureInPictureMode = isInPipModeState,
@@ -292,6 +296,9 @@ private fun FocalRootCoordinator(
     adblockController: AdblockController,
     database: FocalDatabase,
     localSummarizer: LocalSummarizer,
+    cloudAiStore: CloudAiSettingsStore,
+    cloudPageAssistant: CloudPageAssistant,
+    cloudAiConnectionManager: CloudAiConnectionManager,
     syncManager: SyncRelaySessionManager,
     isAppInForeground: Boolean,
     isInPictureInPictureMode: Boolean,
@@ -738,14 +745,22 @@ private fun FocalRootCoordinator(
         }
     }
 
+    val accessibilityManager = remember(context) {
+        context.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE)
+            as? android.view.accessibility.AccessibilityManager
+    }
+
     LaunchedEffect(
         activeSession?.sessionId,
+        activeSessionState?.isLoading,
         isFindInPageOpen,
         overlaySheet != ActiveOverlaySheet.None,
         browserSettings.fullHideBottomBarOnScroll,
     ) {
-        isWebViewTouchScrolling = false
-        revealBottomBarSmoothly()
+        if (activeSessionState?.isLoading == true || overlaySheet != ActiveOverlaySheet.None || isFindInPageOpen || !browserSettings.fullHideBottomBarOnScroll) {
+            isWebViewTouchScrolling = false
+            revealBottomBarSmoothly()
+        }
     }
 
     val haptics = LocalHapticFeedback.current
@@ -765,15 +780,51 @@ private fun FocalRootCoordinator(
         resetPullToRefresh()
     }
 
-    var isSummarizing by remember { mutableStateOf(false) }
-    var activeGroundedSummary by remember { mutableStateOf<GroundedPageSummary?>(null) }
-    var summarizeJob by remember { mutableStateOf<Job?>(null) }
-    var summarizeGeneration by remember { mutableIntStateOf(0) }
+    val assistantController = remember(
+        localSummarizer,
+        cloudPageAssistant,
+        cloudAiConnectionManager,
+        cloudAiStore,
+    ) {
+        PageAssistantController(
+            scope = scope,
+            localSummarizer = localSummarizer,
+            cloudAssistant = cloudPageAssistant,
+            connectionManager = cloudAiConnectionManager,
+            settingsStore = cloudAiStore,
+        )
+    }
+    val assistantUiState by assistantController.uiState.collectAsStateWithLifecycle()
+    val aiSettingsUiState by assistantController.settingsUiState.collectAsStateWithLifecycle()
+
+    var settingsSubPage by remember { mutableStateOf(SettingsSubPage.Root) }
+    val openGlobalSettings: (SettingsSubPage) -> Unit = { targetPage ->
+        settingsSubPage = targetPage
+        assistantController.refreshSettingsUi()
+        sessionVm.setOverlaySheet(ActiveOverlaySheet.GlobalSettings)
+    }
+    var openRouterOAuthTabId by remember { mutableStateOf<String?>(null) }
+    var bookmarksOpenedFromSwitcher by remember { mutableStateOf(false) }
+
     val cancelActiveSummarization: () -> Unit = {
-        summarizeGeneration += 1
-        summarizeJob?.cancel()
-        summarizeJob = null
-        isSummarizing = false
+        assistantController.cancelAll()
+    }
+    val triggerSummarizeActivePage: (Boolean) -> Unit = { animatePinch ->
+        val session = activeSession
+        if (session != null) {
+            sessionVm.setOverlaySheet(ActiveOverlaySheet.PinchSummary)
+            if (animatePinch) {
+                scope.launch {
+                    Animatable(pinchProgressState.floatValue).animateTo(
+                        targetValue = 1f,
+                        animationSpec = FocalMotion.pinchSnapSpring(),
+                    ) {
+                        pinchProgressState.floatValue = value
+                    }
+                }
+            }
+            assistantController.startForSession(session)
+        }
     }
     LaunchedEffect(activeSession?.sessionId) {
         cancelActiveSummarization()
@@ -935,9 +986,25 @@ private fun FocalRootCoordinator(
         }
     }
 
+    val latestImmutableActiveTabs by rememberUpdatedState(immutableActiveTabs)
+    val latestOpenRouterOAuthTabId by rememberUpdatedState(openRouterOAuthTabId)
+
     DisposableEffect(activeSession) {
         val session = activeSession
         session?.setExternalAppNavigationInterceptor { req ->
+            if (CloudAiConnectionManager.isOpenRouterCallbackUrl(req.url)) {
+                val oauthTabId = latestOpenRouterOAuthTabId
+                openRouterOAuthTabId = null
+                assistantController.handleOpenRouterCallback(req.url) { _ -> }
+                if (oauthTabId != null) {
+                    sessionVm.closeTab(oauthTabId, latestImmutableActiveTabs)
+                } else if (session.state.value.canGoBack) {
+                    session.goBack()
+                }
+                openGlobalSettings(SettingsSubPage.Ai)
+                return@setExternalAppNavigationInterceptor true
+            }
+
             val mode = latestBrowserSettings.externalAppLinksMode
             val isPrivate = session.isPrivate || latestIsPrivateAperture
 
@@ -1145,22 +1212,28 @@ private fun FocalRootCoordinator(
                     }
                 }
                 is EngineSessionEvent.ScrollDeltaChanged -> {
-                    bottomBarSnapJob?.cancel()
-                    val eventTimeMs = if (event.timestampMs > 0L) event.timestampMs else SystemClock.uptimeMillis()
-                    val step = scrollBarController.onScrollDelta(
-                        scrollY = event.scrollY,
-                        deltaY = event.deltaY,
-                        timestampMs = eventTimeMs,
-                        density = density.density,
-                    )
-                    bottomBarScrollHideState.floatValue = step.fraction
-                    if (bottomBarHiddenTarget != step.settledHidden) {
-                        bottomBarHiddenTarget = step.settledHidden
-                    }
-                    if (!event.isTouchActive && !isWebViewTouchScrolling) {
-                        scheduleBottomBarSettle()
+                    if (accessibilityManager?.isTouchExplorationEnabled == true) {
+                        if (bottomBarScrollHideState.floatValue > 0f) {
+                            revealBottomBarSmoothly()
+                        }
                     } else {
-                        bottomBarSettleTimerJob?.cancel()
+                        bottomBarSnapJob?.cancel()
+                        val eventTimeMs = if (event.timestampMs > 0L) event.timestampMs else SystemClock.uptimeMillis()
+                        val step = scrollBarController.onScrollDelta(
+                            scrollY = event.scrollY,
+                            deltaY = event.deltaY,
+                            timestampMs = eventTimeMs,
+                            density = density.density,
+                        )
+                        bottomBarScrollHideState.floatValue = step.fraction
+                        if (bottomBarHiddenTarget != step.settledHidden) {
+                            bottomBarHiddenTarget = step.settledHidden
+                        }
+                        if (!event.isTouchActive && !isWebViewTouchScrolling) {
+                            scheduleBottomBarSettle()
+                        } else {
+                            bottomBarSettleTimerJob?.cancel()
+                        }
                     }
                     if (
                         latestOverlaySheet == ActiveOverlaySheet.None &&
@@ -1333,14 +1406,6 @@ private fun FocalRootCoordinator(
     // Lease-based exclusivity across tab scrub, Pinch-to-Summarize, sheet drags, and Predictive Back
     val gestureLeaseController = remember { GestureLeaseController() }
 
-    var settingsSubPage by remember { mutableStateOf(SettingsSubPage.Root) }
-    LaunchedEffect(overlaySheet) {
-        // Reset sub-page on entry instead of exit so GlobalSettings doesn't glitch mid-fade-out (P2-6)
-        if (overlaySheet == ActiveOverlaySheet.GlobalSettings) {
-            settingsSubPage = SettingsSubPage.Root
-        }
-    }
-
     // Android 14–16 Predictive Back Handler: shrinks & translates active sheet or web page 1:1 with finger (P1-5)
     val canInterceptBack = pendingPairingRequest != null ||
         pendingSitePermission != null ||
@@ -1363,6 +1428,9 @@ private fun FocalRootCoordinator(
                 pendingExternalAppPrompt != null -> pendingExternalAppPrompt = null
                 overlaySheet == ActiveOverlaySheet.GlobalSettings && settingsSubPage != SettingsSubPage.Root -> {
                     settingsSubPage = SettingsSubPage.Root
+                }
+                overlaySheet == ActiveOverlaySheet.PinchSummary && assistantUiState.isCollapsedForCitation -> {
+                    assistantController.restoreFromCitation()
                 }
                 overlaySheet == ActiveOverlaySheet.TabSwitcher -> {
                     sessionVm.dismissTabSwitcher(immutableActiveTabs)
@@ -1415,10 +1483,6 @@ private fun FocalRootCoordinator(
         privateTabs.size.coerceAtLeast(if (activeSession?.isPrivate == true) 1 else 0)
     } else {
         immutableActiveTabs.size.coerceAtLeast(if (activeSession != null && !activeSession.isPrivate) 1 else 0)
-    }
-
-    val summarizerBackendBadge = remember(localSummarizer, overlaySheet) {
-        localSummarizer.detectActiveBackend().badgeLabel
     }
 
     val historyBackPreview = remember(
@@ -1515,38 +1579,7 @@ private fun FocalRootCoordinator(
                 },
                 onTranslatePage = translateActivePage,
                 onPinchSnapSummarize = {
-                    val session = activeSession ?: return@BrowserViewportScreen
-                    val targetTitle = session.state.value.title
-                    cancelActiveSummarization()
-                    val generation = summarizeGeneration
-                    sessionVm.setOverlaySheet(ActiveOverlaySheet.PinchSummary)
-                    isSummarizing = true
-                    scope.launch {
-                        Animatable(pinchProgressState.floatValue).animateTo(
-                            targetValue = 1f,
-                            animationSpec = FocalMotion.pinchSnapSpring(),
-                        ) {
-                            pinchProgressState.floatValue = value
-                        }
-                    }
-                    session.indexDomParagraphs { domParas ->
-                        if (summarizeGeneration != generation || latestActiveSessionRef !== session) {
-                            return@indexDomParagraphs
-                        }
-                        summarizeJob = scope.launch {
-                            val indexed = domParas.map {
-                                IndexedParagraph(paraId = it.paraId, text = it.text)
-                            }
-                            val result = localSummarizer.summarizeAndGround(
-                                pageTitle = targetTitle,
-                                paragraphs = indexed,
-                            )
-                            if (summarizeGeneration == generation) {
-                                activeGroundedSummary = result
-                                isSummarizing = false
-                            }
-                        }
-                    }
+                    triggerSummarizeActivePage(true)
                 },
                 onPinchSnapCancelled = {
                     scope.launch {
@@ -1762,7 +1795,7 @@ private fun FocalRootCoordinator(
                                         updateBrowserSettings(browserSettings.copy(searchEngine = preset))
                                     },
                                     onOpenGlobalSettings = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.GlobalSettings)
+                                        openGlobalSettings(SettingsSubPage.Root)
                                     },
                                 )
                             }
@@ -1784,11 +1817,13 @@ private fun FocalRootCoordinator(
                                 BookmarksSheet(
                                     uiState = bookmarksUiState,
                                     onOpenUrl = { url ->
+                                        val openInNewTab = bookmarksOpenedFromSwitcher
+                                        bookmarksOpenedFromSwitcher = false
                                         sessionVm.openUrlInTab(
                                             url = url,
-                                            privateMode = false,
+                                            privateMode = isPrivateAperture,
                                             openInBackground = false,
-                                            forceNewTab = false,
+                                            forceNewTab = openInNewTab,
                                         )
                                     },
                                     onDeleteBookmark = { bookmarkId ->
@@ -1879,6 +1914,7 @@ private fun FocalRootCoordinator(
                                         }
                                     },
                                     onOpenBookmarks = {
+                                        bookmarksOpenedFromSwitcher = true
                                         sessionVm.setOverlaySheet(ActiveOverlaySheet.Bookmarks)
                                     },
                                     onNewSearch = { priv ->
@@ -1998,12 +2034,16 @@ private fun FocalRootCoordinator(
                                         sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
                                     },
                                     onOpenBookmarks = {
+                                        bookmarksOpenedFromSwitcher = false
                                         sessionVm.setOverlaySheet(ActiveOverlaySheet.Bookmarks)
                                     },
                                     onOpenReaderMode = {
                                         activeSession?.extractReadableArticle { doc ->
                                             sessionVm.setOverlaySheet(ActiveOverlaySheet.Reader(doc))
                                         }
+                                    },
+                                    onSummarizePage = {
+                                        triggerSummarizeActivePage(false)
                                     },
                                     onTranslatePage = {
                                         sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
@@ -2025,7 +2065,7 @@ private fun FocalRootCoordinator(
                                         sessionVm.setOverlaySheet(ActiveOverlaySheet.Downloads)
                                     },
                                     onOpenGlobalSettings = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.GlobalSettings)
+                                        openGlobalSettings(SettingsSubPage.Root)
                                     },
                                     openInAppLabel = currentPageExternalApp?.actionLabel,
                                     onOpenInApp = {
@@ -2140,6 +2180,7 @@ private fun FocalRootCoordinator(
                                     biometricAvailable = biometricAvailable,
                                     updateState = updateBannerState,
                                     spaces = immutableSpaces,
+                                    aiSettingsState = aiSettingsUiState,
                                     currentSubPage = settingsSubPage,
                                     onSubPageChange = { settingsSubPage = it },
                                     onUpdateSettings = { updated ->
@@ -2160,6 +2201,39 @@ private fun FocalRootCoordinator(
                                     },
                                     onToggleSpaceAutoTidy = { spaceId, enabled ->
                                         sessionVm.setSpaceAutoTidyEnabled(spaceId, enabled)
+                                    },
+                                    onSetAiEngineModeCloud = { assistantController.setEngineModeCloud(it) },
+                                    onSetActiveAiProvider = { assistantController.setActiveProvider(it) },
+                                    onConnectGeminiKey = { assistantController.connectGeminiKey(it) },
+                                    onDisconnectGemini = { assistantController.disconnectGemini() },
+                                    onOpenGeminiKeyPage = {
+                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                                        sessionVm.openUrlInTab(
+                                            url = CloudAiConnectionManager.GEMINI_GET_KEY_URL,
+                                            privateMode = false,
+                                            forceNewTab = true,
+                                        )
+                                    },
+                                    onStartOpenRouterOAuth = {
+                                        val authUrl = assistantController.startOpenRouterOAuth()
+                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                                        sessionVm.openUrlInTab(
+                                            url = authUrl,
+                                            privateMode = false,
+                                            forceNewTab = true,
+                                        )
+                                        openRouterOAuthTabId = sessionVm.selectedTabId.value
+                                    },
+                                    onConnectOpenRouterKey = { assistantController.connectOpenRouterKey(it) },
+                                    onDisconnectOpenRouter = { assistantController.disconnectOpenRouter() },
+                                    onSelectOpenRouterModel = { assistantController.selectOpenRouterModel(it) },
+                                    onOpenOpenRouterPrivacyPage = {
+                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                                        sessionVm.openUrlInTab(
+                                            url = CloudAiConnectionManager.OPENROUTER_PRIVACY_URL,
+                                            privateMode = false,
+                                            forceNewTab = true,
+                                        )
                                     },
                                     onClearBrowsingData = {
                                         sessionVm.clearBrowsingData(context)
@@ -2227,14 +2301,45 @@ private fun FocalRootCoordinator(
                                     }
                                 }
 
-                                PinchSummarySheet(
-                                    isSummarizing = isSummarizing,
-                                    summary = activeGroundedSummary,
-                                    activeBackendLabel = summarizerBackendBadge,
-                                    onJumpToGroundedParagraph = { bullet ->
-                                        unpinchAndClose()
-                                        activeSession?.scrollToGroundedParagraph(bullet.groundedParaId)
+                                PageAssistantSheet(
+                                    state = assistantUiState,
+                                    onJumpToParagraph = { paraId ->
+                                        assistantController.collapseForCitation(paraId)
+                                        scope.launch {
+                                            Animatable(pinchProgressState.floatValue).animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = FocalMotion.pinchSnapSpring(),
+                                            ) {
+                                                pinchProgressState.floatValue = value
+                                            }
+                                        }
+                                        activeSession?.scrollToGroundedParagraph(paraId)
                                     },
+                                    onRestoreFromCitation = {
+                                        assistantController.restoreFromCitation()
+                                    },
+                                    onAskFollowUp = { question ->
+                                        assistantController.askFollowUp(question)
+                                    },
+                                    onRetry = { assistantController.retrySummary() },
+                                    onRetryTurn = { turnId -> assistantController.retryTurn(turnId) },
+                                    onUseOnDevice = { assistantController.useOnDevice() },
+                                    onConsentPrivateCloudOnce = { assistantController.consentPrivateCloudOnce() },
+                                    onDeclinePrivateCloud = { assistantController.declinePrivateCloud() },
+                                    onOpenAiSettings = {
+                                        cancelActiveSummarization()
+                                        pinchProgressState.floatValue = 0f
+                                        openGlobalSettings(SettingsSubPage.Ai)
+                                    },
+                                    onOpenOpenRouterPrivacy = {
+                                        unpinchAndClose()
+                                        sessionVm.openUrlInTab(
+                                            url = CloudAiConnectionManager.OPENROUTER_PRIVACY_URL,
+                                            privateMode = false,
+                                            forceNewTab = true,
+                                        )
+                                    },
+                                    onDismissConnectPrompt = { assistantController.dismissConnectPrompt() },
                                     onDismiss = unpinchAndClose,
                                 )
                             }

@@ -85,6 +85,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -498,17 +501,45 @@ fun TabSwitcherSheet(
                         }
 
                         if (isPrivateAperture && privateTabs.isNotEmpty()) {
+                            var confirmingCloseAllPrivate by remember { mutableStateOf(false) }
+                            LaunchedEffect(confirmingCloseAllPrivate) {
+                                if (confirmingCloseAllPrivate) {
+                                    delay(3_000L)
+                                    confirmingCloseAllPrivate = false
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(colors.surfacePillSubtle)
-                                    .clickable(enabled = !isDraggingNow, onClick = onCloseAllPrivateTabs)
-                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                    .background(
+                                        if (confirmingCloseAllPrivate) {
+                                            colors.surfacePillActive
+                                        } else {
+                                            colors.surfacePillSubtle
+                                        },
+                                    )
+                                    .clickable(
+                                        enabled = !isDraggingNow,
+                                        role = androidx.compose.ui.semantics.Role.Button,
+                                    ) {
+                                        if (confirmingCloseAllPrivate) {
+                                            confirmingCloseAllPrivate = false
+                                            onCloseAllPrivateTabs()
+                                        } else {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            confirmingCloseAllPrivate = true
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
                             ) {
                                 Text(
-                                    text = "Close All",
+                                    text = if (confirmingCloseAllPrivate) "Confirm Close All" else "Close All",
                                     style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.inkPrimary,
+                                    color = if (confirmingCloseAllPrivate) {
+                                        colors.inkOnPillActive
+                                    } else {
+                                        colors.inkPrimary
+                                    },
                                 )
                             }
                         } else if (canToggleActiveSpaceTidy) {
@@ -521,11 +552,21 @@ fun TabSwitcherSheet(
                                         if (tidyOn) colors.surfacePillSubtle else colors.surfacePillActive,
                                     )
                                     .testTag("tab_switcher_auto_tidy_toggle")
-                                    .clickable(enabled = !isDraggingNow) {
+                                    .semantics {
+                                        contentDescription = if (tidyOn) {
+                                            "Auto-tidy after 24 hours, on"
+                                        } else {
+                                            "Auto-tidy after 24 hours, off"
+                                        }
+                                    }
+                                    .clickable(
+                                        enabled = !isDraggingNow,
+                                        role = androidx.compose.ui.semantics.Role.Switch,
+                                    ) {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onToggleSpaceAutoTidy?.invoke(currentSpace.id, !tidyOn)
                                     }
-                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                                    .padding(horizontal = 11.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
@@ -1350,6 +1391,9 @@ fun TabSwitcherSheet(
                     borderSpecular = colors.borderSpecular,
                     modifier = Modifier
                         .testTag("undo_close_tab_pill")
+                        .semantics {
+                            liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite
+                        }
                         .shadow(
                             elevation = 16.dp,
                             shape = CircleShape,

@@ -168,7 +168,8 @@ open class FocalWebView(context: Context) : WebView(context) {
                 if (pullToRefreshEnabled && startedAtTop && !pullLatched) {
                     val dy = lastMoveDy
                     val dx = abs(lastMoveDx)
-                    val stalledLoadPull = progress < 100 &&
+                    val stalledLoadPull = progress < 30 &&
+                        contentHeight == 0 &&
                         dy > touchSlopPx * 2f &&
                         dy > dx * 1.8f &&
                         scrollY <= 0 &&

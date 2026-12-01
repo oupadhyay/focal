@@ -615,4 +615,54 @@ object FocalGlyphs {
             curveTo(6.8f, 14.8f, 6.4f, 16.0f, 5.8f, 17.0f)
         }
     }
+
+    val Sparkles: ImageVector by lazy {
+        strokeIcon("FocalSparkles", strokeWidth = 1.8f) {
+            // Primary four-point optical sparkle
+            moveTo(10.5f, 4.2f)
+            curveTo(10.8f, 8.2f, 12.3f, 9.7f, 16.3f, 10.0f)
+            curveTo(12.3f, 10.3f, 10.8f, 11.8f, 10.5f, 15.8f)
+            curveTo(10.2f, 11.8f, 8.7f, 10.3f, 4.7f, 10.0f)
+            curveTo(8.7f, 9.7f, 10.2f, 8.2f, 10.5f, 4.2f)
+            close()
+            // Secondary micro sparkle
+            moveTo(17.6f, 14.2f)
+            curveTo(17.8f, 16.0f, 18.4f, 16.6f, 20.2f, 16.8f)
+            curveTo(18.4f, 17.0f, 17.8f, 17.6f, 17.6f, 19.4f)
+            curveTo(17.4f, 17.6f, 16.8f, 17.0f, 15.0f, 16.8f)
+            curveTo(16.8f, 16.6f, 17.4f, 16.0f, 17.6f, 14.2f)
+            close()
+        }
+    }
+
+    val Unlocked: ImageVector by lazy {
+        strokeIcon("FocalUnlocked", strokeWidth = 1.85f) {
+            // Open shackle
+            moveTo(8.5f, 10.5f)
+            lineTo(8.5f, 7.6f)
+            curveTo(8.5f, 5.6f, 10.1f, 4.2f, 12.1f, 4.2f)
+            curveTo(13.8f, 4.2f, 15.1f, 5.2f, 15.5f, 6.7f)
+            // Lock body
+            moveTo(6.8f, 10.5f)
+            lineTo(17.2f, 10.5f)
+            curveTo(18.1f, 10.5f, 18.8f, 11.2f, 18.8f, 12.1f)
+            lineTo(18.8f, 17.9f)
+            curveTo(18.8f, 18.8f, 18.1f, 19.5f, 17.2f, 19.5f)
+            lineTo(6.8f, 19.5f)
+            curveTo(5.9f, 19.5f, 5.2f, 18.8f, 5.2f, 17.9f)
+            lineTo(5.2f, 12.1f)
+            curveTo(5.2f, 11.2f, 5.9f, 10.5f, 6.8f, 10.5f)
+            close()
+        }
+    }
+
+    val ArrowUp: ImageVector by lazy {
+        strokeIcon("FocalArrowUp", strokeWidth = 1.95f) {
+            moveTo(12f, 18.5f)
+            lineTo(12f, 5.5f)
+            moveTo(6.5f, 11f)
+            lineTo(12f, 5.5f)
+            lineTo(17.5f, 11f)
+        }
+    }
 }

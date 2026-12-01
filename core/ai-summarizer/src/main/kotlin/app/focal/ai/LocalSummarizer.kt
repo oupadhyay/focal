@@ -12,7 +12,7 @@ import kotlin.math.ln
 enum class LocalSummarizerBackend(val badgeLabel: String) {
     AICORE_GEMINI_NANO("Gemini Nano · On-Device"),
     LITERT_GEMMA_3_1B("Gemma 3 1B · On-Device GPU"),
-    LOCAL_SALIENT_EXTRACTOR("Focal Local · Offline RAM"),
+    LOCAL_SALIENT_EXTRACTOR("On-device"),
 }
 
 data class GroundedPageSummary(
@@ -169,7 +169,7 @@ class OnDeviceSummarizer(
             val sentences = para.text.trim().split(SENTENCE_SPLIT_REGEX)
             for (rawSentence in sentences) {
                 val cleaned = rawSentence.trim()
-                if (cleaned.length in 45..260) {
+                if (cleaned.length in 45..480) {
                     val tokens = ParagraphGrounder.tokenize(cleaned)
                     if (tokens.size >= 5) {
                         candidates.add(

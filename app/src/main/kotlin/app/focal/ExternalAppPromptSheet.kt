@@ -7,11 +7,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -154,20 +156,32 @@ fun ExternalAppPromptSheet(
                             .fillMaxWidth()
                             .clip(FocalGeometry.TileShape)
                             .background(colors.surfacePillSubtle)
-                            .clickable { rememberAlways = !rememberAlways }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .clickable(
+                                role = androidx.compose.ui.semantics.Role.Switch,
+                            ) { rememberAlways = !rememberAlways }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = "Always open links in apps",
-                            style = typography.controlPillLabel,
-                            color = colors.inkPrimary,
+                        Column(
                             modifier = Modifier.weight(1f),
-                        )
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Always open links in apps (all sites)",
+                                style = typography.controlPillLabel,
+                                color = colors.inkPrimary,
+                            )
+                            Text(
+                                text = "Change anytime in Settings › Appearance",
+                                style = typography.captionMetadata,
+                                color = colors.inkSecondary,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
                         FocalSwitch(
                             checked = rememberAlways,
-                            onCheckedChange = { rememberAlways = it },
+                            onCheckedChange = null,
                         )
                     }
                 }

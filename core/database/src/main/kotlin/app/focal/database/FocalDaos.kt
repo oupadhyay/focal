@@ -75,7 +75,7 @@ interface BookmarkDao {
     @Upsert
     suspend fun upsertAll(bookmarks: List<BookmarkEntity>)
 
-    @Query("DELETE FROM bookmarks WHERE id = :bookmarkId")
+    @Query("DELETE FROM bookmarks WHERE id = :bookmarkId OR parentFolderId = :bookmarkId")
     suspend fun deleteBookmark(bookmarkId: String)
 }
 

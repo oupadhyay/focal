@@ -50,10 +50,16 @@ import app.focal.engine.api.FindInPageState
 import app.focal.engine.api.IndexedDomParagraph
 import app.focal.engine.api.OriginOverrides
 import app.focal.engine.api.ReadableDocument
+import app.focal.ai.cloud.AssistantBlock
+import app.focal.ai.cloud.ParsedAssistantResponse
+import app.focal.feature.browser.AssistantTurnUi
 import app.focal.feature.browser.FindInPageBar
 import app.focal.feature.browser.FocalPullToRefreshPuck
 import app.focal.feature.browser.LinkPeekSheet
+import app.focal.feature.browser.PageAssistantSheet
+import app.focal.feature.browser.PageAssistantUiState
 import app.focal.feature.media.FocalMediaBridge
+import app.focal.feature.reader.AiSettingsUiState
 import app.focal.feature.reader.GlobalSettingsSheet
 import app.focal.feature.reader.PageMenuAndSiteOverridesSheet
 import app.focal.feature.reader.UpdateBannerState
@@ -1140,10 +1146,11 @@ class FocalComposeUiHarnessTest {
         }
 
         composeRule.waitForIdle()
-        // Root hub displays the four compact sub-page rows
+        // Root hub displays the five compact sub-page rows
         composeRule.onNodeWithText("Settings").assertIsDisplayed()
         composeRule.onNodeWithText("Search Engine").assertIsDisplayed()
         composeRule.onNodeWithText("Appearance").assertIsDisplayed()
+        composeRule.onNodeWithText("AI").assertIsDisplayed()
         composeRule.onNodeWithText("Privacy & Security").assertIsDisplayed()
         composeRule.onNodeWithText("About").assertIsDisplayed()
         val snap = composeRule.captureSnapshotPng("14_global_settings_sheet.png")
@@ -1175,13 +1182,26 @@ class FocalComposeUiHarnessTest {
         val appearanceSnap = composeRule.captureSnapshotPng("20_settings_appearance_tab_tidying.png")
         assertTrue(appearanceSnap.length() > 1_000L)
 
-        // Back to Root hub -> Navigate into Privacy & Security
+        // Back to Root hub -> Navigate into AI sub-page & verify free Gemini / OpenRouter controls
+        composeRule.onNodeWithTag("settings_subpage_back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_row_ai").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Gemini 4 Hydrogen").assertIsDisplayed()
+        composeRule.onNodeWithText("Sign in with OpenRouter").assertIsDisplayed()
+        val aiSnap = composeRule.captureSnapshotPng("21_settings_ai_subpage.png")
+        assertTrue(aiSnap.length() > 1_000L)
+
+        // Back to Root hub -> Navigate into Privacy & Security & verify 2-step Clear Browsing Data confirm
         composeRule.onNodeWithTag("settings_subpage_back").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_row_privacy_security").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Global Privacy Control").assertIsDisplayed()
         composeRule.onNodeWithText("Clear Browsing Data").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, clearDataCount)
+        composeRule.onNodeWithTag("clear_browsing_data_confirm_button").performClick()
         composeRule.waitForIdle()
         assertEquals(1, clearDataCount)
     }
@@ -1707,14 +1727,14 @@ class FocalComposeUiHarnessTest {
         composeRule.onNodeWithTag("external_app_prompt_sheet").assertIsDisplayed()
         composeRule.onNodeWithText("Open in Google Play Store?").assertIsDisplayed()
         composeRule.onNodeWithText("play.google.com/store/apps/details?id=org.cris.aikyam").assertIsDisplayed()
-        composeRule.onNodeWithText("Always open links in apps").assertIsDisplayed()
+        composeRule.onNodeWithText("Always open links in apps (all sites)").assertIsDisplayed()
         composeRule.onNodeWithText("Stay in Focal").assertIsDisplayed()
         composeRule.onNodeWithText("Open").assertIsDisplayed()
 
         val snap = composeRule.captureSnapshotPng("19_external_app_prompt_sheet.png")
         assertTrue(snap.length() > 1_000L)
 
-        composeRule.onNodeWithText("Always open links in apps").performClick()
+        composeRule.onNodeWithText("Always open links in apps (all sites)").performClick()
         composeRule.onNodeWithText("Open").performClick()
         composeRule.waitForIdle()
         assertEquals(true, openedRememberAlways)
@@ -1722,6 +1742,113 @@ class FocalComposeUiHarnessTest {
         composeRule.onNodeWithText("Stay in Focal").performClick()
         composeRule.waitForIdle()
         assertEquals(1, stayClicks)
+    }
+
+    @Test
+    fun pageAssistantSheet_rendersCloudSummaryFollowUpsCitationPeekAndPrivateConsent() {
+        var jumpedParaId = -1
+        var askedQuestion = ""
+        var consentedOnce = false
+
+        var sheetState by mutableStateOf(
+            PageAssistantUiState(
+                pageTitle = "Statement on NIST structured-lattice PQC standards",
+                pageDomain = "cirg.org",
+                paragraphCount = 24,
+                engineLabel = "Gemma 4 31B · Free",
+                isCloud = true,
+                phase = PageAssistantUiState.Phase.READY,
+                cloudSummary = ParsedAssistantResponse(
+                    blocks = listOf(
+                        AssistantBlock(
+                            kind = AssistantBlock.Kind.TLDR,
+                            text = "CIRG advises pairing NIST lattice standards with hybrid deployments and backup schemes.",
+                            citations = listOf(1),
+                        ),
+                        AssistantBlock(AssistantBlock.Kind.HEADING, "Key points"),
+                        AssistantBlock(
+                            kind = AssistantBlock.Kind.BULLET,
+                            text = "Structured-lattice assumptions remain relatively young compared to classical schemes.",
+                            citations = listOf(3),
+                        ),
+                    ),
+                    suggestedQuestions = listOf("Which backup algorithms are suggested?"),
+                ),
+                turns = listOf(
+                    AssistantTurnUi(
+                        id = 1,
+                        question = "What is the main recommendation?",
+                        response = ParsedAssistantResponse(
+                            blocks = listOf(
+                                AssistantBlock(
+                                    kind = AssistantBlock.Kind.PARAGRAPH,
+                                    text = "Deploy hybrid key exchange rather than replacing classical primitives outright.",
+                                    citations = listOf(5),
+                                ),
+                            ),
+                            suggestedQuestions = emptyList(),
+                        ),
+                    ),
+                ),
+                suggestedQuestions = listOf("Which backup algorithms are suggested?"),
+                canAskFollowUp = true,
+                hasConnectedProvider = true,
+            ),
+        )
+
+        composeRule.setContent {
+            FocalTheme(darkGlass = true, isPrivateAperture = false) {
+                PageAssistantSheet(
+                    state = sheetState,
+                    onJumpToParagraph = { paraId ->
+                        jumpedParaId = paraId
+                        sheetState = sheetState.copy(isCollapsedForCitation = true, activeCitationParaId = paraId)
+                    },
+                    onRestoreFromCitation = {
+                        sheetState = sheetState.copy(isCollapsedForCitation = false)
+                    },
+                    onAskFollowUp = { askedQuestion = it },
+                    onRetry = {},
+                    onRetryTurn = {},
+                    onUseOnDevice = {},
+                    onConsentPrivateCloudOnce = { consentedOnce = true },
+                    onDeclinePrivateCloud = {},
+                    onOpenAiSettings = {},
+                    onOpenOpenRouterPrivacy = {},
+                    onDismissConnectPrompt = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        val assistantSnap = composeRule.captureSnapshotPng("22_page_assistant_cloud_qa.png")
+        assertTrue(assistantSnap.length() > 1_000L)
+        composeRule.onNodeWithTag("page_assistant_sheet").assertIsDisplayed()
+        composeRule.onNodeWithText("Gemma 4 31B · Free").assertIsDisplayed()
+        composeRule.onNodeWithText("TL;DR").assertIsDisplayed()
+        composeRule.onNodeWithText("What is the main recommendation?").assertIsDisplayed()
+
+        // Tapping §2 citation collapses to peek bar without losing the conversation
+        composeRule.onNodeWithText("§2").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, jumpedParaId)
+        composeRule.onNodeWithTag("assistant_citation_peek_bar").assertIsDisplayed()
+        composeRule.onNodeWithText("Back to summary").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("page_assistant_sheet").assertIsDisplayed()
+
+        // Tapping suggested follow-up chip submits question
+        composeRule.onNodeWithText("Which backup algorithms are suggested?").performClick()
+        composeRule.waitForIdle()
+        assertEquals("Which backup algorithms are suggested?", askedQuestion)
+
+        // Verify private-tab one-tap consent card
+        sheetState = sheetState.copy(privateConsentProviderLabel = "Gemini 4 Hydrogen · Free tier")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("assistant_private_send_once").performClick()
+        composeRule.waitForIdle()
+        assertTrue(consentedOnce)
     }
 
     @Test

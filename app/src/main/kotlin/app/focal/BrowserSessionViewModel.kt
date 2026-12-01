@@ -1392,16 +1392,8 @@ class BrowserSessionViewModel(
                 nowEpochMs = now,
             )
         }
-
-        if (_selectedTabId.value == tabId) {
-            val remainingInCurrentSpace = activeSpaceTabs.filter { it.id != tabId }
-            val nextInCurrentSpace = remainingInCurrentSpace.firstOrNull()?.id
-            activateTab(
-                tabId = nextInCurrentSpace,
-                candidateRegularTabs = remainingInCurrentSpace,
-                dismissOverlay = false,
-            )
-        }
+        // Preserve `_selectedTabId` on the moved tab so tapping "View" or returning from
+        // Bookmarks/Back lands on the tab the user just organized instead of an unseen old tab.
     }
 
     fun closeAllPrivateTabs(fallbackRegularTabs: List<TabMetadataEntity>) {

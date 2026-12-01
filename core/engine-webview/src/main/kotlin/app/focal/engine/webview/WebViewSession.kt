@@ -299,6 +299,8 @@ class WebViewSession internal constructor(
 
     @Volatile
     private var lastCommittedNonErrorUrl: String = ""
+    @Volatile
+    private var pageMinScaleFactor: Float = 0f
 
     @Volatile
     private var lastRequestedUrl: String = ""
@@ -985,6 +987,7 @@ class WebViewSession internal constructor(
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 if (disposed.get()) return
                 val safeUrl = url ?: view?.url.orEmpty()
+                val prevUrl = _state.value.url
                 val isErrorCommit = WebViewErrorClassifier.isInternalErrorPageUrl(safeUrl) ||
                     failedLoadGeneration.get() == navigationGeneration.get()
                 if (!isErrorCommit && safeUrl.isNotBlank() && !safeUrl.equals("about:blank", ignoreCase = true)) {
@@ -1006,6 +1009,9 @@ class WebViewSession internal constructor(
                         )
                     }
                 }
+                if (!isErrorCommit && safeUrl.isNotBlank() && safeUrl != prevUrl) {
+                    _events.tryEmit(EngineSessionEvent.NavigationCommitted(url = safeUrl, isMainFrame = true))
+                }
             }
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
@@ -1020,6 +1026,8 @@ class WebViewSession internal constructor(
                 if (!safeUrl.equals("about:blank", ignoreCase = true)) {
                     lastCommittedNonErrorUrl = safeUrl
                 }
+                pageMinScaleFactor = 0f
+                _telemetry.update { it.copy(currentScaleFactor = 1f, minScaleFactor = 1f) }
                 if (_state.value.isElementZapperActive) {
                     _state.update { it.copy(isElementZapperActive = false) }
                 }
@@ -1260,8 +1268,11 @@ class WebViewSession internal constructor(
             override fun onScaleChanged(view: WebView?, oldScale: Float, newScale: Float) {
                 if (disposed.get()) return
                 val baseScale = view?.resources?.displayMetrics?.density ?: 1f
-                val normalized = (newScale / baseScale.coerceAtLeast(0.5f)).coerceAtLeast(0.5f)
-                _telemetry.update { it.copy(currentScaleFactor = normalized) }
+                val normalized = (newScale / baseScale.coerceAtLeast(0.5f)).coerceAtLeast(0.15f)
+                val prevMin = pageMinScaleFactor
+                val nextMin = if (prevMin <= 0f) normalized else minOf(prevMin, normalized)
+                pageMinScaleFactor = nextMin
+                _telemetry.update { it.copy(currentScaleFactor = normalized, minScaleFactor = nextMin) }
             }
         }
 
@@ -2890,21 +2901,48 @@ private fun buildDocumentStartBootstrapJs(sessionToken: String): String {
 
 private const val FOCAL_INDEX_PARAGRAPHS_JS = """
 (function() {
-  const root = document.querySelector('article, main, [role="main"]') || document.body;
-  if (!root) return JSON.stringify([]);
-  const nodes = root.querySelectorAll('p, li, blockquote');
+  try {
+    document.querySelectorAll('[data-focal-para-id]').forEach(function(el) {
+      el.removeAttribute('data-focal-para-id');
+    });
+  } catch (_) {}
+  const body = document.body;
+  if (!body) return JSON.stringify([]);
+  const candidates = Array.from(document.querySelectorAll('article, main, [role="main"], .post-content, .article-body, .entry-content'));
+  let root = body;
+  let bestScore = -1;
+  candidates.forEach(function(el) {
+    const textLen = (el.innerText || '').length;
+    if (textLen < 200) return;
+    const linkLen = Array.from(el.querySelectorAll('a')).reduce(function(acc, a) {
+      return acc + (a.innerText || '').length;
+    }, 0);
+    const density = textLen > 0 ? (linkLen / textLen) : 1;
+    const score = textLen * (1 - Math.min(density, 0.85));
+    if (score > bestScore) { bestScore = score; root = el; }
+  });
+  const SKIP = 'nav, aside, footer, header nav, form, button, [role="navigation"], [role="complementary"], [aria-hidden="true"], [hidden], script, style, noscript, template, .byline, .share, .social, .related, .comments, #comments';
+  const selector = 'h1, h2, h3, h4, p, li, blockquote, pre, figcaption, dd, td';
+  const nodes = root.querySelectorAll(selector);
   const results = [];
   let nextId = 0;
-  for (let i = 0; i < nodes.length && nextId < 80; i++) {
+  let totalChars = 0;
+  const MAX_BLOCKS = 400;
+  const MAX_CHARS = 200000;
+  for (let i = 0; i < nodes.length && nextId < MAX_BLOCKS && totalChars < MAX_CHARS; i++) {
     const el = nodes[i];
+    const tag = (el.tagName || 'p').toLowerCase();
+    try {
+      if (el.closest(SKIP)) continue;
+    } catch (_) {}
+    if ((tag === 'li' || tag === 'blockquote' || tag === 'dd' || tag === 'td') && el.querySelector('p, li, blockquote, pre')) continue;
+    if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') continue;
+    const isHeading = tag.length === 2 && tag.charAt(0) === 'h';
     const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
-    if (text.length < 38) continue;
+    if (isHeading ? text.length < 3 || text.length > 200 : text.length < 24) continue;
     el.setAttribute('data-focal-para-id', String(nextId));
-    results.push({
-      id: nextId,
-      text: text,
-      tag: (el.tagName || 'p').toLowerCase()
-    });
+    results.push({ id: nextId, text: text.slice(0, 4000), tag: tag });
+    totalChars += Math.min(text.length, 4000);
     nextId++;
   }
   return JSON.stringify(results);
@@ -2929,10 +2967,17 @@ private const val FOCAL_EXTRACT_READABLE_JS = """
     }
   });
   const paras = [];
+  const SKIP = 'nav, aside, footer, form, [role="navigation"], [aria-hidden="true"], [hidden]';
   if (bestRoot) {
-    bestRoot.querySelectorAll('p, blockquote').forEach(function(p) {
-      const t = (p.innerText || '').replace(/\s+/g, ' ').trim();
-      if (t.length >= 36) paras.push(t);
+    bestRoot.querySelectorAll('h1, h2, h3, h4, p, li, blockquote').forEach(function(el) {
+      try { if (el.closest(SKIP)) return; } catch (_) {}
+      const tag = (el.tagName || 'p').toLowerCase();
+      if ((tag === 'li' || tag === 'blockquote') && el.querySelector('p, li, blockquote')) return;
+      const isHeading = tag.length === 2 && tag.charAt(0) === 'h';
+      const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
+      if (isHeading ? (t.length >= 3 && t.length <= 200) : t.length >= 30) {
+        paras.push(tag === 'li' ? ('• ' + t) : t);
+      }
     });
   }
   const bylineMeta = document.querySelector('meta[name="author"], [rel="author"], .byline, .author');

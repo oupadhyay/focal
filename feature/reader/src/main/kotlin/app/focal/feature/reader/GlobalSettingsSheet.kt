@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -86,6 +87,7 @@ import app.focal.design.FocalMotion
 import app.focal.design.FocalSheetGrabber
 import app.focal.design.FocalSwitch
 import app.focal.design.FocalTheme
+import app.focal.design.FocalToggleRow
 import app.focal.design.GestureLeaseOwner
 import app.focal.design.GestureLeaseToken
 import app.focal.design.LocalGestureLeaseController
@@ -127,12 +129,13 @@ sealed interface UpdateBannerState {
 
 /**
  * Navigation destinations inside [GlobalSettingsSheet], keeping the root Settings hub compact
- * with dedicated sub-pages for Search Engine, Appearance, Privacy & Security, and About.
+ * with dedicated sub-pages for Search Engine, Appearance, AI, Privacy & Security, and About.
  */
 enum class SettingsSubPage(val title: String) {
     Root("Settings"),
     SearchEngine("Search Engine"),
     Appearance("Appearance"),
+    Ai("AI"),
     PrivacyAndSecurity("Privacy & Security"),
     About("About"),
 }
@@ -140,10 +143,8 @@ enum class SettingsSubPage(val title: String) {
 /**
  * Global Browser Settings Smoked Glass Sheet.
  *
- * Displays a compact root hub (`Search Engine`, `Appearance`, `Privacy & Security`, `About`) that
- * transitions smoothly into dedicated sub-pages for search engine presets & custom template,
- * chrome theme / scroll-hide / external app links / per-category tab tidying, privacy controls,
- * and About + native in-app GitHub Releases self-updates.
+ * Displays a compact root hub (`Search Engine`, `Appearance`, `AI`, `Privacy & Security`, `About`)
+ * that transitions smoothly into dedicated sub-pages.
  */
 @Composable
 fun GlobalSettingsSheet(
@@ -154,12 +155,23 @@ fun GlobalSettingsSheet(
     biometricAvailable: Boolean = true,
     updateState: UpdateBannerState = UpdateBannerState.Idle,
     spaces: List<SpaceEntity> = emptyList(),
+    aiSettingsState: AiSettingsUiState = AiSettingsUiState(),
     currentSubPage: SettingsSubPage? = null,
     onSubPageChange: ((SettingsSubPage) -> Unit)? = null,
     initialSubPage: SettingsSubPage = SettingsSubPage.Root,
     onUpdateSettings: (FocalBrowserSettings) -> Unit,
     onUpdateAppTheme: (AppChromeTheme) -> Unit,
     onToggleSpaceAutoTidy: (spaceId: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onSetAiEngineModeCloud: (Boolean) -> Unit = {},
+    onSetActiveAiProvider: (String) -> Unit = {},
+    onConnectGeminiKey: (String) -> Unit = {},
+    onDisconnectGemini: () -> Unit = {},
+    onOpenGeminiKeyPage: () -> Unit = {},
+    onStartOpenRouterOAuth: () -> Unit = {},
+    onConnectOpenRouterKey: (String) -> Unit = {},
+    onDisconnectOpenRouter: () -> Unit = {},
+    onSelectOpenRouterModel: (String) -> Unit = {},
+    onOpenOpenRouterPrivacyPage: () -> Unit = {},
     onClearBrowsingData: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -326,19 +338,26 @@ fun GlobalSettingsSheet(
                         } else {
                             Box(
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(colors.inkPrimary.copy(alpha = 0.08f))
                                     .testTag("settings_subpage_back")
-                                    .clickable { navigateSubPage(SettingsSubPage.Root) },
+                                    .clickable(role = Role.Button) { navigateSubPage(SettingsSubPage.Root) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = FocalGlyphs.ArrowLeft,
-                                    contentDescription = "Back",
-                                    tint = colors.inkPrimary,
-                                    modifier = Modifier.size(16.dp),
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.inkPrimary.copy(alpha = 0.08f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = FocalGlyphs.ArrowLeft,
+                                        contentDescription = "Back",
+                                        tint = colors.inkPrimary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                         Text(
@@ -404,6 +423,7 @@ fun GlobalSettingsSheet(
                                     biometricAvailable = biometricAvailable,
                                     updateState = updateState,
                                     spaces = spaces,
+                                    aiSubtitle = aiSettingsState.summarySubtitle,
                                     onSelectPage = navigateSubPage,
                                 )
                             }
@@ -423,6 +443,22 @@ fun GlobalSettingsSheet(
                                     onUpdateSettings = onUpdateSettings,
                                     onUpdateAppTheme = onUpdateAppTheme,
                                     onToggleSpaceAutoTidy = onToggleSpaceAutoTidy,
+                                )
+                            }
+
+                            SettingsSubPage.Ai -> {
+                                AiSettingsSubPage(
+                                    state = aiSettingsState,
+                                    onSetEngineModeCloud = onSetAiEngineModeCloud,
+                                    onSetActiveProvider = onSetActiveAiProvider,
+                                    onConnectGeminiKey = onConnectGeminiKey,
+                                    onDisconnectGemini = onDisconnectGemini,
+                                    onOpenGeminiKeyPage = onOpenGeminiKeyPage,
+                                    onStartOpenRouterOAuth = onStartOpenRouterOAuth,
+                                    onConnectOpenRouterKey = onConnectOpenRouterKey,
+                                    onDisconnectOpenRouter = onDisconnectOpenRouter,
+                                    onSelectOpenRouterModel = onSelectOpenRouterModel,
+                                    onOpenOpenRouterPrivacyPage = onOpenOpenRouterPrivacyPage,
                                 )
                             }
 
@@ -468,6 +504,7 @@ private fun SettingsRootHub(
     biometricAvailable: Boolean,
     updateState: UpdateBannerState,
     spaces: List<SpaceEntity>,
+    aiSubtitle: String,
     onSelectPage: (SettingsSubPage) -> Unit,
 ) {
     val colors = FocalTheme.colors
@@ -542,6 +579,17 @@ private fun SettingsRootHub(
             showChevron = true,
             onClick = { onSelectPage(SettingsSubPage.Appearance) },
             modifier = Modifier.testTag("settings_row_appearance"),
+        )
+
+        FocalHairlineDivider()
+
+        FocalMenuRow(
+            title = SettingsSubPage.Ai.title,
+            subtitle = aiSubtitle,
+            icon = FocalGlyphs.Sparkles,
+            showChevron = true,
+            onClick = { onSelectPage(SettingsSubPage.Ai) },
+            modifier = Modifier.testTag("settings_row_ai"),
         )
 
         FocalHairlineDivider()
@@ -840,23 +888,12 @@ private fun AppearanceSubPage(
 
             FocalHairlineDivider()
 
-            FocalMenuRow(
+            FocalToggleRow(
                 title = "Hide Bar on Scroll",
-                icon = FocalGlyphs.ChevronDown,
-                onClick = {
-                    onUpdateSettings(
-                        settings.copy(
-                            fullHideBottomBarOnScroll = !settings.fullHideBottomBarOnScroll,
-                        ),
-                    )
-                },
-                trailingContent = {
-                    FocalSwitch(
-                        checked = settings.fullHideBottomBarOnScroll,
-                        onCheckedChange = { checked ->
-                            onUpdateSettings(settings.copy(fullHideBottomBarOnScroll = checked))
-                        },
-                    )
+                icon = FocalGlyphs.Sliders,
+                checked = settings.fullHideBottomBarOnScroll,
+                onCheckedChange = { checked ->
+                    onUpdateSettings(settings.copy(fullHideBottomBarOnScroll = checked))
                 },
             )
 
@@ -992,63 +1029,28 @@ private fun AppearanceSubPage(
                 spaces.forEach { space ->
                     FocalHairlineDivider()
                     val dotColor = SpaceAmbientPalette.fromKeyOrHex(space.id, space.ambientHex).dotColor
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("auto_tidy_space_row_${space.id}")
-                            .clickable {
-                                onToggleSpaceAutoTidy(space.id, !space.autoTidyEnabled)
-                            }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier.size(20.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                    FocalToggleRow(
+                        title = space.name,
+                        subtitle = if (space.autoTidyEnabled) "Tidies after 24h" else "Kept open",
+                        checked = space.autoTidyEnabled,
+                        onCheckedChange = { checked ->
+                            onToggleSpaceAutoTidy(space.id, checked)
+                        },
+                        modifier = Modifier.testTag("auto_tidy_space_row_${space.id}"),
+                        leadingContent = {
                             Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor),
-                            )
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
-                        ) {
-                            Text(
-                                text = space.name,
-                                style = typography.bodyCompact.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 15.sp,
-                                    lineHeight = 20.sp,
-                                ),
-                                color = colors.inkPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (space.autoTidyEnabled) {
-                                    "Tidies after 24h"
-                                } else {
-                                    "Kept open"
-                                },
-                                style = typography.captionMetadata,
-                                color = colors.inkSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        FocalSwitch(
-                            checked = space.autoTidyEnabled,
-                            onCheckedChange = { checked ->
-                                onToggleSpaceAutoTidy(space.id, checked)
-                            },
-                        )
-                    }
+                                modifier = Modifier.size(20.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor),
+                                )
+                            }
+                        },
+                    )
                 }
             }
         }
@@ -1065,100 +1067,108 @@ private fun PrivacyAndSecuritySubPage(
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
+    var confirmingClearData by remember { mutableStateOf(false) }
 
     FocalGroupedCard {
-        FocalMenuRow(
+        FocalToggleRow(
             title = "Global Privacy Control",
-            subtitle = "Sec-GPC: 1",
+            subtitle = "Ask sites not to sell or share your data (Sec-GPC: 1)",
             icon = FocalGlyphs.Shield,
-            onClick = {
-                onUpdateSettings(
-                    settings.copy(
-                        globalPrivacyControlEnabled = !settings.globalPrivacyControlEnabled,
-                    ),
-                )
-            },
-            trailingContent = {
-                FocalSwitch(
-                    checked = settings.globalPrivacyControlEnabled,
-                    onCheckedChange = { checked ->
-                        onUpdateSettings(settings.copy(globalPrivacyControlEnabled = checked))
-                    },
-                )
+            checked = settings.globalPrivacyControlEnabled,
+            onCheckedChange = { checked ->
+                onUpdateSettings(settings.copy(globalPrivacyControlEnabled = checked))
             },
         )
 
         FocalHairlineDivider()
 
-        FocalMenuRow(
-            title = "Lock Private Aperture",
+        FocalToggleRow(
+            title = "Lock Private Tabs",
             subtitle = if (biometricAvailable) {
-                null
+                "Require biometrics or device lock"
             } else {
                 "Requires device lock or biometrics"
             },
             icon = FocalGlyphs.Fingerprint,
+            checked = biometricAvailable && settings.biometricPrivateLockEnabled,
             enabled = biometricAvailable,
-            onClick = if (biometricAvailable) {
-                {
-                    onUpdateSettings(
-                        settings.copy(
-                            biometricPrivateLockEnabled = !settings.biometricPrivateLockEnabled,
-                        ),
-                    )
+            onCheckedChange = { checked ->
+                if (biometricAvailable) {
+                    onUpdateSettings(settings.copy(biometricPrivateLockEnabled = checked))
                 }
-            } else {
-                null
-            },
-            trailingContent = {
-                FocalSwitch(
-                    checked = biometricAvailable && settings.biometricPrivateLockEnabled,
-                    onCheckedChange = { checked ->
-                        if (biometricAvailable) {
-                            onUpdateSettings(
-                                settings.copy(biometricPrivateLockEnabled = checked),
-                            )
-                        }
-                    },
-                    modifier = Modifier.alpha(if (biometricAvailable) 1f else 0.42f),
-                )
             },
         )
 
         FocalHairlineDivider()
 
-        FocalMenuRow(
-            title = "Clear Browsing Data",
-            icon = FocalGlyphs.Trash,
-            showChevron = !showClearedConfirmation,
-            onClick = onClearBrowsingData,
-            trailingContent = if (showClearedConfirmation) {
-                {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.inkPrimary.copy(alpha = 0.08f))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = FocalGlyphs.Check,
-                            contentDescription = null,
-                            tint = colors.inkPrimary,
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Text(
-                            text = "Cleared",
-                            style = typography.controlPillLabel,
-                            color = colors.inkPrimary,
-                        )
-                    }
+        if (confirmingClearData) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("clear_browsing_data_confirm")
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Clear history, cookies, and cached site data?",
+                    style = typography.bodyCompact.copy(fontWeight = FontWeight.Medium),
+                    color = colors.inkPrimary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SettingsPillButton(
+                        label = "Cancel",
+                        active = false,
+                        onClick = { confirmingClearData = false },
+                    )
+                    SettingsPillButton(
+                        label = "Clear Data",
+                        active = true,
+                        onClick = {
+                            confirmingClearData = false
+                            onClearBrowsingData()
+                        },
+                        modifier = Modifier.testTag("clear_browsing_data_confirm_button"),
+                    )
                 }
-            } else {
-                null
-            },
-        )
+            }
+        } else {
+            FocalMenuRow(
+                title = "Clear Browsing Data",
+                subtitle = if (showClearedConfirmation) null else "History, cookies & site cache",
+                icon = FocalGlyphs.Trash,
+                showChevron = false,
+                onClick = { confirmingClearData = true },
+                trailingContent = if (showClearedConfirmation) {
+                    {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.inkPrimary.copy(alpha = 0.08f))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = FocalGlyphs.Check,
+                                contentDescription = null,
+                                tint = colors.inkPrimary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = "Cleared",
+                                style = typography.controlPillLabel,
+                                color = colors.inkPrimary,
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+            )
+        }
     }
 }
 
@@ -1627,6 +1637,7 @@ private fun SettingsPillButton(
     active: Boolean,
     enabled: Boolean = true,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
@@ -1642,11 +1653,11 @@ private fun SettingsPillButton(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(CircleShape)
             .background(bg)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(

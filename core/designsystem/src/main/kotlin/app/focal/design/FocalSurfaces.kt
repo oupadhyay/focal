@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +34,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -107,12 +109,16 @@ fun FocalHairlineDivider(
 
 /**
  * Sleek custom `44.dp x 26.dp` capsule switch replacing chunky Material3 outlined switches.
+ *
+ * Pass `onCheckedChange = null` when embedded inside [FocalToggleRow] so the row owns a single
+ * accessible `Role.Switch` toggleable target.
  */
 @Composable
 fun FocalSwitch(
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = FocalTheme.colors
     val density = LocalDensity.current
@@ -145,17 +151,25 @@ fun FocalSwitch(
         label = "FocalSwitchOffset",
     )
 
+    val interactionModifier = if (onCheckedChange != null) {
+        Modifier.toggleable(
+            value = checked,
+            enabled = enabled,
+            role = Role.Switch,
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onValueChange = onCheckedChange,
+        )
+    } else {
+        Modifier.clearAndSetSemantics {}
+    }
+
     Box(
         modifier = modifier
             .size(width = 44.dp, height = 26.dp)
             .clip(CircleShape)
             .drawBehind { drawRect(trackColorState.value) }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Switch,
-                onClick = { onCheckedChange(!checked) },
-            ),
+            .then(interactionModifier),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
@@ -167,6 +181,96 @@ fun FocalSwitch(
                 .size(22.dp)
                 .clip(CircleShape)
                 .drawBehind { drawRect(thumbColorState.value) },
+        )
+    }
+}
+
+/**
+ * Unified accessible toggle row combining a [FocalMenuRow]-styled layout with a visual-only
+ * [FocalSwitch], exposing a single `Role.Switch` toggleable node to TalkBack and Switch Access.
+ */
+@Composable
+fun FocalToggleRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    icon: ImageVector? = null,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    leadingContent: (@Composable () -> Unit)? = null,
+) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+    val primaryInk = if (enabled) colors.inkPrimary else colors.inkFaint
+    val iconTint = if (enabled) colors.inkSecondary else colors.inkFaint
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when {
+            leadingContent != null -> {
+                leadingContent()
+                Spacer(Modifier.width(14.dp))
+            }
+            icon != null -> {
+                Box(
+                    modifier = Modifier.size(20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                Spacer(Modifier.width(14.dp))
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = typography.bodyCompact.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                ),
+                color = primaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = typography.captionMetadata,
+                    color = colors.inkSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Spacer(Modifier.width(12.dp))
+        FocalSwitch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+            modifier = Modifier.graphicsLayer { alpha = if (enabled) 1f else 0.42f },
         )
     }
 }

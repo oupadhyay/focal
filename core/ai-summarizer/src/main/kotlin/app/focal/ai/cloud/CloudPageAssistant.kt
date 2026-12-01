@@ -1,0 +1,317 @@
+package app.focal.ai.cloud
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+
+/** A completed exchange in the follow-up thread. */
+data class AssistantChatTurn(
+    val question: String,
+    val answer: String,
+)
+
+/** Why a cloud request failed, mapped to calm, actionable copy. */
+sealed class CloudAssistantError(val userMessage: String) {
+    data object InvalidKey : CloudAssistantError("Key was rejected. Reconnect in Settings › AI.")
+    data object RateLimited : CloudAssistantError("Free quota reached for now. Try again in a minute or switch provider.")
+    data object PaidModelBlocked : CloudAssistantError("Focal only uses free models and refused a paid request.")
+    data object Offline : CloudAssistantError("You're offline. Showing the on-device summary.")
+    data object Timeout : CloudAssistantError("The model took too long to respond.")
+    data object EmptyResponse : CloudAssistantError("The model returned an empty answer.")
+    data object PrivacyPolicyRequired : CloudAssistantError(
+        "OpenRouter needs free-model data sharing enabled at openrouter.ai/settings/privacy.",
+    )
+    data class Server(val status: Int, val detail: String?) : CloudAssistantError(
+        detail?.takeIf { it.isNotBlank() }?.let { "Provider error ($status): ${it.take(140)}" }
+            ?: "Provider error ($status). Try again shortly.",
+    )
+}
+
+class CloudAssistantException(val error: CloudAssistantError) : Exception(error.userMessage)
+
+/**
+ * Streams grounded page summaries and multi-turn follow-up answers from a free cloud model over
+ * the OpenAI-compatible Chat Completions protocol (Gemini API & OpenRouter).
+ *
+ * Free-only guarantees enforced here (in addition to the settings UI):
+ * - OpenRouter requests are refused unless the model id ends in `:free`, and every request carries
+ *   `provider.max_price = {prompt: 0, completion: 0}` so OpenRouter can never route to a paid endpoint.
+ * - Gemini requests are restricted to free-tier models in [CloudAiCatalog.geminiModels].
+ */
+class CloudPageAssistant(
+    private val transport: CloudHttpTransport = UrlConnectionCloudTransport(),
+    private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
+    private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
+) {
+
+    companion object {
+        const val APP_REFERER = "https://github.com/oupadhyay/focal"
+        const val APP_TITLE = "Focal Browser"
+
+        internal const val SYSTEM_PROMPT = """You are Focal's reading assistant inside a web browser. You help the user understand the web page they are currently reading.
+The page is provided as numbered blocks like [p12]. Ground everything in the page: after each claim, cite the supporting block ids in square brackets, e.g. [p3] or [p3][p8]. Never invent block ids.
+Be concrete and faithful: keep key numbers, names, dates, definitions, and caveats; explain jargon briefly in plain words. Do not add opinions. If the page does not cover something, say so plainly.
+Reply in the same language as the page. Use short sentences. No preamble."""
+
+        internal const val SUMMARY_INSTRUCTION = """Summarize the page for a busy reader using exactly this format:
+
+TL;DR: <one or two sentences capturing the main point> [pN]
+
+## Key points
+- <3 to 6 specific points, most important first> [pN]
+
+## Context
+- <1 to 3 points on caveats, implications, or what is uncertain> [pN]
+
+## Ask next
+? <a follow-up question a curious reader would ask about this page>
+? <another>
+? <another>
+
+Rules: every bullet ends with citations; omit the Context section if it adds nothing; exactly 3 "Ask next" questions, each under 12 words."""
+
+        internal const val FOLLOW_UP_INSTRUCTION = """Answer my question about the page. Start with the direct answer, then add brief supporting detail (short paragraphs or "- " bullets). Cite blocks like [p4] after each claim. If the page does not answer it, say "The page doesn't say." and, only if helpful, add one line of general background clearly labeled "Background:" without citations.
+After the answer, add one line starting with "? " suggesting a natural next question."""
+
+        private const val SUMMARY_MAX_TOKENS = 1_400
+        private const val ANSWER_MAX_TOKENS = 1_100
+    }
+
+    /** Streams a structured summary. [onPartialText] receives the accumulated text so far. */
+    suspend fun summarize(
+        target: CloudAiTarget,
+        page: PageContext,
+        onPartialText: (String) -> Unit,
+    ): String = streamChat(
+        target = target,
+        messages = buildSummaryMessages(page),
+        maxTokens = SUMMARY_MAX_TOKENS,
+        onPartialText = onPartialText,
+    )
+
+    /** Streams an answer to [question] with the page, summary, and prior turns as context. */
+    suspend fun askFollowUp(
+        target: CloudAiTarget,
+        page: PageContext,
+        summaryText: String?,
+        history: List<AssistantChatTurn>,
+        question: String,
+        onPartialText: (String) -> Unit,
+    ): String = streamChat(
+        target = target,
+        messages = buildFollowUpMessages(page, summaryText, history, question),
+        maxTokens = ANSWER_MAX_TOKENS,
+        onPartialText = onPartialText,
+    )
+
+    internal fun buildSummaryMessages(page: PageContext): JsonArray = buildJsonArray {
+        add(message("system", SYSTEM_PROMPT))
+        add(message("user", pagePreamble(page) + "\n\n" + SUMMARY_INSTRUCTION))
+    }
+
+    internal fun buildFollowUpMessages(
+        page: PageContext,
+        summaryText: String?,
+        history: List<AssistantChatTurn>,
+        question: String,
+    ): JsonArray = buildJsonArray {
+        add(message("system", SYSTEM_PROMPT))
+        // Static page prefix first so providers with implicit prefix caching reuse it across turns.
+        add(message("user", pagePreamble(page) + "\n\nI'll ask questions about this page."))
+        add(
+            message(
+                "assistant",
+                summaryText?.takeIf { it.isNotBlank() }?.take(6_000)
+                    ?: "Understood. Ask me anything about this page.",
+            ),
+        )
+        // Keep the thread bounded: the last 6 exchanges are plenty for reading Q&A.
+        history.takeLast(6).forEach { turn ->
+            add(message("user", turn.question.take(2_000)))
+            add(message("assistant", turn.answer.take(4_000)))
+        }
+        add(message("user", question.trim().take(2_000) + "\n\n" + FOLLOW_UP_INSTRUCTION))
+    }
+
+    internal fun buildRequestBody(target: CloudAiTarget, messages: JsonArray, maxTokens: Int): String {
+        enforceFreeOnly(target)
+        val body = buildJsonObject {
+            put("model", target.model.modelId)
+            put("messages", messages)
+            put("stream", true)
+            put("temperature", 0.3)
+            put("max_tokens", maxTokens)
+            when (target.provider) {
+                CloudAiProvider.OPENROUTER -> {
+                    putJsonObject("provider") {
+                        putJsonObject("max_price") {
+                            put("prompt", 0)
+                            put("completion", 0)
+                        }
+                        put("allow_fallbacks", true)
+                    }
+                }
+                CloudAiProvider.GEMINI -> {
+                    // Low thinking keeps answers snappy and well inside free-tier token quotas.
+                    put("reasoning_effort", "low")
+                }
+            }
+        }
+        return body.toString()
+    }
+
+    internal fun headersFor(target: CloudAiTarget): Map<String, String> = buildMap {
+        put("Authorization", "Bearer ${target.apiKey}")
+        if (target.provider == CloudAiProvider.OPENROUTER) {
+            put("HTTP-Referer", APP_REFERER)
+            put("X-Title", APP_TITLE)
+        }
+    }
+
+    private fun enforceFreeOnly(target: CloudAiTarget) {
+        val allowed = when (target.provider) {
+            CloudAiProvider.OPENROUTER -> CloudAiCatalog.isFreeOpenRouterModelId(target.model.modelId)
+            CloudAiProvider.GEMINI -> CloudAiCatalog.isAllowedGeminiModelId(target.model.modelId)
+        }
+        if (!allowed) throw CloudAssistantException(CloudAssistantError.PaidModelBlocked)
+    }
+
+    private suspend fun streamChat(
+        target: CloudAiTarget,
+        messages: JsonArray,
+        maxTokens: Int,
+        onPartialText: (String) -> Unit,
+    ): String = withContext(ioDispatcher) {
+        val body = buildRequestBody(target, messages, maxTokens)
+        val headers = headersFor(target)
+        val accumulated = StringBuilder()
+        var streamError: CloudAssistantError? = null
+        val ctx = currentCoroutineContext()
+
+        val response = try {
+            transport.postStreaming(
+                url = target.provider.chatCompletionsUrl,
+                headers = headers,
+                jsonBody = body,
+                isCancelled = { !ctx.isActive },
+            ) { line ->
+                val delta = parseSseLine(line)
+                when (delta) {
+                    is SseDelta.Text -> {
+                        accumulated.append(delta.text)
+                        val snapshot = accumulated.toString()
+                        onPartialText(snapshot)
+                    }
+                    is SseDelta.Error -> streamError = delta.error
+                    SseDelta.None -> Unit
+                }
+            }
+        } catch (e: SocketTimeoutException) {
+            throw CloudAssistantException(CloudAssistantError.Timeout)
+        } catch (e: UnknownHostException) {
+            throw CloudAssistantException(CloudAssistantError.Offline)
+        } catch (e: IOException) {
+            ctx.ensureActive()
+            if (accumulated.isNotEmpty()) {
+                // Mid-stream drop: keep what we have rather than discarding a useful partial answer.
+                return@withContext accumulated.toString()
+            }
+            throw CloudAssistantException(CloudAssistantError.Offline)
+        }
+        ctx.ensureActive()
+
+        if (!response.isSuccess) {
+            throw CloudAssistantException(mapHttpError(response.status, response.body))
+        }
+        streamError?.let { if (accumulated.isEmpty()) throw CloudAssistantException(it) }
+        val text = accumulated.toString().trim()
+        if (text.isEmpty()) throw CloudAssistantException(CloudAssistantError.EmptyResponse)
+        text
+    }
+
+    internal sealed interface SseDelta {
+        data class Text(val text: String) : SseDelta
+        data class Error(val error: CloudAssistantError) : SseDelta
+        data object None : SseDelta
+    }
+
+    internal fun parseSseLine(rawLine: String): SseDelta {
+        val line = rawLine.trim()
+        if (line.isEmpty() || line.startsWith(":")) return SseDelta.None
+        if (!line.startsWith("data:")) return SseDelta.None
+        val payload = line.removePrefix("data:").trim()
+        if (payload == "[DONE]" || payload.isEmpty()) return SseDelta.None
+        val obj = try {
+            json.parseToJsonElement(payload) as? JsonObject
+        } catch (_: Exception) {
+            null
+        } ?: return SseDelta.None
+
+        (obj["error"] as? JsonObject)?.let { err ->
+            val code = (err["code"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 500
+            val message = (err["message"] as? JsonPrimitive)?.contentOrNull
+            return SseDelta.Error(mapHttpError(code, message.orEmpty()))
+        }
+
+        val choices = obj["choices"] as? JsonArray ?: return SseDelta.None
+        val first = choices.firstOrNull() as? JsonObject ?: return SseDelta.None
+        val delta = (first["delta"] as? JsonObject) ?: (first["message"] as? JsonObject) ?: return SseDelta.None
+        val content = (delta["content"] as? JsonPrimitive)?.contentOrNull
+        return if (content.isNullOrEmpty()) SseDelta.None else SseDelta.Text(content)
+    }
+
+    internal fun mapHttpError(status: Int, body: String): CloudAssistantError {
+        val detail = extractErrorMessage(body)
+        val lowered = detail.orEmpty().lowercase()
+        return when {
+            status == 401 || status == 403 -> CloudAssistantError.InvalidKey
+            status == 400 && ("api key" in lowered || "api_key" in lowered) -> CloudAssistantError.InvalidKey
+            status == 429 -> CloudAssistantError.RateLimited
+            status == 402 -> CloudAssistantError.PaidModelBlocked
+            status == 404 && ("data policy" in lowered || "privacy" in lowered) ->
+                CloudAssistantError.PrivacyPolicyRequired
+            "resource_exhausted" in lowered || "quota" in lowered -> CloudAssistantError.RateLimited
+            else -> CloudAssistantError.Server(status, detail)
+        }
+    }
+
+    private fun extractErrorMessage(body: String): String? {
+        if (body.isBlank()) return null
+        return try {
+            val root = json.parseToJsonElement(body)
+            val element = if (root is JsonArray) root.firstOrNull() else root
+            val err = element?.jsonObject?.get("error")
+            when (err) {
+                is JsonObject -> err["message"]?.jsonPrimitive?.contentOrNull
+                is JsonPrimitive -> err.contentOrNull
+                else -> element?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+            }
+        } catch (_: Exception) {
+            body.take(160)
+        }
+    }
+
+    private fun pagePreamble(page: PageContext): String =
+        "Here is the page I'm reading:\n\n" + PageContextFormatter.format(page)
+
+    private fun message(role: String, content: String): JsonObject = buildJsonObject {
+        put("role", role)
+        put("content", content)
+    }
+}

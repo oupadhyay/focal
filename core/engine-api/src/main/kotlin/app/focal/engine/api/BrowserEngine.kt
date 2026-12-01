@@ -126,6 +126,7 @@ data class EngineSessionState(
 data class EngineTelemetryState(
     val loadProgress: Int = 0,
     val currentScaleFactor: Float = 1.0f,
+    val minScaleFactor: Float = 1.0f,
     val blockedTrackersInSession: Long = 0L,
 )
 

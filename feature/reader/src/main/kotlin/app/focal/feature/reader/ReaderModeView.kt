@@ -47,6 +47,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +68,7 @@ import app.focal.design.FocalMenuRow
 import app.focal.design.FocalSheetGrabber
 import app.focal.design.FocalSwitch
 import app.focal.design.FocalTheme
+import app.focal.design.FocalToggleRow
 import app.focal.design.ReaderPaperPalette
 import app.focal.design.ReaderPaperThemeColors
 import app.focal.design.SiteFavicon
@@ -226,23 +232,34 @@ fun ReaderModeView(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     ReaderPaperPalette.All.forEach { swatch ->
                         val active = swatch.id == selectedTheme.id
                         Box(
                             modifier = Modifier
-                                .size(26.dp)
+                                .size(40.dp)
                                 .clip(CircleShape)
-                                .background(swatch.background)
-                                .border(
-                                    width = if (active) 2.dp else 0.75.dp,
-                                    color = if (active) selectedTheme.primaryInk else selectedTheme.divider,
-                                    shape = CircleShape,
-                                )
-                                .clickable {
+                                .semantics {
+                                    contentDescription = "${swatch.label} theme"
+                                    selected = active
+                                }
+                                .clickable(role = Role.RadioButton) {
                                     emitUpdatedPreferences(swatch, useSerif, fontSizeSp, lineHeightRatio)
                                 },
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch.background)
+                                    .border(
+                                        width = if (active) 2.dp else 0.75.dp,
+                                        color = if (active) selectedTheme.primaryInk else selectedTheme.divider,
+                                        shape = CircleShape,
+                                    ),
+                            )
+                        }
                     }
                 }
 
@@ -401,6 +418,7 @@ fun PageMenuAndSiteOverridesSheet(
     onSaveBookmark: () -> Unit,
     onOpenBookmarks: () -> Unit = {},
     onOpenReaderMode: () -> Unit,
+    onSummarizePage: () -> Unit = {},
     onTranslatePage: () -> Unit = {},
     onFindInPage: () -> Unit = {},
     onToggleElementZapper: () -> Unit = {},
@@ -685,34 +703,23 @@ fun PageMenuAndSiteOverridesSheet(
                                     onClick = onTranslatePage,
                                 )
                                 FocalHairlineDivider()
-                                FocalMenuRow(
+                                FocalToggleRow(
                                     title = "Desktop Site",
                                     icon = FocalGlyphs.Desktop,
-                                    onClick = {
-                                        onUpdateSiteOverrides(
-                                            overrides.copy(desktopSite = !overrides.desktopSite),
-                                        )
-                                    },
-                                    trailingContent = {
-                                        FocalSwitch(
-                                            checked = overrides.desktopSite,
-                                            onCheckedChange = {
-                                                onUpdateSiteOverrides(overrides.copy(desktopSite = it))
-                                            },
-                                        )
+                                    checked = overrides.desktopSite,
+                                    onCheckedChange = {
+                                        onUpdateSiteOverrides(overrides.copy(desktopSite = it))
                                     },
                                 )
                                 FocalHairlineDivider()
                                 FocalMenuRow(
-                                    title = "Site Settings",
-                                    icon = FocalGlyphs.Shield,
-                                    trailingLabel = if (blockedCountInTab > 0) {
-                                        "$blockedCountInTab blocked"
-                                    } else {
-                                        null
-                                    },
+                                    title = "Summarize Page",
+                                    subtitle = "or pinch in",
+                                    icon = FocalGlyphs.Sparkles,
+                                    enabled = hasActivePage,
                                     showChevron = true,
-                                    onClick = { activeTab = PageMenuTab.SITE_OVERRIDES },
+                                    onClick = onSummarizePage,
+                                    modifier = Modifier.testTag("page_menu_summarize_row"),
                                 )
                             }
 
@@ -771,122 +778,75 @@ fun PageMenuAndSiteOverridesSheet(
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            // Grouped Live Per-Site Settings Card (Zero Jargon Subtitles, Sleek Custom Switches)
+                            // Grouped Live Per-Site Settings Card (Accessible unified toggle rows)
                             FocalGroupedCard {
-                                FocalMenuRow(
+                                FocalToggleRow(
                                     title = "Block Ads & Trackers",
+                                    subtitle = if (blockedCountInTab > 0) "$blockedCountInTab blocked on this page" else null,
                                     icon = FocalGlyphs.Shield,
-                                    trailingLabel = if (blockedCountInTab > 0) {
-                                        "$blockedCountInTab"
-                                    } else {
-                                        null
-                                    },
-                                    onClick = {
-                                        onUpdateSiteOverrides(
-                                            overrides.copy(blockAdsAndTrackers = !overrides.blockAdsAndTrackers),
-                                        )
-                                    },
-                                    trailingContent = {
-                                        FocalSwitch(
-                                            checked = overrides.blockAdsAndTrackers,
-                                            onCheckedChange = {
-                                                onUpdateSiteOverrides(overrides.copy(blockAdsAndTrackers = it))
-                                            },
-                                        )
+                                    checked = overrides.blockAdsAndTrackers,
+                                    onCheckedChange = {
+                                        onUpdateSiteOverrides(overrides.copy(blockAdsAndTrackers = it))
                                     },
                                 )
                                 FocalHairlineDivider()
-                                FocalMenuRow(
+                                FocalToggleRow(
                                     title = "Dark Web Pages",
                                     icon = FocalGlyphs.Moon,
-                                    onClick = {
-                                        onUpdateSiteOverrides(
-                                            overrides.copy(forceDarkWebSurface = !overrides.forceDarkWebSurface),
-                                        )
-                                    },
-                                    trailingContent = {
-                                        FocalSwitch(
-                                            checked = overrides.forceDarkWebSurface,
-                                            onCheckedChange = {
-                                                onUpdateSiteOverrides(overrides.copy(forceDarkWebSurface = it))
-                                            },
-                                        )
+                                    checked = overrides.forceDarkWebSurface,
+                                    onCheckedChange = {
+                                        onUpdateSiteOverrides(overrides.copy(forceDarkWebSurface = it))
                                     },
                                 )
                                 FocalHairlineDivider()
-                                FocalMenuRow(
+                                FocalToggleRow(
                                     title = "Editorial Fonts",
                                     icon = FocalGlyphs.Typography,
-                                    onClick = {
-                                        onUpdateSiteOverrides(
-                                            overrides.copy(overridePublisherFonts = !overrides.overridePublisherFonts),
-                                        )
-                                    },
-                                    trailingContent = {
-                                        FocalSwitch(
-                                            checked = overrides.overridePublisherFonts,
-                                            onCheckedChange = {
-                                                onUpdateSiteOverrides(overrides.copy(overridePublisherFonts = it))
-                                            },
-                                        )
+                                    checked = overrides.overridePublisherFonts,
+                                    onCheckedChange = {
+                                        onUpdateSiteOverrides(overrides.copy(overridePublisherFonts = it))
                                     },
                                 )
                                 FocalHairlineDivider()
-                                FocalMenuRow(
+                                FocalToggleRow(
                                     title = "Auto Reader Mode",
                                     icon = FocalGlyphs.Reader,
-                                    onClick = {
-                                        onUpdateSiteOverrides(
-                                            overrides.copy(autoReaderMode = !overrides.autoReaderMode),
-                                        )
-                                    },
-                                    trailingContent = {
-                                        FocalSwitch(
-                                            checked = overrides.autoReaderMode,
-                                            onCheckedChange = {
-                                                onUpdateSiteOverrides(overrides.copy(autoReaderMode = it))
-                                            },
-                                        )
+                                    checked = overrides.autoReaderMode,
+                                    onCheckedChange = {
+                                        onUpdateSiteOverrides(overrides.copy(autoReaderMode = it))
                                     },
                                 )
                                 FocalHairlineDivider()
-                                FocalMenuRow(
+                                FocalToggleRow(
                                     title = "JavaScript",
                                     icon = FocalGlyphs.Code,
-                                    onClick = {
-                                        onUpdateSiteOverrides(
-                                            overrides.copy(javascriptEnabled = !overrides.javascriptEnabled),
-                                        )
-                                    },
-                                    trailingContent = {
-                                        FocalSwitch(
-                                            checked = overrides.javascriptEnabled,
-                                            onCheckedChange = {
-                                                onUpdateSiteOverrides(overrides.copy(javascriptEnabled = it))
-                                            },
-                                        )
+                                    checked = overrides.javascriptEnabled,
+                                    onCheckedChange = {
+                                        onUpdateSiteOverrides(overrides.copy(javascriptEnabled = it))
                                     },
                                 )
                                 FocalHairlineDivider()
+                                val zoomPresets = remember { listOf(85, 90, 100, 110, 125, 150) }
                                 FocalMenuRow(
                                     title = "Page Zoom",
-                                    icon = FocalGlyphs.Search,
+                                    icon = FocalGlyphs.Typography,
                                     trailingContent = {
                                         Row(
                                             modifier = Modifier
                                                 .clip(CircleShape)
                                                 .background(colors.inkPrimary.copy(alpha = 0.08f))
-                                                .padding(horizontal = 4.dp, vertical = 3.dp),
+                                                .padding(horizontal = 2.dp, vertical = 2.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(26.dp)
+                                                    .size(40.dp)
                                                     .clip(CircleShape)
-                                                    .clickable {
-                                                        val next = (overrides.pageZoomPercent - 10).coerceIn(85, 150)
-                                                        onUpdateSiteOverrides(overrides.copy(pageZoomPercent = next))
+                                                    .clickable(role = Role.Button) {
+                                                        val prev = zoomPresets.lastOrNull { it < overrides.pageZoomPercent }
+                                                            ?: zoomPresets.first()
+                                                        onUpdateSiteOverrides(overrides.copy(pageZoomPercent = prev))
                                                     },
                                                 contentAlignment = Alignment.Center,
                                             ) {
@@ -897,17 +857,31 @@ fun PageMenuAndSiteOverridesSheet(
                                                     modifier = Modifier.size(14.dp),
                                                 )
                                             }
-                                            Text(
-                                                text = "${overrides.pageZoomPercent}%",
-                                                style = typography.tabBadgeNumeral,
-                                                color = colors.inkPrimary,
-                                            )
                                             Box(
                                                 modifier = Modifier
-                                                    .size(26.dp)
                                                     .clip(CircleShape)
-                                                    .clickable {
-                                                        val next = (overrides.pageZoomPercent + 10).coerceIn(85, 150)
+                                                    .clickable(
+                                                        role = Role.Button,
+                                                        onClickLabel = "Reset zoom to 100%",
+                                                    ) {
+                                                        onUpdateSiteOverrides(overrides.copy(pageZoomPercent = 100))
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = "${overrides.pageZoomPercent}%",
+                                                    style = typography.tabBadgeNumeral,
+                                                    color = colors.inkPrimary,
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable(role = Role.Button) {
+                                                        val next = zoomPresets.firstOrNull { it > overrides.pageZoomPercent }
+                                                            ?: zoomPresets.last()
                                                         onUpdateSiteOverrides(overrides.copy(pageZoomPercent = next))
                                                     },
                                                 contentAlignment = Alignment.Center,
@@ -1041,9 +1015,9 @@ private fun HeaderIconButton(
     val colors = FocalTheme.colors
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(44.dp)
             .clip(CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

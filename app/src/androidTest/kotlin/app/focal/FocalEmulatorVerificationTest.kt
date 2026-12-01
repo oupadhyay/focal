@@ -38,6 +38,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.io.FileOutputStream
+import org.junit.FixMethodOrder
+import org.junit.runners.MethodSorters
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -59,6 +61,9 @@ import java.util.concurrent.atomic.AtomicReference
  * Captures full-window SurfaceFlinger screenshots (including live WebView and soft IME) to
  * `/sdcard/Android/data/app.focal/files/emulator-shots/` for visual inspection.
  */
+// Deterministic order: the end-to-end flow asserts on a fresh tab set, so the network-error test
+// (which persists an unreachable tab to Room) must run after it rather than in JUnit's hash order.
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
 @RunWith(AndroidJUnit4::class)
 class FocalEmulatorVerificationTest {
 
@@ -465,6 +470,7 @@ class FocalEmulatorVerificationTest {
         }
         composeRule.onNodeWithText("Search Engine").assertIsDisplayed()
         composeRule.onNodeWithText("Appearance").assertIsDisplayed()
+        composeRule.onNodeWithText("AI").assertIsDisplayed()
         composeRule.onNodeWithText("Privacy & Security").assertIsDisplayed()
         composeRule.onNodeWithText("About").assertIsDisplayed()
         SystemClock.sleep(300L)
@@ -482,6 +488,25 @@ class FocalEmulatorVerificationTest {
         captureEmulatorScreenshot("07f2_emulator_settings_appearance.png")
 
         // First Back pops Appearance sub-page back to Root Settings hub
+        composeRule.runOnIdle {
+            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        }
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithText("Search Engine").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Search Engine").assertIsDisplayed()
+
+        // Drill into AI sub-page to verify free Gemini 4 Hydrogen & OpenRouter Gemma 4 31B UI
+        composeRule.onNodeWithText("AI").performClick()
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithText("Gemini 4 Hydrogen").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Gemini 4 Hydrogen").assertIsDisplayed()
+        composeRule.onNodeWithText("Sign in with OpenRouter").assertIsDisplayed()
+        SystemClock.sleep(300L)
+        captureEmulatorScreenshot("07f3_emulator_settings_ai.png")
+
+        // Back pops AI sub-page back to Root Settings hub
         composeRule.runOnIdle {
             composeRule.activity.onBackPressedDispatcher.onBackPressed()
         }

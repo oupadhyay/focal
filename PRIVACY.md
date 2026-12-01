@@ -1,6 +1,6 @@
 # Focal Browser — Privacy Policy & Network Manifest
 
-**Last Updated:** 2026-11-26
+**Last Updated:** 2026-12-01
 
 Focal is built to be **private by architecture**, not just by policy. There are no user accounts, no analytics SDKs, no crash-reporting SDKs, no advertising IDs, and no telemetry endpoints operated by Focal.
 
@@ -10,11 +10,11 @@ Every outbound network connection Focal can make is documented below and verifia
 
 ## 1. Zero-Collection Guarantees
 
-- **No accounts or sign-in required**: Browsing, Spaces, bookmarks, adblocking, reader mode, summarization, and even cross-device desktop sync (`Focal Bridge`) work without creating an account or providing an email address.
+- **No accounts or sign-in required**: Browsing, Spaces, bookmarks, adblocking, reader mode, on-device summarization, and even cross-device desktop sync (`Focal Bridge`) work without creating an account or providing an email address.
 - **No telemetry, analytics, or crash reporters**: Focal contains zero Firebase Analytics, Sentry, Crashlytics, Mixpanel, or telemetry beacons.
 - **No Google SafeBrowsing lookups**: Android WebView SafeBrowsing (`android.webkit.WebView.EnableSafeBrowsing`) is explicitly disabled in [`AndroidManifest.xml`](app/src/main/AndroidManifest.xml) and [`WarmWebViewPool.kt`](core/engine-webview/src/main/kotlin/app/focal/engine/webview/WarmWebViewPool.kt); ad/tracker blocking runs 100% locally via Rust [`adblock-rust`](core/adblock-rust/).
 - **Global Privacy Control (`Sec-GPC: 1`) enabled by default**: Focal signals `Sec-GPC: 1` (HTTP header & `navigator.globalPrivacyControl`) to websites you visit; configurable in **Settings → Privacy & Security**.
-- **On-device AI summarization & inline answers**: Pinch-to-Summarize, unit/currency/math/date evaluations (`InlineFieldEvaluator`), and local bookmark/history search suggestions run strictly on your phone. Page text is never uploaded to a Focal server.
+- **On-device AI summarization & inline answers by default**: Pinch-to-Summarize, unit/currency/math/date evaluations (`InlineFieldEvaluator`), and local bookmark/history search suggestions run strictly on your phone out of the box. Page text is never uploaded to a Focal server. Optional cloud AI (Google Gemini free tier or OpenRouter `:free` models) only runs if you explicitly connect your own key in **Settings → AI**.
 
 ---
 
@@ -26,9 +26,10 @@ Focal initiates network traffic **only** for the following purposes:
 | :--- | :--- | :--- | :--- | :--- |
 | **Web Browsing** | Websites you navigate to | When you enter a URL, tap a link, or open a bookmark | Isolated Chromium ephemeral profile (`focal_ephemeral`) | Standard browsing + per-site overrides & JS/Adblock toggles |
 | **Web Search** | Your chosen search engine (default: **DuckDuckGo**; presets: Google, Google AI, Kagi, Brave, Perplexity, Custom) | Only when you submit a search query (never keystroke-by-keystroke remote autocomplete) | Same selected search engine; zero local history saved | 1-tap switcher in Search Bar or **Settings → Search Engine** |
-| **In-App Update Checks & Downloads** | `https://api.github.com/repos/oupadhyay/focal/releases/latest` & GitHub Release HTTPS assets | Quietly at most once every 24 hours (deferred after launch) or manually via **Settings → Check for Updates** | **Strictly disabled** (never checks inside Private Aperture) | Toggle **Settings → Auto-Check for Updates** OFF for 100% manual-only checks |
+| **In-App Update Checks & Downloads** | `https://api.github.com/repos/oupadhyay/focal/releases/latest` & GitHub Release HTTPS assets | Quietly at most once every 24 hours (deferred after launch) or manually via **Settings → About** | **Strictly disabled** (never checks inside Private Aperture) | Toggle **Settings → About → Auto-Check for Updates** OFF for 100% manual-only checks |
 | **Site Favicons** | Site `/favicon.ico` or `apple-touch-icon` directly from the visited origin | Only when a domain has no built-in vector mark and no cached icon | Cached strictly in-memory only; never written to disk | Cached locally in app cache; cleared on Clear Browsing Data |
 | **On-Device Page Translation Models** | Google ML Kit model CDN (via `com.google.mlkit:translate`) | **Only** when you explicitly tap **Translate Page** in the `···` menu and a language pack is not yet on disk | Translation runs locally once the model is downloaded | Completely unused unless you invoke Translate Page |
+| **Opt-In Cloud AI Summaries & Follow-Up Q&A** | `https://generativelanguage.googleapis.com` (Gemini 4 Hydrogen free tier) or `https://openrouter.ai` (`:free` models only, `max_price = 0`) | **Only** after you explicitly connect your own key in **Settings → AI** AND invoke **Summarize Page** / Pinch-to-Summarize or ask a follow-up question | **Always summarizes on-device first** and asks for explicit one-tap per-page consent before sending any private page text; never remembered across pages | Switch to **On-device only** or disconnect keys anytime in **Settings → AI** |
 | **E2EE Desktop Continuity (`Focal Bridge`)** | Your configured `wss://` / `https://` Sync Relay | **Only** after explicit QR pairing + 4-part SAS verification | **Strictly excluded** — Private Aperture tabs are never synced | Unpair anytime; relay sees only `AES-256-GCM` ciphertext |
 
 ---
@@ -40,8 +41,9 @@ When Private Aperture (`◎`) is active:
 - **Zero SQLite writes**: Visited URLs, tab metadata, browsing history, and per-origin overrides are kept strictly in RAM and never written to Room (`FocalDatabase`).
 - **Zero disk caches**: Tab preview thumbnails and favicons are never persisted to disk, and speculative URL prefetching is disabled.
 - **Zero background update checks**: Daily update checks are skipped while in Private Aperture.
-- **Explicit confirmation before external app handoff**: Even if **Settings → Open Links in Apps** is set to **Always**, Private Aperture always asks before leaving private browsing to open a link in another Android app.
-- **Optional Biometric Lock**: Enable **Settings → Lock Private Aperture** to require device biometrics/PIN before switching into Private Aperture.
+- **Explicit confirmation before external app handoff**: Even if **Settings → Appearance → Open Links in Apps** is set to **Always**, Private Aperture always asks before leaving private browsing to open a link in another Android app.
+- **Explicit per-page confirmation before Cloud AI**: Even if a free cloud AI provider is connected, Private Aperture summarizes on-device first and requires one-tap confirmation per page before sending page text to the provider.
+- **Optional Biometric Lock**: Enable **Settings → Privacy & Security → Lock Private Tabs** to require device biometrics/PIN before switching into Private Aperture.
 - Closing a Private Aperture tab or exiting Private Aperture immediately destroys its in-memory session and ephemeral WebView state.
 
 ---
@@ -51,11 +53,11 @@ When Private Aperture (`◎`) is active:
 All personal browsing state remains strictly on your device inside Focal's private Android app sandbox (`android:allowBackup="false"` prevents automatic cloud backups):
 
 - **Room SQLite (`focal_browser.db`)**: Active/archived non-private tabs, Spaces, bookmarks/quick pins, local browsing history, download metadata, and per-site settings (adblock exceptions, zapped CSS selectors, reader preferences, force-dark/zoom).
-- **SharedPreferences**: Selected search engine, theme mode, scroll-hide preference, external app links preference (`Ask` / `Always` / `Never`), GPC toggle, biometric lock preference, auto-update toggle, last update-check timestamp, last dismissed update tag, and anonymous portrait/landscape keyboard height pixels (`LaunchKeyboardStore`) for zero-jump keyboard layout.
-- **Encrypted Pairing Key (`AndroidKeyStore`)**: When paired with `Focal Bridge`, the 256-bit sync secret is sealed with hardware-backed `AES-256-GCM` inside Android Keystore.
+- **SharedPreferences**: Selected search engine, theme mode, scroll-hide preference, external app links preference (`Ask` / `Always` / `Never`), GPC toggle, biometric lock preference, auto-update toggle, AI engine mode & selected `:free` model ID, last update-check timestamp, last dismissed update tag, and anonymous portrait/landscape keyboard height pixels (`LaunchKeyboardStore`) for zero-jump keyboard layout.
+- **Encrypted Keys (`AndroidKeyStore`)**: Both the `Focal Bridge` 256-bit sync secret and any user-connected Gemini / OpenRouter API keys are sealed with hardware-backed `AES-256-GCM` inside Android Keystore and excluded from backups.
 - **App Cache (`cacheDir`)**: Serialized Rust adblock `.dat` cache, `RGB_565` tab preview thumbnails, site favicons, and temporary update APKs (automatically deleted after installation).
 
-**Settings → Clear Browsing Data** wipes local browsing history, disk-cached tab thumbnails, WebView cookies, WebStorage, and WebView cache.
+**Settings → Privacy & Security → Clear Browsing Data** wipes local browsing history, disk-cached tab thumbnails, WebView cookies, WebStorage, and WebView cache.
 
 ---
 

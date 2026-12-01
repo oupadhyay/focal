@@ -869,19 +869,25 @@ fun MediaMiniPlayerDock(
 
             // Speed Cycle Pill (`1.0× / 1.25× / 1.5× / 2.0×` in Allo Crisp tabular numerals)
             val formattedRate = if (mediaInfo.playbackRate % 1f == 0f) {
-                String.format("%.1f×", mediaInfo.playbackRate)
+                String.format(java.util.Locale.ROOT, "%.1f×", mediaInfo.playbackRate)
             } else {
-                String.format("%.2f×", mediaInfo.playbackRate).trimEnd('0')
+                String.format(java.util.Locale.ROOT, "%.2f", mediaInfo.playbackRate)
+                    .trimEnd('0')
+                    .trimEnd('.') + "×"
             }
 
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(colors.surfacePillSubtle)
-                    .clickable(enabled = !isDismissing) {
+                    .clickable(
+                        enabled = !isDismissing,
+                        role = androidx.compose.ui.semantics.Role.Button,
+                        onClickLabel = "Cycle playback speed",
+                    ) {
                         onCyclePlaybackRate(FocalMediaBridge.nextCycledSpeed(mediaInfo.playbackRate))
                     }
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

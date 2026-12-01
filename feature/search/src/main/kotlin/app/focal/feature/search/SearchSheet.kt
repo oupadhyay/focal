@@ -790,12 +790,26 @@ fun SearchSheet(
                                 autoCorrectEnabled = false,
                                 keyboardType = KeyboardType.Text,
                                 imeAction = ImeAction.Go,
+                                platformImeOptions = if (isPrivateAperture) {
+                                    androidx.compose.ui.text.input.PlatformImeOptions(
+                                        privateImeOptions = "nm",
+                                    )
+                                } else {
+                                    null
+                                },
                             ),
                             keyboardActions = KeyboardActions(
                                 onGo = { submitCurrentQuery() },
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .semantics {
+                                    contentDescription = if (isPrivateAperture) {
+                                        "Private search or enter address"
+                                    } else {
+                                        "Search or enter address"
+                                    }
+                                }
                                 .focusRequester(focusRequester)
                                 .onPreviewKeyEvent { keyEvent ->
                                     if (
@@ -820,13 +834,38 @@ fun SearchSheet(
                         )
                     }
 
+                    // Clear query button when input is non-empty
+                    if (textFieldValue.text.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    role = androidx.compose.ui.semantics.Role.Button,
+                                    onClickLabel = "Clear search",
+                                ) {
+                                    textFieldValue = TextFieldValue("")
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = FocalGlyphs.Close,
+                                contentDescription = "Clear search",
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+
                     // Go Pill when input has text or a site chip is active
                     if (textFieldValue.text.isNotBlank() || activeSite != null) {
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(colors.surfacePillActive)
-                                .clickable { submitCurrentQuery() }
+                                .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                                    submitCurrentQuery()
+                                }
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -838,10 +877,10 @@ fun SearchSheet(
                         }
                     }
 
-                    // Right-aligned 32.dp Private Aperture Toggle
+                    // Right-aligned Private Toggle
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(
                                 if (isPrivateAperture) {
@@ -850,7 +889,14 @@ fun SearchSheet(
                                     colors.inkPrimary.copy(alpha = 0.08f)
                                 },
                             )
-                            .clickable {
+                            .semantics {
+                                contentDescription = if (isPrivateAperture) {
+                                    "Private mode on"
+                                } else {
+                                    "Private mode off"
+                                }
+                            }
+                            .clickable(role = androidx.compose.ui.semantics.Role.Switch) {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onTogglePrivateAperture(!isPrivateAperture)
                             },
