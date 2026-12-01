@@ -858,6 +858,43 @@ class BrowserSessionViewModel(
         }
     }
 
+    /** Restores a single tidied tab back into its Space with a fresh 24-hour activity timestamp. */
+    fun restoreArchivedTab(tabId: String) {
+        if (tabId.isBlank()) return
+        val now = System.currentTimeMillis()
+        viewModelScope.launch(tabDbDispatcher) {
+            database.tabMetadataDao().restoreArchivedTab(
+                tabId = tabId,
+                nowEpochMs = now,
+            )
+        }
+    }
+
+    /** Permanently deletes a single tidied tab from the 30-day archive without touching active tabs. */
+    fun deleteArchivedTab(tabId: String) {
+        if (tabId.isBlank()) return
+        removePreviewBitmap(tabId)
+        viewModelScope.launch(tabDbDispatcher) {
+            val deleted = database.tabMetadataDao().deleteArchivedTab(tabId)
+            if (deleted > 0) {
+                thumbnailDiskCache?.delete(tabId)
+            }
+        }
+    }
+
+    /** Permanently clears all tidied (archived) tabs immediately without waiting for 30-day expiry. */
+    fun clearAllArchivedTabs() {
+        viewModelScope.launch(tabDbDispatcher) {
+            val archivedIds = database.tabMetadataDao().getArchivedTabIdsOnce()
+            if (archivedIds.isEmpty()) return@launch
+            database.tabMetadataDao().deleteAllArchivedTabs()
+            for (archivedId in archivedIds) {
+                removePreviewBitmap(archivedId)
+                thumbnailDiskCache?.delete(archivedId)
+            }
+        }
+    }
+
     /**
      * Stages an incoming `focal-pair://` URI for explicit SAS & relay host user confirmation (`P0-6`).
      * Never auto-joins on deep-link Intent receipt or URL bar paste.

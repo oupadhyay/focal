@@ -200,6 +200,15 @@ interface TabMetadataDao {
     )
     suspend fun moveTabToSpace(tabId: String, targetSpaceId: String, nowEpochMs: Long)
 
+    @Query("SELECT id FROM tab_metadata WHERE isArchived = 1")
+    suspend fun getArchivedTabIdsOnce(): List<String>
+
+    @Query("DELETE FROM tab_metadata WHERE id = :tabId AND isArchived = 1")
+    suspend fun deleteArchivedTab(tabId: String): Int
+
+    @Query("DELETE FROM tab_metadata WHERE isArchived = 1")
+    suspend fun deleteAllArchivedTabs(): Int
+
     @Query(
         """
         DELETE FROM tab_metadata

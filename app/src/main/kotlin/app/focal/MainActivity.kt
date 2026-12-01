@@ -2012,12 +2012,13 @@ private fun FocalRootCoordinator(
                                         sessionVm.closeAllPrivateTabs(immutableActiveTabs)
                                     },
                                     onRestoreArchivedTab = { archivedId ->
-                                        scope.launch(Dispatchers.IO) {
-                                            database.tabMetadataDao().restoreArchivedTab(
-                                                tabId = archivedId,
-                                                nowEpochMs = System.currentTimeMillis(),
-                                            )
-                                        }
+                                        sessionVm.restoreArchivedTab(archivedId)
+                                    },
+                                    onDeleteArchivedTab = { archivedId ->
+                                        sessionVm.deleteArchivedTab(archivedId)
+                                    },
+                                    onClearAllArchivedTabs = {
+                                        sessionVm.clearAllArchivedTabs()
                                     },
                                     onOpenBookmarks = {
                                         bookmarksOpenedFromSwitcher = true

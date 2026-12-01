@@ -310,6 +310,8 @@ fun TabSwitcherSheet(
     onMoveTabToSpace: (tabId: String, targetSpaceId: String) -> Unit = { _, _ -> },
     onCloseAllPrivateTabs: () -> Unit = {},
     onRestoreArchivedTab: (String) -> Unit,
+    onDeleteArchivedTab: (String) -> Unit = {},
+    onClearAllArchivedTabs: () -> Unit = {},
     onOpenBookmarks: () -> Unit = {},
     onNewSearch: (isPrivate: Boolean) -> Unit,
     onDone: () -> Unit,
@@ -587,6 +589,21 @@ fun TabSwitcherSheet(
                         }
                     }
 
+                    var confirmingClearAllTidied by remember(archiveExpanded, archivedTabs.size) {
+                        mutableStateOf(false)
+                    }
+                    LaunchedEffect(archivedTabs.isEmpty()) {
+                        if (archivedTabs.isEmpty()) {
+                            archiveExpanded = false
+                        }
+                    }
+                    LaunchedEffect(confirmingClearAllTidied) {
+                        if (confirmingClearAllTidied) {
+                            delay(3_000L)
+                            confirmingClearAllTidied = false
+                        }
+                    }
+
                     AnimatedVisibility(
                         visible = !isPrivateAperture && !isDraggingNow && archiveExpanded && archivedTabs.isNotEmpty(),
                         enter = fadeIn(animationSpec = tween(150)) +
@@ -604,42 +621,124 @@ fun TabSwitcherSheet(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text(
-                                        text = "Tidied after 24h · Kept for 30 days",
-                                        style = typography.captionMetadata,
-                                        color = colors.inkFaint,
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                    )
-                                    archivedTabs.take(8).forEach { archived ->
-                                        Row(
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "Tidied after 24h · Kept for 30 days",
+                                            style = typography.captionMetadata,
+                                            color = colors.inkFaint,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Box(
                                             modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable { onRestoreArchivedTab(archived.id) }
-                                                .padding(vertical = 4.dp, horizontal = 4.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (confirmingClearAllTidied) {
+                                                        colors.surfacePillActive
+                                                    } else {
+                                                        colors.surfacePillSubtle
+                                                    },
+                                                )
+                                                .testTag("tab_switcher_clear_all_tidied")
+                                                .clickable(
+                                                    enabled = !isDraggingNow,
+                                                    role = androidx.compose.ui.semantics.Role.Button,
+                                                ) {
+                                                    if (confirmingClearAllTidied) {
+                                                        confirmingClearAllTidied = false
+                                                        archiveExpanded = false
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        onClearAllArchivedTabs()
+                                                    } else {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        confirmingClearAllTidied = true
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 4.dp),
                                         ) {
-                                            SiteFavicon(
-                                                urlOrDomain = archived.url.ifBlank { archived.domain },
-                                                allowNetworkFetch = true,
-                                                size = 16.dp,
-                                                cornerRadius = 4.dp,
-                                            )
                                             Text(
-                                                text = "${archived.domain.ifBlank { archived.url }} — ${archived.title}",
-                                                style = typography.captionMetadata,
-                                                color = colors.inkSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            Text(
-                                                text = "Restore",
+                                                text = if (confirmingClearAllTidied) "Confirm clear" else "Clear all",
                                                 style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
-                                                color = colors.inkPrimary,
+                                                color = if (confirmingClearAllTidied) {
+                                                    colors.inkOnPillActive
+                                                } else {
+                                                    colors.inkPrimary
+                                                },
+                                                maxLines = 1,
                                             )
                                         }
+                                    }
+                                    archivedTabs.take(8).forEach { archived ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onRestoreArchivedTab(archived.id) }
+                                                    .padding(vertical = 4.dp, horizontal = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                SiteFavicon(
+                                                    urlOrDomain = archived.url.ifBlank { archived.domain },
+                                                    allowNetworkFetch = true,
+                                                    size = 16.dp,
+                                                    cornerRadius = 4.dp,
+                                                )
+                                                Text(
+                                                    text = "${archived.domain.ifBlank { archived.url }} — ${archived.title}",
+                                                    style = typography.captionMetadata,
+                                                    color = colors.inkSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                Text(
+                                                    text = "Restore",
+                                                    style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
+                                                    color = colors.inkPrimary,
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .testTag("tab_switcher_delete_tidied_${archived.id}")
+                                                    .clickable(
+                                                        role = androidx.compose.ui.semantics.Role.Button,
+                                                    ) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onDeleteArchivedTab(archived.id)
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = FocalGlyphs.Close,
+                                                    contentDescription = "Remove tidied tab",
+                                                    tint = colors.inkFaint,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (archivedTabs.size > 8) {
+                                        Text(
+                                            text = "+${archivedTabs.size - 8} more tidied",
+                                            style = typography.captionMetadata,
+                                            color = colors.inkFaint,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                        )
                                     }
                                 }
                             }

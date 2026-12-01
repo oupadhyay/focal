@@ -1441,6 +1441,122 @@ class FocalComposeUiHarnessTest {
         composeRule.onNodeWithText("Tidied (1)").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Tidied after 24h · Kept for 30 days").assertIsDisplayed()
+        composeRule.onNodeWithText("Clear all").assertIsDisplayed()
+    }
+
+    @Test
+    fun tabSwitcher_tidiedTabsTray_supportsSingleRemoveAndTwoStepClearAll() {
+        val now = 1_763_400_000_000L
+        val deletedIds = mutableListOf<String>()
+        var clearedAllCount = 0
+        val spaces = persistentListOf(
+            SpaceEntity("personal", "Personal", "#F4725E", 0, now, autoTidyEnabled = true),
+            SpaceEntity("work", "Work", "#94A3B8", 1, now, autoTidyEnabled = true),
+            SpaceEntity("reading", "Reading", "#4ADE80", 2, now, autoTidyEnabled = true),
+        )
+        val active = persistentListOf(
+            TabMetadataEntity(
+                id = "t-active-1",
+                spaceId = "personal",
+                url = "https://github.com/oupadhyay/focal",
+                domain = "github.com",
+                title = "Focal Browser",
+                lastActiveEpochMs = now,
+                createdAtEpochMs = now,
+            ),
+        )
+        val initialArchived = listOf(
+            TabMetadataEntity(
+                id = "arch-1",
+                spaceId = "personal",
+                url = "https://github.com",
+                domain = "github.com",
+                title = "General",
+                lastActiveEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                createdAtEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                isArchived = true,
+                archivedAtEpochMs = now - 3_600_000L,
+            ),
+            TabMetadataEntity(
+                id = "arch-2",
+                spaceId = "personal",
+                url = "https://en.wikipedia.org",
+                domain = "en.wikipedia.org",
+                title = "Wikipedia, the free encyclopedia",
+                lastActiveEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                createdAtEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                isArchived = true,
+                archivedAtEpochMs = now - 7_200_000L,
+            ),
+            TabMetadataEntity(
+                id = "arch-3",
+                spaceId = "personal",
+                url = "https://github.com/oupadhyay/focal/pull/12",
+                domain = "github.com",
+                title = "Fix bottom viewport clearance for fixed web chrome",
+                lastActiveEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                createdAtEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                isArchived = true,
+                archivedAtEpochMs = now - 10_800_000L,
+            ),
+        )
+
+        composeRule.setContent {
+            var archived by remember { mutableStateOf(initialArchived.toImmutableList()) }
+            FocalTheme(darkGlass = true, isPrivateAperture = false) {
+                TabSwitcherSheet(
+                    activeTabs = active,
+                    archivedTabs = archived,
+                    selectedTabId = "t-active-1",
+                    spaces = spaces,
+                    activeSpaceId = "personal",
+                    tabCountBySpace = persistentMapOf("personal" to 3, "reading" to 5),
+                    isPrivateAperture = false,
+                    nowEpochMs = now,
+                    onToggleSpaceAutoTidy = { _, _ -> },
+                    onSelectTab = {},
+                    onCloseTab = {},
+                    onRestoreArchivedTab = {},
+                    onDeleteArchivedTab = { id ->
+                        deletedIds += id
+                        archived = archived.filterNot { it.id == id }.toImmutableList()
+                    },
+                    onClearAllArchivedTabs = {
+                        clearedAllCount += 1
+                        archived = persistentListOf()
+                    },
+                    onNewSearch = {},
+                    onDone = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Tidied (3)").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Tidied after 24h · Kept for 30 days").assertIsDisplayed()
+        composeRule.onNodeWithText("Clear all").assertIsDisplayed()
+
+        val tidiedSnap = composeRule.captureSnapshotPng("23_tab_switcher_tidied_clear.png")
+        assertTrue(tidiedSnap.length() > 1_000L)
+
+        // Remove a single tidied tab via per-row × button
+        composeRule.onNodeWithTag("tab_switcher_delete_tidied_arch-1").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("arch-1"), deletedIds)
+        composeRule.onNodeWithText("Tidied (2)").assertIsDisplayed()
+
+        // First tap on "Clear all" arms 2-step inline confirmation without wiping yet
+        composeRule.onNodeWithTag("tab_switcher_clear_all_tidied").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, clearedAllCount)
+        composeRule.onNodeWithText("Confirm clear").assertIsDisplayed()
+
+        // Second tap confirms and clears all remaining tidied tabs immediately
+        composeRule.onNodeWithTag("tab_switcher_clear_all_tidied").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, clearedAllCount)
+        composeRule.onNodeWithText("Tidied after 24h · Kept for 30 days").assertDoesNotExist()
     }
 
     @Test

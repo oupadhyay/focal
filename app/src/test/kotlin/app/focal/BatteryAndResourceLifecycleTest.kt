@@ -350,6 +350,90 @@ class BatteryAndResourceLifecycleTest {
         assertEquals(listOf("tab-old-reading"), activeIds)
     }
 
+    @Test
+    fun clearArchivedTabs_deletesSingleAndAllArchivedWithoutTouchingActiveTabs() = runBlocking {
+        val now = System.currentTimeMillis()
+        database.tabMetadataDao().upsertAll(
+            listOf(
+                TabMetadataEntity(
+                    id = "tab-active-keep",
+                    spaceId = "personal",
+                    url = "https://github.com/oupadhyay/focal",
+                    domain = "github.com",
+                    title = "Active Tab",
+                    lastActiveEpochMs = now,
+                    createdAtEpochMs = now,
+                    isArchived = false,
+                ),
+                TabMetadataEntity(
+                    id = "tab-tidied-1",
+                    spaceId = "personal",
+                    url = "https://github.com",
+                    domain = "github.com",
+                    title = "General",
+                    lastActiveEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                    createdAtEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                    isArchived = true,
+                    archivedAtEpochMs = now - 3_600_000L,
+                ),
+                TabMetadataEntity(
+                    id = "tab-tidied-2",
+                    spaceId = "personal",
+                    url = "https://en.wikipedia.org",
+                    domain = "en.wikipedia.org",
+                    title = "Wikipedia, the free encyclopedia",
+                    lastActiveEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                    createdAtEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                    isArchived = true,
+                    archivedAtEpochMs = now - 7_200_000L,
+                ),
+                TabMetadataEntity(
+                    id = "tab-tidied-3",
+                    spaceId = "reading",
+                    url = "https://lwn.net",
+                    domain = "lwn.net",
+                    title = "LWN",
+                    lastActiveEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                    createdAtEpochMs = now - TabMetadataEntity.AUTO_ARCHIVE_WINDOW_MS * 2,
+                    isArchived = true,
+                    archivedAtEpochMs = now - 10_800_000L,
+                ),
+            ),
+        )
+
+        val vm = createViewModel()
+
+        // Guardrail: deleteArchivedTab must ignore active tab IDs
+        vm.deleteArchivedTab("tab-active-keep")
+        delay(100L)
+        assertEquals(
+            listOf("tab-active-keep"),
+            database.tabMetadataDao().observeAllActiveTabs().first().map { it.id },
+        )
+
+        // Single archived tab delete removes only that tab
+        vm.deleteArchivedTab("tab-tidied-1")
+        delay(100L)
+        val afterSingle = database.tabMetadataDao()
+            .observeArchivedTabs(now - TabMetadataEntity.ARCHIVE_RETENTION_MS)
+            .first()
+            .map { it.id }
+            .toSet()
+        assertEquals(setOf("tab-tidied-2", "tab-tidied-3"), afterSingle)
+
+        // Clear all wipes all remaining tidied tabs immediately while preserving active tabs
+        vm.clearAllArchivedTabs()
+        delay(120L)
+        val afterClearAll = database.tabMetadataDao()
+            .observeArchivedTabs(now - TabMetadataEntity.ARCHIVE_RETENTION_MS)
+            .first()
+        assertTrue("Expected all tidied tabs cleared immediately", afterClearAll.isEmpty())
+        assertEquals(
+            listOf("tab-active-keep"),
+            database.tabMetadataDao().observeAllActiveTabs().first().map { it.id },
+        )
+    }
+
     private fun createViewModel(): BrowserSessionViewModel = BrowserSessionViewModel(
         browserEngine = engine,
         database = database,
