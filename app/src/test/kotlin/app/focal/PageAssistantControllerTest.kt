@@ -12,6 +12,7 @@ import app.focal.ai.cloud.CloudHttpResponse
 import app.focal.ai.cloud.CloudHttpTransport
 import app.focal.ai.cloud.CloudPageAssistant
 import app.focal.ai.cloud.InMemoryCloudAiSettingsStore
+import app.focal.ai.cloud.resolveActiveTarget
 import app.focal.engine.api.EngineSession
 import app.focal.engine.api.EngineSessionEvent
 import app.focal.engine.api.EngineSessionState
@@ -44,10 +45,10 @@ class PageAssistantControllerTest {
     @Test
     fun privateTab_neverSendsToCloudWithoutExplicitPerPageConsent() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        var cloudCalls = 0
+        val calledUrls = mutableListOf<String>()
         val transport = StubTransport(
-            onStream = {
-                cloudCalls++
+            onStream = { url, _ ->
+                calledUrls += url
                 listOf(
                     """data: {"choices":[{"delta":{"content":"TL;DR: Consented private summary [p1].\n\n## Ask next\n? Next question?"}}]}""",
                     "data: [DONE]",
@@ -55,6 +56,7 @@ class PageAssistantControllerTest {
             },
         )
         val store = InMemoryCloudAiSettingsStore().apply {
+            setApiKey(CloudAiProvider.OPENROUTER, "sk-or-v1-testkey123456789012345678")
             setApiKey(CloudAiProvider.GEMINI, "AIzaSyValidTestKey12345678901234567890")
         }
         val controller = PageAssistantController(
@@ -70,30 +72,190 @@ class PageAssistantControllerTest {
         advanceUntilIdle()
 
         // Zero network calls in Private mode before consent; on-device summary shown with consent card
-        assertEquals(0, cloudCalls)
+        assertEquals(0, calledUrls.size)
         assertFalse(controller.uiState.value.isCloud)
         assertNotNull(controller.uiState.value.localSummary)
-        assertNotNull(controller.uiState.value.privateConsentProviderLabel)
+        assertEquals(CloudAiCatalog.OPENROUTER_GEMMA_4_31B.shortLabel, controller.uiState.value.privateConsentProviderLabel)
         assertFalse(controller.uiState.value.canAskFollowUp)
 
         // Attempted follow-up before consent is blocked
         controller.askFollowUp("Should be ignored")
         advanceUntilIdle()
-        assertEquals(0, cloudCalls)
+        assertEquals(0, calledUrls.size)
 
-        // One-tap consent runs cloud summary and unlocks follow-ups for this page only
+        // One-tap consent runs OpenRouter everyday summary (NOT Hydrogen) and unlocks follow-ups
         controller.consentPrivateCloudOnce()
         advanceUntilIdle()
-        assertEquals(1, cloudCalls)
+        assertEquals(1, calledUrls.size)
+        assertEquals(CloudAiProvider.OPENROUTER.chatCompletionsUrl, calledUrls.last())
         assertTrue(controller.uiState.value.isCloud)
         assertNull(controller.uiState.value.privateConsentProviderLabel)
         assertTrue(controller.uiState.value.canAskFollowUp)
+        assertEquals(0, store.readGeminiUsageToday())
 
         controller.askFollowUp("Explain more")
         advanceUntilIdle()
-        assertEquals(2, cloudCalls)
+        assertEquals(2, calledUrls.size)
+        assertEquals(CloudAiProvider.OPENROUTER.chatCompletionsUrl, calledUrls.last())
         assertEquals(1, controller.uiState.value.turns.size)
         assertFalse(controller.uiState.value.turns.first().response.isEmpty)
+
+        // Private tab with ONLY Gemini connected (reserved by default): stays on-device with zero
+        // cloud prompt until user taps Deep Analysis, which then requires explicit Private consent!
+        val geminiOnlyStore = InMemoryCloudAiSettingsStore().apply {
+            setApiKey(CloudAiProvider.GEMINI, "AIzaSyValidTestKey12345678901234567890")
+        }
+        val geminiOnlyController = PageAssistantController(
+            scope = this,
+            localSummarizer = StubLocalSummarizer(),
+            cloudAssistant = CloudPageAssistant(transport, ioDispatcher = dispatcher),
+            connectionManager = CloudAiConnectionManager(transport, ioDispatcher = dispatcher),
+            settingsStore = geminiOnlyStore,
+        )
+        geminiOnlyController.startForSession(FakeAssistantSession(isPrivate = true))
+        advanceUntilIdle()
+        assertEquals(2, calledUrls.size)
+        assertNull(geminiOnlyController.uiState.value.privateConsentProviderLabel)
+        assertTrue(geminiOnlyController.uiState.value.canRunDeepAnalysis)
+
+        // Tapping Deep Analysis on a Private tab prompts consent first (still 0 Hydrogen calls)
+        geminiOnlyController.runDeepAnalysis()
+        advanceUntilIdle()
+        assertEquals(2, calledUrls.size)
+        assertEquals(CloudAiCatalog.GEMINI_HYDROGEN_DEEP_LABEL, geminiOnlyController.uiState.value.privateConsentProviderLabel)
+
+        // Explicit 1-tap consent runs Deep Analysis on Hydrogen once
+        geminiOnlyController.consentPrivateCloudOnce()
+        advanceUntilIdle()
+        assertEquals(3, calledUrls.size)
+        assertEquals(CloudAiProvider.GEMINI.chatCompletionsUrl, calledUrls.last())
+        assertTrue(geminiOnlyController.uiState.value.isDeepAnalysis)
+        assertEquals(1, geminiOnlyStore.readGeminiUsageToday())
+    }
+
+    @Test
+    fun hydrogenReservedForOneOffDeepAnalysis_preservesDailyBudgetAcrossEverydayAndFollowUps() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val calls = mutableListOf<Pair<String, String>>()
+        val transport = StubTransport(
+            onStream = { url, body ->
+                calls += url to body
+                listOf(
+                    """data: {"choices":[{"delta":{"content":"TL;DR: Grounded response [p1].\n\n## Ask next\n? Next?"}}]}""",
+                    "data: [DONE]",
+                )
+            },
+        )
+        val store = InMemoryCloudAiSettingsStore().apply {
+            setApiKey(CloudAiProvider.OPENROUTER, "sk-or-v1-testkey123456789012345678")
+            setApiKey(CloudAiProvider.GEMINI, "AIzaSyValidTestKey12345678901234567890")
+        }
+        val controller = PageAssistantController(
+            scope = this,
+            localSummarizer = StubLocalSummarizer(),
+            cloudAssistant = CloudPageAssistant(transport, ioDispatcher = dispatcher),
+            connectionManager = CloudAiConnectionManager(transport, ioDispatcher = dispatcher),
+            settingsStore = store,
+        )
+
+        // 1. Everyday pinch uses OpenRouter Gemma 4 (0 Hydrogen calls) and offers Deep Analysis + 1x Deep toggle
+        controller.startForSession(FakeAssistantSession(isPrivate = false))
+        advanceUntilIdle()
+        assertEquals(1, calls.size)
+        assertEquals(CloudAiProvider.OPENROUTER.chatCompletionsUrl, calls[0].first)
+        assertFalse(controller.uiState.value.isDeepAnalysis)
+        assertTrue(controller.uiState.value.canRunDeepAnalysis)
+        assertTrue(controller.uiState.value.canToggleOneOffHydrogenFollowUp)
+        assertEquals(0, controller.uiState.value.geminiUsageToday)
+
+        // 2. Default follow-up uses OpenRouter Gemma 4 (still 0 Hydrogen calls)
+        controller.askFollowUp("Summarize the main risk")
+        advanceUntilIdle()
+        assertEquals(2, calls.size)
+        assertEquals(CloudAiProvider.OPENROUTER.chatCompletionsUrl, calls[1].first)
+        assertNull(controller.uiState.value.turns.last().engineBadge)
+        assertEquals(0, store.readGeminiUsageToday())
+
+        // 3. Explicit one-off Deep Analysis invokes Gemini 4 Hydrogen with reasoning_effort = "medium"
+        controller.runDeepAnalysis()
+        advanceUntilIdle()
+        assertEquals(3, calls.size)
+        assertEquals(CloudAiProvider.GEMINI.chatCompletionsUrl, calls[2].first)
+        assertTrue(calls[2].second.contains(""""reasoning_effort":"medium""""))
+        assertTrue(controller.uiState.value.isDeepAnalysis)
+        assertFalse(controller.uiState.value.canRunDeepAnalysis)
+        assertEquals(CloudAiCatalog.GEMINI_HYDROGEN_DEEP_LABEL, controller.uiState.value.engineLabel)
+        assertEquals(1, controller.uiState.value.geminiUsageToday)
+        assertEquals(1, controller.settingsUiState.value.geminiUsageToday)
+
+        // 4. Subsequent default follow-up STILL uses OpenRouter Gemma 4 (does not burn Hydrogen!)
+        controller.askFollowUp("What else should I know?")
+        advanceUntilIdle()
+        assertEquals(4, calls.size)
+        assertEquals(CloudAiProvider.OPENROUTER.chatCompletionsUrl, calls[3].first)
+        assertEquals(1, store.readGeminiUsageToday())
+
+        // 5. Arming 1x Deep toggle sends exactly ONE follow-up to Hydrogen (medium) and auto-resets
+        controller.toggleOneOffHydrogenFollowUp()
+        assertTrue(controller.uiState.value.useHydrogenForNextFollowUp)
+        assertEquals("Ask Hydrogen (1× deep)…", controller.uiState.value.followUpPlaceholder)
+
+        controller.askFollowUp("Critique the lattice security margin")
+        advanceUntilIdle()
+        assertEquals(5, calls.size)
+        assertEquals(CloudAiProvider.GEMINI.chatCompletionsUrl, calls[4].first)
+        assertTrue(calls[4].second.contains(""""reasoning_effort":"medium""""))
+        assertEquals("Gemini 4 Hydrogen · 1× Deep", controller.uiState.value.turns.last().engineBadge)
+        assertFalse(controller.uiState.value.useHydrogenForNextFollowUp)
+        assertEquals(2, controller.uiState.value.geminiUsageToday)
+
+        // 6. Follow-up immediately after 1x Deep automatically returns to OpenRouter Gemma 4
+        controller.askFollowUp("Quick follow-up")
+        advanceUntilIdle()
+        assertEquals(6, calls.size)
+        assertEquals(CloudAiProvider.OPENROUTER.chatCompletionsUrl, calls[5].first)
+        assertEquals(2, store.readGeminiUsageToday())
+    }
+
+    @Test
+    fun connectingGeminiWhileReserved_doesNotHijackEverydayOpenRouterAndKeepsGeminiOnlyOnDevice() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var cloudCalls = 0
+        val transport = StubTransport(
+            onStream = { _, _ ->
+                cloudCalls++
+                listOf("""data: {"choices":[{"delta":{"content":"TL;DR: Deep [p1]."}}]}""", "data: [DONE]")
+            },
+            getResponse = CloudHttpResponse(200, """{"name":"models/gemini-4-hydrogen"}"""),
+        )
+        val store = InMemoryCloudAiSettingsStore().apply {
+            setApiKey(CloudAiProvider.OPENROUTER, "sk-or-v1-testkey123456789012345678")
+            writePreferences(readPreferences().copy(activeProvider = CloudAiProvider.OPENROUTER))
+        }
+        val controller = PageAssistantController(
+            scope = this,
+            localSummarizer = StubLocalSummarizer(),
+            cloudAssistant = CloudPageAssistant(transport, ioDispatcher = dispatcher),
+            connectionManager = CloudAiConnectionManager(transport, ioDispatcher = dispatcher),
+            settingsStore = store,
+        )
+
+        controller.connectGeminiKey("AIzaSyValidTestKey12345678901234567890")
+        advanceUntilIdle()
+
+        assertTrue(controller.settingsUiState.value.geminiConnected)
+        assertTrue(controller.settingsUiState.value.reserveGeminiForDeepAnalysis)
+        assertEquals(CloudAiProvider.OPENROUTER.id, controller.settingsUiState.value.activeProviderId)
+        assertEquals(CloudAiProvider.OPENROUTER, store.resolveActiveTarget()?.provider)
+
+        // Disconnecting OpenRouter leaves only reserved Gemini -> everyday pinch stays on-device (0 cloud calls)
+        controller.disconnectOpenRouter()
+        controller.startForSession(FakeAssistantSession(isPrivate = false))
+        advanceUntilIdle()
+        assertEquals(0, cloudCalls)
+        assertFalse(controller.uiState.value.isCloud)
+        assertNotNull(controller.uiState.value.localSummary)
+        assertTrue(controller.uiState.value.canRunDeepAnalysis)
     }
 
     @Test
@@ -192,7 +354,7 @@ class PageAssistantControllerTest {
     private class StubTransport(
         private val streamStatus: Int = 200,
         private val streamErrorBody: String = "",
-        private val onStream: () -> List<String> = { emptyList() },
+        private val onStream: (url: String, body: String) -> List<String> = { _, _ -> emptyList() },
         private val getResponse: CloudHttpResponse = CloudHttpResponse(200, "{}"),
         private val postResponse: CloudHttpResponse = CloudHttpResponse(200, "{}"),
     ) : CloudHttpTransport {
@@ -206,7 +368,7 @@ class PageAssistantControllerTest {
             onLine: (String) -> Unit,
         ): CloudHttpResponse {
             if (streamStatus in 200..299) {
-                onStream().forEach { if (!isCancelled()) onLine(it) }
+                onStream(url, jsonBody).forEach { if (!isCancelled()) onLine(it) }
             }
             return CloudHttpResponse(streamStatus, streamErrorBody)
         }

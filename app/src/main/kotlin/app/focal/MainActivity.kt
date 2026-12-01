@@ -2318,6 +2318,7 @@ private fun FocalRootCoordinator(
                                     },
                                     onSetAiEngineModeCloud = { assistantController.setEngineModeCloud(it) },
                                     onSetActiveAiProvider = { assistantController.setActiveProvider(it) },
+                                    onSetReserveGeminiForDeepAnalysis = { assistantController.setReserveGeminiForDeepAnalysis(it) },
                                     onConnectGeminiKey = { assistantController.connectGeminiKey(it) },
                                     onDisconnectGemini = { assistantController.disconnectGemini() },
                                     onOpenGeminiKeyPage = {
@@ -2454,6 +2455,8 @@ private fun FocalRootCoordinator(
                                         )
                                     },
                                     onDismissConnectPrompt = { assistantController.dismissConnectPrompt() },
+                                    onRunDeepAnalysis = { assistantController.runDeepAnalysis() },
+                                    onToggleOneOffHydrogenFollowUp = { assistantController.toggleOneOffHydrogenFollowUp() },
                                     onDismiss = unpinchAndClose,
                                 )
                             }

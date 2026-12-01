@@ -86,14 +86,33 @@ TL;DR: <one or two sentences capturing the main point> [pN]
 
 Rules: every bullet ends with citations; omit the Context section if it adds nothing; exactly 3 "Ask next" questions, each under 12 words."""
 
+        internal const val DEEP_ANALYSIS_INSTRUCTION = """Perform a deep, critical analysis of this page for a careful reader using exactly this format:
+
+TL;DR: <two crisp sentences stating the core thesis and bottom-line takeaway> [pN]
+
+## Core claims & evidence
+- <4 to 6 key arguments, concrete numbers, definitions, or supporting evidence> [pN]
+
+## Gaps, tradeoffs & implications
+- <2 to 4 points examining caveats, unstated assumptions, risks, or practical implications> [pN]
+
+## Ask next
+? <a sharp follow-up question probing a key claim or implication>
+? <another>
+? <another>
+
+Rules: cite block ids like [p3] after every claim; stay faithful to the page; distinguish what the page states from open questions; exactly 3 "Ask next" questions, each under 14 words."""
+
         internal const val FOLLOW_UP_INSTRUCTION = """Answer my question about the page. Start with the direct answer, then add brief supporting detail (short paragraphs or "- " bullets). Cite blocks like [p4] after each claim. If the page does not answer it, say "The page doesn't say." and, only if helpful, add one line of general background clearly labeled "Background:" without citations.
 After the answer, add one line starting with "? " suggesting a natural next question."""
 
         private const val SUMMARY_MAX_TOKENS = 1_400
+        private const val DEEP_ANALYSIS_MAX_TOKENS = 2_400
         private const val ANSWER_MAX_TOKENS = 1_100
+        private const val DEEP_ANSWER_MAX_TOKENS = 1_800
     }
 
-    /** Streams a structured summary. [onPartialText] receives the accumulated text so far. */
+    /** Streams a structured everyday summary. [onPartialText] receives the accumulated text so far. */
     suspend fun summarize(
         target: CloudAiTarget,
         page: PageContext,
@@ -102,6 +121,23 @@ After the answer, add one line starting with "? " suggesting a natural next ques
         target = target,
         messages = buildSummaryMessages(page),
         maxTokens = SUMMARY_MAX_TOKENS,
+        reasoningEffort = "low",
+        onPartialText = onPartialText,
+    )
+
+    /**
+     * Streams a deeper critical analysis (intended for one-off Gemini 4 Hydrogen runs where
+     * higher reasoning effort and deeper claim/caveat synthesis justify spending a daily request).
+     */
+    suspend fun deepAnalyze(
+        target: CloudAiTarget,
+        page: PageContext,
+        onPartialText: (String) -> Unit,
+    ): String = streamChat(
+        target = target,
+        messages = buildDeepAnalysisMessages(page),
+        maxTokens = DEEP_ANALYSIS_MAX_TOKENS,
+        reasoningEffort = "medium",
         onPartialText = onPartialText,
     )
 
@@ -112,17 +148,24 @@ After the answer, add one line starting with "? " suggesting a natural next ques
         summaryText: String?,
         history: List<AssistantChatTurn>,
         question: String,
+        deepReasoning: Boolean = false,
         onPartialText: (String) -> Unit,
     ): String = streamChat(
         target = target,
         messages = buildFollowUpMessages(page, summaryText, history, question),
-        maxTokens = ANSWER_MAX_TOKENS,
+        maxTokens = if (deepReasoning) DEEP_ANSWER_MAX_TOKENS else ANSWER_MAX_TOKENS,
+        reasoningEffort = if (deepReasoning) "medium" else "low",
         onPartialText = onPartialText,
     )
 
     internal fun buildSummaryMessages(page: PageContext): JsonArray = buildJsonArray {
         add(message("system", SYSTEM_PROMPT))
         add(message("user", pagePreamble(page) + "\n\n" + SUMMARY_INSTRUCTION))
+    }
+
+    internal fun buildDeepAnalysisMessages(page: PageContext): JsonArray = buildJsonArray {
+        add(message("system", SYSTEM_PROMPT))
+        add(message("user", pagePreamble(page) + "\n\n" + DEEP_ANALYSIS_INSTRUCTION))
     }
 
     internal fun buildFollowUpMessages(
@@ -149,7 +192,12 @@ After the answer, add one line starting with "? " suggesting a natural next ques
         add(message("user", question.trim().take(2_000) + "\n\n" + FOLLOW_UP_INSTRUCTION))
     }
 
-    internal fun buildRequestBody(target: CloudAiTarget, messages: JsonArray, maxTokens: Int): String {
+    internal fun buildRequestBody(
+        target: CloudAiTarget,
+        messages: JsonArray,
+        maxTokens: Int,
+        reasoningEffort: String = "low",
+    ): String {
         enforceFreeOnly(target)
         val body = buildJsonObject {
             put("model", target.model.modelId)
@@ -168,8 +216,7 @@ After the answer, add one line starting with "? " suggesting a natural next ques
                     }
                 }
                 CloudAiProvider.GEMINI -> {
-                    // Low thinking keeps answers snappy and well inside free-tier token quotas.
-                    put("reasoning_effort", "low")
+                    put("reasoning_effort", reasoningEffort)
                 }
             }
         }
@@ -196,9 +243,10 @@ After the answer, add one line starting with "? " suggesting a natural next ques
         target: CloudAiTarget,
         messages: JsonArray,
         maxTokens: Int,
+        reasoningEffort: String = "low",
         onPartialText: (String) -> Unit,
     ): String = withContext(ioDispatcher) {
-        val body = buildRequestBody(target, messages, maxTokens)
+        val body = buildRequestBody(target, messages, maxTokens, reasoningEffort)
         val headers = headersFor(target)
         val accumulated = StringBuilder()
         var streamError: CloudAssistantError? = null

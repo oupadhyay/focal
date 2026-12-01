@@ -43,6 +43,8 @@ data class CloudAiModel(
  */
 object CloudAiCatalog {
     const val GEMINI_HYDROGEN_ID = "gemini-4-hydrogen"
+    const val GEMINI_FREE_DAILY_BUDGET_HINT = 20
+    const val GEMINI_HYDROGEN_DEEP_LABEL = "Gemini 4 Hydrogen · Deep analysis"
     const val OPENROUTER_GEMMA_4_31B_FREE_ID = "google/gemma-4-31b-it:free"
     const val OPENROUTER_GEMMA_4_26B_FREE_ID = "google/gemma-4-26b-a4b-it:free"
 
@@ -138,6 +140,11 @@ data class CloudAiPreferences(
     val activeProvider: CloudAiProvider? = null,
     val openRouterModelId: String = CloudAiCatalog.OPENROUTER_GEMMA_4_31B_FREE_ID,
     val geminiModelId: String = CloudAiCatalog.GEMINI_HYDROGEN_ID,
+    /**
+     * When `true` (default), Gemini 4 Hydrogen (~20 RPD free tier) is reserved for explicit
+     * one-off Deep Analysis and one-off Deep follow-ups rather than routine Pinch-to-Summarize.
+     */
+    val reserveGeminiForDeepAnalysis: Boolean = true,
 )
 
 /** Fully-resolved request target (provider + model + secret key). */

@@ -6,10 +6,16 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import java.time.LocalDate
+import java.time.ZoneId
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+private val GEMINI_QUOTA_ZONE: ZoneId = ZoneId.of("America/Los_Angeles")
+
+fun currentPacificQuotaDateIso(): String = LocalDate.now(GEMINI_QUOTA_ZONE).toString()
 
 /**
  * Persists non-secret AI preferences and the user's provider API keys.
@@ -24,24 +30,32 @@ interface CloudAiSettingsStore {
     fun setApiKey(provider: CloudAiProvider, apiKey: String?)
     fun isAiPromptDismissed(): Boolean
     fun setAiPromptDismissed(dismissed: Boolean)
+    fun readGeminiUsageToday(pacificDateIso: String = currentPacificQuotaDateIso()): Int = 0
+    fun recordGeminiUsage(pacificDateIso: String = currentPacificQuotaDateIso()): Int = 0
 }
 
-/** Connected providers in a stable order (Gemini first, then OpenRouter). */
+/** Connected providers in a stable order (OpenRouter everyday first, then Gemini). */
 fun CloudAiSettingsStore.connectedProviders(): List<CloudAiProvider> =
-    CloudAiProvider.entries.filter { !getApiKey(it).isNullOrBlank() }
+    listOf(CloudAiProvider.OPENROUTER, CloudAiProvider.GEMINI).filter { !getApiKey(it).isNullOrBlank() }
 
 /**
- * Resolves the cloud target summaries should use, or `null` when the user prefers on-device
- * summaries or has not connected any provider.
+ * Resolves the everyday cloud target for routine Pinch-to-Summarize and default follow-ups, or
+ * `null` when the user prefers on-device summaries, has no everyday provider connected, or has
+ * reserved Gemini 4 Hydrogen exclusively for explicit one-off Deep Analysis.
  */
 fun CloudAiSettingsStore.resolveActiveTarget(): CloudAiTarget? {
     val prefs = readPreferences()
     if (prefs.engineMode == AssistantEngineMode.ON_DEVICE_ONLY) return null
-    val candidates = buildList {
-        prefs.activeProvider?.let { add(it) }
-        addAll(CloudAiProvider.entries.filter { it != prefs.activeProvider })
+    val allowedProviders = if (prefs.reserveGeminiForDeepAnalysis) {
+        listOf(CloudAiProvider.OPENROUTER)
+    } else {
+        buildList {
+            prefs.activeProvider?.let { add(it) }
+            if (CloudAiProvider.OPENROUTER !in this) add(CloudAiProvider.OPENROUTER)
+            if (CloudAiProvider.GEMINI !in this) add(CloudAiProvider.GEMINI)
+        }
     }
-    for (provider in candidates) {
+    for (provider in allowedProviders) {
         val key = getApiKey(provider)?.takeIf { it.isNotBlank() } ?: continue
         val modelId = when (provider) {
             CloudAiProvider.GEMINI -> prefs.geminiModelId
@@ -52,12 +66,28 @@ fun CloudAiSettingsStore.resolveActiveTarget(): CloudAiTarget? {
     return null
 }
 
+/**
+ * Resolves Gemini 4 Hydrogen for explicit one-off Deep Analysis or a 1-shot Deep follow-up,
+ * regardless of whether Gemini is reserved off the everyday summary path.
+ */
+fun CloudAiSettingsStore.resolveDeepAnalysisTarget(): CloudAiTarget? {
+    val prefs = readPreferences()
+    if (prefs.engineMode == AssistantEngineMode.ON_DEVICE_ONLY) return null
+    val key = getApiKey(CloudAiProvider.GEMINI)?.takeIf { it.isNotBlank() } ?: return null
+    return CloudAiTarget(
+        model = CloudAiCatalog.resolveModel(CloudAiProvider.GEMINI, prefs.geminiModelId),
+        apiKey = key,
+    )
+}
+
 /** Volatile store for tests and previews. */
 class InMemoryCloudAiSettingsStore(
     private var preferences: CloudAiPreferences = CloudAiPreferences(),
 ) : CloudAiSettingsStore {
     private val keys = mutableMapOf<CloudAiProvider, String>()
     private var promptDismissed = false
+    private var geminiUsageDate: String? = null
+    private var geminiUsageCount: Int = 0
 
     @Synchronized override fun readPreferences(): CloudAiPreferences = preferences
 
@@ -76,6 +106,21 @@ class InMemoryCloudAiSettingsStore(
     @Synchronized override fun setAiPromptDismissed(dismissed: Boolean) {
         promptDismissed = dismissed
     }
+
+    @Synchronized
+    override fun readGeminiUsageToday(pacificDateIso: String): Int =
+        if (geminiUsageDate == pacificDateIso) geminiUsageCount else 0
+
+    @Synchronized
+    override fun recordGeminiUsage(pacificDateIso: String): Int {
+        if (geminiUsageDate != pacificDateIso) {
+            geminiUsageDate = pacificDateIso
+            geminiUsageCount = 1
+        } else {
+            geminiUsageCount += 1
+        }
+        return geminiUsageCount
+    }
 }
 
 /**
@@ -93,6 +138,9 @@ class AndroidKeyStoreCloudAiSettingsStore(context: Context) : CloudAiSettingsSto
         private const val PREF_ACTIVE_PROVIDER = "active_provider"
         private const val PREF_OPENROUTER_MODEL = "openrouter_model_id"
         private const val PREF_GEMINI_MODEL = "gemini_model_id"
+        private const val PREF_RESERVE_GEMINI_DEEP = "reserve_gemini_deep_only"
+        private const val PREF_GEMINI_USAGE_DATE = "gemini_usage_pt_date"
+        private const val PREF_GEMINI_USAGE_COUNT = "gemini_usage_pt_count"
         private const val PREF_PROMPT_DISMISSED = "ai_prompt_dismissed"
         private fun keyPref(provider: CloudAiProvider) = "sealed_key_${provider.id}"
     }
@@ -118,6 +166,7 @@ class AndroidKeyStoreCloudAiSettingsStore(context: Context) : CloudAiSettingsSto
             activeProvider = CloudAiProvider.fromId(prefs.getString(PREF_ACTIVE_PROVIDER, null)),
             openRouterModelId = openRouterModel,
             geminiModelId = geminiModel,
+            reserveGeminiForDeepAnalysis = prefs.getBoolean(PREF_RESERVE_GEMINI_DEEP, true),
         )
     }
 
@@ -128,6 +177,7 @@ class AndroidKeyStoreCloudAiSettingsStore(context: Context) : CloudAiSettingsSto
             .putString(PREF_ACTIVE_PROVIDER, preferences.activeProvider?.id)
             .putString(PREF_OPENROUTER_MODEL, preferences.openRouterModelId)
             .putString(PREF_GEMINI_MODEL, preferences.geminiModelId)
+            .putBoolean(PREF_RESERVE_GEMINI_DEEP, preferences.reserveGeminiForDeepAnalysis)
             .apply()
     }
 
@@ -162,6 +212,22 @@ class AndroidKeyStoreCloudAiSettingsStore(context: Context) : CloudAiSettingsSto
     @Synchronized
     override fun setAiPromptDismissed(dismissed: Boolean) {
         prefs.edit().putBoolean(PREF_PROMPT_DISMISSED, dismissed).apply()
+    }
+
+    @Synchronized
+    override fun readGeminiUsageToday(pacificDateIso: String): Int {
+        val storedDate = prefs.getString(PREF_GEMINI_USAGE_DATE, null)
+        return if (storedDate == pacificDateIso) prefs.getInt(PREF_GEMINI_USAGE_COUNT, 0) else 0
+    }
+
+    @Synchronized
+    override fun recordGeminiUsage(pacificDateIso: String): Int {
+        val nextCount = readGeminiUsageToday(pacificDateIso) + 1
+        prefs.edit()
+            .putString(PREF_GEMINI_USAGE_DATE, pacificDateIso)
+            .putInt(PREF_GEMINI_USAGE_COUNT, nextCount)
+            .apply()
+        return nextCount
     }
 
     private fun seal(plaintext: String): String? = try {

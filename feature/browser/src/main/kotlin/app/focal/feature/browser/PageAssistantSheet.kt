@@ -90,6 +90,7 @@ data class AssistantTurnUi(
     val response: ParsedAssistantResponse = ParsedAssistantResponse.EMPTY,
     val isStreaming: Boolean = false,
     val error: String? = null,
+    val engineBadge: String? = null,
 )
 
 enum class AssistantNoticeAction {
@@ -107,6 +108,13 @@ data class PageAssistantUiState(
     val wasTruncated: Boolean = false,
     val engineLabel: String = "On-device",
     val isCloud: Boolean = false,
+    val isDeepAnalysis: Boolean = false,
+    val canRunDeepAnalysis: Boolean = false,
+    val geminiUsageToday: Int = 0,
+    val geminiDailyLimitHint: Int = 20,
+    val canToggleOneOffHydrogenFollowUp: Boolean = false,
+    val useHydrogenForNextFollowUp: Boolean = false,
+    val followUpPlaceholder: String = "Ask a follow-up…",
     val phase: Phase = Phase.LOADING,
     val cloudSummary: ParsedAssistantResponse? = null,
     val localSummary: GroundedPageSummary? = null,
@@ -137,11 +145,12 @@ data class PageAssistantUiState(
  * Screen 04 · Smoked Glass Page Summary & Grounded Follow-Up Q&A Sheet.
  *
  * Supports:
- * - Free cloud models (Gemini 4 Hydrogen & OpenRouter Gemma 4 31B `:free`) with streaming TL;DR,
- *   structured bullets, clickable `¶N` paragraph citations, and multi-turn follow-up Q&A.
+ * - Free cloud models (OpenRouter Gemma 4 31B `:free` for everyday summaries & Q&A, plus
+ *   one-off Gemini 4 Hydrogen Deep Analysis to preserve the ~20/day free tier) with streaming
+ *   TL;DR, structured bullets, clickable `§N` paragraph citations, and multi-turn follow-up Q&A.
  * - Instant on-device summary fallback when offline, unconfigured, or on error.
  * - Zero-leak Private tab consent: always summarizes on-device first and asks once per page.
- * - Non-destructive citation inspection: tapping a `¶N` citation collapses the sheet into a compact
+ * - Non-destructive citation inspection: tapping a `§N` citation collapses the sheet into a compact
  *   peek bar so the user can verify the highlighted source paragraph without losing their thread.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -160,6 +169,8 @@ fun PageAssistantSheet(
     onOpenOpenRouterPrivacy: () -> Unit,
     onDismissConnectPrompt: () -> Unit,
     onDismiss: () -> Unit,
+    onRunDeepAnalysis: () -> Unit = {},
+    onToggleOneOffHydrogenFollowUp: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
@@ -526,12 +537,11 @@ fun PageAssistantSheet(
                             state.localSummary == null -> {
                             item(key = "loading_skeleton") {
                                 AssistantLoadingCard(
-                                    headline = if (state.phase == PageAssistantUiState.Phase.EXTRACTING) {
-                                        "Reading page…"
-                                    } else if (state.isCloud) {
-                                        "Summarizing with ${state.engineLabel}…"
-                                    } else {
-                                        "Summarizing on-device…"
+                                    headline = when {
+                                        state.phase == PageAssistantUiState.Phase.EXTRACTING -> "Reading page…"
+                                        state.isDeepAnalysis -> "Running deep analysis with Hydrogen…"
+                                        state.isCloud -> "Summarizing with ${state.engineLabel}…"
+                                        else -> "Summarizing on-device…"
                                     },
                                     subtitle = if (state.paragraphCount > 0) {
                                         "Grounded to ${state.paragraphCount} source blocks"
@@ -631,6 +641,63 @@ fun PageAssistantSheet(
                         }
                     }
 
+                    // One-off Deep Analysis upgrade card (Gemini 4 Hydrogen · ~20/day free tier)
+                    if (
+                        state.canRunDeepAnalysis &&
+                        !state.isDeepAnalysis &&
+                        state.phase == PageAssistantUiState.Phase.READY &&
+                        state.privateConsentProviderLabel == null &&
+                        !state.isAnswering
+                    ) {
+                        item(key = "deep_analysis_card") {
+                            FocalGroupedCard(
+                                modifier = Modifier.testTag("assistant_deep_analysis_card"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(
+                                            role = Role.Button,
+                                            onClickLabel = "Run one-off deep analysis with Gemini 4 Hydrogen",
+                                            onClick = onRunDeepAnalysis,
+                                        )
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = FocalGlyphs.Sparkles,
+                                        contentDescription = null,
+                                        tint = colors.inkPrimary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Deep analysis · Hydrogen",
+                                            style = typography.bodyCompact.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "One-off deeper reasoning · ${state.geminiUsageToday}/${state.geminiDailyLimitHint} today",
+                                            style = typography.captionMetadata,
+                                            color = colors.inkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    AssistantSmallPill(
+                                        label = "Run",
+                                        active = true,
+                                        onClick = onRunDeepAnalysis,
+                                        modifier = Modifier.testTag("assistant_deep_analysis_button"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Quiet one-time connect upsell when on-device and no cloud provider connected
                     if (state.showConnectPrompt && !state.isCloud && state.privateConsentProviderLabel == null) {
                         item(key = "connect_free_ai_card") {
@@ -660,7 +727,7 @@ fun PageAssistantSheet(
                                         )
                                     }
                                     Text(
-                                        text = "Connect free Gemini 4 Hydrogen or OpenRouter Gemma 4 31B in Settings › AI. Always \$0.",
+                                        text = "Connect free OpenRouter Gemma 4 31B for everyday summaries and Gemini 4 Hydrogen for one-off deep analysis in Settings › AI. Always \$0.",
                                         style = typography.captionMetadata,
                                         color = colors.inkSecondary,
                                     )
@@ -710,6 +777,15 @@ fun PageAssistantSheet(
                                         color = colors.inkOnPillActive,
                                     )
                                 }
+                            }
+
+                            turn.engineBadge?.takeIf { it.isNotBlank() }?.let { badge ->
+                                Text(
+                                    text = badge,
+                                    style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.inkSecondary,
+                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                )
                             }
 
                             // Assistant reply
@@ -818,7 +894,7 @@ fun PageAssistantSheet(
                             .background(colors.surfacePillSubtle)
                             .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Box(
                             modifier = Modifier
@@ -828,7 +904,7 @@ fun PageAssistantSheet(
                         ) {
                             if (questionDraft.isEmpty()) {
                                 Text(
-                                    text = "Ask a follow-up…",
+                                    text = state.followUpPlaceholder,
                                     style = typography.bodyCompact,
                                     color = colors.inkFaint,
                                     maxLines = 1,
@@ -856,6 +932,41 @@ fun PageAssistantSheet(
                                         contentDescription = "Ask a follow-up question about this page"
                                     },
                             )
+                        }
+
+                        if (state.canToggleOneOffHydrogenFollowUp) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 34.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (state.useHydrogenForNextFollowUp) {
+                                            colors.surfacePillActive
+                                        } else {
+                                            colors.inkPrimary.copy(alpha = 0.08f)
+                                        },
+                                    )
+                                    .testTag("assistant_followup_hydrogen_toggle")
+                                    .clickable(
+                                        enabled = !state.isAnswering,
+                                        role = Role.Switch,
+                                        onClickLabel = "Use Gemini 4 Hydrogen for next question only",
+                                        onClick = onToggleOneOffHydrogenFollowUp,
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "1× Deep",
+                                    style = typography.captionMetadata.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (state.useHydrogenForNextFollowUp) {
+                                        colors.inkOnPillActive
+                                    } else {
+                                        colors.inkSecondary
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
                         }
 
                         Box(

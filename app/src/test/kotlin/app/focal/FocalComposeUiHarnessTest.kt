@@ -1785,6 +1785,8 @@ class FocalComposeUiHarnessTest {
         var jumpedParaId = -1
         var askedQuestion = ""
         var consentedOnce = false
+        var deepAnalysisRuns = 0
+        var oneOffDeepToggles = 0
 
         var sheetState by mutableStateOf(
             PageAssistantUiState(
@@ -1793,6 +1795,10 @@ class FocalComposeUiHarnessTest {
                 paragraphCount = 24,
                 engineLabel = "Gemma 4 31B · Free",
                 isCloud = true,
+                canRunDeepAnalysis = true,
+                geminiUsageToday = 3,
+                geminiDailyLimitHint = 20,
+                canToggleOneOffHydrogenFollowUp = true,
                 phase = PageAssistantUiState.Phase.READY,
                 cloudSummary = ParsedAssistantResponse(
                     blocks = listOf(
@@ -1852,6 +1858,13 @@ class FocalComposeUiHarnessTest {
                     onOpenAiSettings = {},
                     onOpenOpenRouterPrivacy = {},
                     onDismissConnectPrompt = {},
+                    onRunDeepAnalysis = { deepAnalysisRuns += 1 },
+                    onToggleOneOffHydrogenFollowUp = {
+                        oneOffDeepToggles += 1
+                        sheetState = sheetState.copy(
+                            useHydrogenForNextFollowUp = !sheetState.useHydrogenForNextFollowUp,
+                        )
+                    },
                     onDismiss = {},
                 )
             }
@@ -1865,8 +1878,18 @@ class FocalComposeUiHarnessTest {
         composeRule.onNodeWithText("TL;DR").assertIsDisplayed()
         composeRule.onNodeWithText("What is the main recommendation?").assertIsDisplayed()
 
+        // Verify one-off Hydrogen Deep Analysis card & 1x Deep follow-up toggle
+        composeRule.onNodeWithTag("assistant_deep_analysis_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("One-off deeper reasoning · 3/20 today").assertIsDisplayed()
+        composeRule.onNodeWithTag("assistant_deep_analysis_button").performClick()
+        composeRule.onNodeWithTag("assistant_followup_hydrogen_toggle").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, deepAnalysisRuns)
+        assertEquals(1, oneOffDeepToggles)
+        assertTrue(sheetState.useHydrogenForNextFollowUp)
+
         // Tapping §2 citation collapses to peek bar without losing the conversation
-        composeRule.onNodeWithText("§2").performClick()
+        composeRule.onNodeWithText("§2").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(1, jumpedParaId)
         composeRule.onNodeWithTag("assistant_citation_peek_bar").assertIsDisplayed()
@@ -1875,14 +1898,14 @@ class FocalComposeUiHarnessTest {
         composeRule.onNodeWithTag("page_assistant_sheet").assertIsDisplayed()
 
         // Tapping suggested follow-up chip submits question
-        composeRule.onNodeWithText("Which backup algorithms are suggested?").performClick()
+        composeRule.onNodeWithText("Which backup algorithms are suggested?").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals("Which backup algorithms are suggested?", askedQuestion)
 
         // Verify private-tab one-tap consent card
-        sheetState = sheetState.copy(privateConsentProviderLabel = "Gemini 4 Hydrogen · Free tier")
+        sheetState = sheetState.copy(privateConsentProviderLabel = "Gemini 4 Hydrogen · Deep analysis")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("assistant_private_send_once").performClick()
+        composeRule.onNodeWithTag("assistant_private_send_once").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertTrue(consentedOnce)
     }

@@ -66,6 +66,9 @@ data class AiSettingsUiState(
     val geminiConnected: Boolean = false,
     val geminiKeyHint: String? = null,
     val geminiModelLabel: String = "Gemini 4 Hydrogen",
+    val reserveGeminiForDeepAnalysis: Boolean = true,
+    val geminiUsageToday: Int = 0,
+    val geminiDailyLimitHint: Int = 20,
     val geminiBusy: Boolean = false,
     val geminiStatus: String? = null,
     val geminiStatusIsError: Boolean = false,
@@ -88,6 +91,7 @@ internal fun AiSettingsSubPage(
     state: AiSettingsUiState,
     onSetEngineModeCloud: (Boolean) -> Unit,
     onSetActiveProvider: (String) -> Unit,
+    onSetReserveGeminiForDeepAnalysis: (Boolean) -> Unit = {},
     onConnectGeminiKey: (String) -> Unit,
     onDisconnectGemini: () -> Unit,
     onOpenGeminiKeyPage: () -> Unit,
@@ -192,8 +196,8 @@ internal fun AiSettingsSubPage(
         }
     }
 
-    // 2. Google Gemini (Gemini 4 Hydrogen free tier)
-    AiSectionGroup(title = "Google Gemini · Free Tier") {
+    // 2. Google Gemini (Gemini 4 Hydrogen free tier — reserved for one-off Deep Analysis by default)
+    AiSectionGroup(title = "Google Gemini · Deep Analysis (~20/day)") {
         FocalGroupedCard(modifier = Modifier.testTag("ai_provider_card_gemini")) {
             Column(
                 modifier = Modifier
@@ -214,9 +218,10 @@ internal fun AiSettingsSubPage(
                         )
                         Text(
                             text = if (state.geminiConnected) {
-                                state.geminiKeyHint?.let { "Key $it" } ?: "Connected"
+                                val usagePart = "${state.geminiUsageToday}/${state.geminiDailyLimitHint} today"
+                                state.geminiKeyHint?.let { "Key $it · $usagePart" } ?: "Connected · $usagePart"
                             } else {
-                                "AI Studio free-tier API key"
+                                "AI Studio free key · reserved for one-off deep analysis"
                             },
                             style = typography.captionMetadata,
                             color = colors.inkSecondary,
@@ -224,15 +229,28 @@ internal fun AiSettingsSubPage(
                     }
                     AiStatusChip(
                         label = when {
+                            state.geminiConnected && state.reserveGeminiForDeepAnalysis -> "Deep only"
                             state.geminiConnected && state.activeProviderId == "gemini" -> "Active"
                             state.geminiConnected -> "Connected"
-                            else -> "Free"
+                            else -> "~20/day"
                         },
-                        highlighted = state.geminiConnected && state.activeProviderId == "gemini",
+                        highlighted = state.geminiConnected &&
+                            (state.reserveGeminiForDeepAnalysis || state.activeProviderId == "gemini"),
                     )
                 }
 
                 if (state.geminiConnected) {
+                    FocalHairlineDivider(insetStart = 0.dp)
+                    FocalToggleRow(
+                        title = "Reserve for Deep Analysis only",
+                        subtitle = "Keep ~20/day free quota for one-offs; everyday summaries use OpenRouter or on-device",
+                        icon = FocalGlyphs.Sparkles,
+                        checked = state.reserveGeminiForDeepAnalysis,
+                        onCheckedChange = onSetReserveGeminiForDeepAnalysis,
+                        modifier = Modifier.testTag("ai_gemini_reserve_deep_toggle"),
+                    )
+                    FocalHairlineDivider(insetStart = 0.dp)
+
                     if (confirmingDisconnectGemini) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -264,9 +282,9 @@ internal fun AiSettingsSubPage(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (state.activeProviderId != "gemini") {
+                            if (!state.reserveGeminiForDeepAnalysis && state.activeProviderId != "gemini") {
                                 AiPillAction(
-                                    label = "Use Gemini",
+                                    label = "Use as everyday default",
                                     active = true,
                                     onClick = { onSetActiveProvider("gemini") },
                                 )
@@ -333,7 +351,7 @@ internal fun AiSettingsSubPage(
                 }
 
                 Text(
-                    text = "Free when your AI Studio key's Google Cloud project has no billing attached. Google may use free-tier inputs to improve products. Paid Gemini models are blocked.",
+                    text = "Reserved for one-off Deep Analysis (~20 req/day, resets midnight PT) on unbilled AI Studio projects. Paid Gemini models are blocked.",
                     style = typography.captionMetadata,
                     color = colors.inkSecondary,
                 )
@@ -341,8 +359,8 @@ internal fun AiSettingsSubPage(
         }
     }
 
-    // 3. OpenRouter (:free models only)
-    AiSectionGroup(title = "OpenRouter · Free Models Only") {
+    // 3. OpenRouter (:free models only — everyday summaries & Q&A)
+    AiSectionGroup(title = "OpenRouter · Everyday Summaries (Free)") {
         FocalGroupedCard(modifier = Modifier.testTag("ai_provider_card_openrouter")) {
             Column(
                 modifier = Modifier

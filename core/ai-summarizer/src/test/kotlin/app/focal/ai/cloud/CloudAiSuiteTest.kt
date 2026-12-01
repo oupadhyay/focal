@@ -283,6 +283,70 @@ class CloudAiSuiteTest {
         assertNull(store.resolveActiveTarget())
     }
 
+    @Test
+    fun cloudPageAssistant_deepAnalyzeUsesMediumReasoningAndDeepPromptWhileSummarizeUsesLow() = runTest {
+        val capturedBodies = mutableListOf<String>()
+        val transport = FakeTransport(
+            streamLines = listOf(
+                """data: {"choices":[{"delta":{"content":"TL;DR: Deep analysis [p0].\n\n## Core claims & evidence\n- Claim [p0]."}}]}""",
+                "data: [DONE]",
+            ),
+            onPostStream = { _, _, body -> capturedBodies += body },
+        )
+        val assistant = CloudPageAssistant(transport)
+        val hydrogen = CloudAiTarget(CloudAiCatalog.GEMINI_HYDROGEN, "AIzaSyValidTestKey12345678901234567890")
+        val page = PageContext("CIRG", "https://cirg.org/statements/1/", listOf(PageBlock(0, "Structured-lattice standards require hybrid backups.")))
+
+        assistant.summarize(hydrogen, page) {}
+        assistant.deepAnalyze(hydrogen, page) {}
+        assistant.askFollowUp(hydrogen, page, "Summary", emptyList(), "What are the gaps?", deepReasoning = true) {}
+
+        assertEquals(3, capturedBodies.size)
+        assertTrue(capturedBodies[0].contains(""""reasoning_effort":"low""""))
+        assertTrue(capturedBodies[1].contains(""""reasoning_effort":"medium""""))
+        assertTrue(capturedBodies[1].contains("Core claims & evidence"))
+        assertTrue(capturedBodies[1].contains("Gaps, tradeoffs & implications"))
+        assertTrue(capturedBodies[2].contains(""""reasoning_effort":"medium""""))
+    }
+
+    @Test
+    fun reserveGeminiForDeepAnalysis_keepsEverydayOffHydrogenAndTracksDailyPacificBudget() {
+        val store = InMemoryCloudAiSettingsStore()
+        assertTrue(store.readPreferences().reserveGeminiForDeepAnalysis)
+
+        // Only Gemini connected while reserved -> everyday stays null (on-device), deep target resolves Hydrogen
+        store.setApiKey(CloudAiProvider.GEMINI, "AIzaSyValidTestKey12345678901234567890")
+        assertNull(store.resolveActiveTarget())
+        assertEquals(CloudAiProvider.GEMINI, store.resolveDeepAnalysisTarget()?.provider)
+
+        // Add OpenRouter -> everyday resolves OpenRouter Gemma 4, deep still resolves Hydrogen
+        store.setApiKey(CloudAiProvider.OPENROUTER, "sk-or-v1-testkey123456789012345")
+        assertEquals(CloudAiProvider.OPENROUTER, store.resolveActiveTarget()?.provider)
+        assertEquals(CloudAiProvider.GEMINI, store.resolveDeepAnalysisTarget()?.provider)
+
+        // Turning off reservation allows Gemini as everyday provider when explicitly selected
+        store.writePreferences(
+            store.readPreferences().copy(
+                reserveGeminiForDeepAnalysis = false,
+                activeProvider = CloudAiProvider.GEMINI,
+            ),
+        )
+        assertEquals(CloudAiProvider.GEMINI, store.resolveActiveTarget()?.provider)
+
+        // Pacific date daily quota counter increments and resets cleanly on midnight PT rollover
+        assertEquals(0, store.readGeminiUsageToday("2026-12-01"))
+        assertEquals(1, store.recordGeminiUsage("2026-12-01"))
+        assertEquals(2, store.recordGeminiUsage("2026-12-01"))
+        assertEquals(2, store.readGeminiUsageToday("2026-12-01"))
+        assertEquals(0, store.readGeminiUsageToday("2026-12-02"))
+        assertEquals(1, store.recordGeminiUsage("2026-12-02"))
+
+        // ON_DEVICE_ONLY disables both everyday and deep targets
+        store.writePreferences(store.readPreferences().copy(engineMode = AssistantEngineMode.ON_DEVICE_ONLY))
+        assertNull(store.resolveActiveTarget())
+        assertNull(store.resolveDeepAnalysisTarget())
+    }
+
     private class FakeTransport(
         private val streamLines: List<String> = emptyList(),
         private val onPostStream: (String, Map<String, String>, String) -> Unit = { _, _, _ -> },

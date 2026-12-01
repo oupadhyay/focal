@@ -19,6 +19,7 @@ import app.focal.ai.cloud.PageContext
 import app.focal.ai.cloud.PageContextFormatter
 import app.focal.ai.cloud.connectedProviders
 import app.focal.ai.cloud.resolveActiveTarget
+import app.focal.ai.cloud.resolveDeepAnalysisTarget
 import app.focal.engine.api.EngineSession
 import app.focal.feature.browser.AssistantNoticeAction
 import app.focal.feature.browser.AssistantTurnUi
@@ -39,11 +40,11 @@ import kotlinx.coroutines.launch
  *
  * Privacy & cost guarantees:
  * - On-device summarization runs in RAM with zero network calls.
- * - Cloud calls only execute when the user has connected their own free Gemini / OpenRouter key
- *   and explicitly triggered summarize or asked a follow-up.
+ * - Everyday Pinch-to-Summarize uses OpenRouter (`:free` + `max_price = 0`) when connected,
+ *   reserving Gemini 4 Hydrogen (~20 RPD free tier) for explicit one-off Deep Analysis unless
+ *   the user turns off "Reserve for Deep Analysis only" in Settings › AI.
  * - Private tabs always run on-device first and require explicit one-tap per-page consent before
  *   sending page text to any cloud provider; consent is never persisted across pages.
- * - OpenRouter enforces `:free` slugs + `max_price = 0`; Gemini restricts to `gemini-4-hydrogen`.
  */
 class PageAssistantController(
     private val scope: CoroutineScope,
@@ -65,7 +66,9 @@ class PageAssistantController(
     private var currentPage: PageContext? = null
     private var currentPageIsPrivate: Boolean = false
     private var privateCloudConsentedForCurrentPage: Boolean = false
+    private var pendingDeepAnalysisAfterPrivateConsent: Boolean = false
     private var lastSummaryPlainText: String? = null
+    private val turnDeepFlags = mutableMapOf<Int, Boolean>()
 
     @Volatile
     private var pendingPkce: OpenRouterPkceRequest? = null
@@ -86,12 +89,16 @@ class PageAssistantController(
         currentPage = null
         currentPageIsPrivate = session.isPrivate
         privateCloudConsentedForCurrentPage = false
+        pendingDeepAnalysisAfterPrivateConsent = false
         lastSummaryPlainText = null
+        turnDeepFlags.clear()
 
-        val activeTarget = settingsStore.resolveActiveTarget()
+        val everydayTarget = settingsStore.resolveActiveTarget()
+        val deepTarget = settingsStore.resolveDeepAnalysisTarget()
+        val geminiUsageToday = settingsStore.readGeminiUsageToday()
         val initialEngineLabel = when {
             session.isPrivate -> localSummarizer.detectActiveBackend().badgeLabel
-            activeTarget != null -> activeTarget.model.shortLabel
+            everydayTarget != null -> everydayTarget.model.shortLabel
             else -> localSummarizer.detectActiveBackend().badgeLabel
         }
 
@@ -99,10 +106,19 @@ class PageAssistantController(
             pageTitle = stateSnapshot.title.ifBlank { stateSnapshot.domain },
             pageDomain = stateSnapshot.domain,
             engineLabel = initialEngineLabel,
-            isCloud = !session.isPrivate && activeTarget != null,
+            isCloud = !session.isPrivate && everydayTarget != null,
+            isDeepAnalysis = false,
+            canRunDeepAnalysis = deepTarget != null,
+            geminiUsageToday = geminiUsageToday,
+            geminiDailyLimitHint = CloudAiCatalog.GEMINI_FREE_DAILY_BUDGET_HINT,
+            canToggleOneOffHydrogenFollowUp = everydayTarget != null &&
+                everydayTarget.provider != CloudAiProvider.GEMINI &&
+                deepTarget != null,
+            useHydrogenForNextFollowUp = false,
+            followUpPlaceholder = defaultFollowUpPlaceholder(everydayTarget, deepTarget, isDeepSession = false),
             phase = PageAssistantUiState.Phase.EXTRACTING,
             hasConnectedProvider = settingsStore.connectedProviders().isNotEmpty(),
-            canSwitchToOnDevice = activeTarget != null,
+            canSwitchToOnDevice = everydayTarget != null,
         )
 
         session.indexDomParagraphs { domParas ->
@@ -118,11 +134,13 @@ class PageAssistantController(
             currentPage = page
             val formattedLengthExceeded = PageContextFormatter.format(page).contains("[Page truncated:")
             val target = settingsStore.resolveActiveTarget()
+            val deep = settingsStore.resolveDeepAnalysisTarget()
 
             _uiState.update {
                 it.copy(
                     paragraphCount = blocks.size,
                     wasTruncated = formattedLengthExceeded,
+                    canRunDeepAnalysis = deep != null && page.hasReadableText,
                     phase = PageAssistantUiState.Phase.LOADING,
                 )
             }
@@ -137,7 +155,12 @@ class PageAssistantController(
                 }
 
                 target != null && page.hasReadableText -> {
-                    runCloudSummary(myGeneration = myGeneration, target = target, page = page)
+                    runCloudSummary(
+                        myGeneration = myGeneration,
+                        target = target,
+                        page = page,
+                        isDeepAnalysis = false,
+                    )
                 }
 
                 else -> {
@@ -151,30 +174,88 @@ class PageAssistantController(
         }
     }
 
+    /**
+     * Runs an explicit one-off Deep Analysis on the current page using Gemini 4 Hydrogen
+     * (`reasoning_effort = "medium"`), without changing the user's everyday summary provider.
+     */
+    fun runDeepAnalysis() {
+        val page = currentPage ?: return
+        if (!page.hasReadableText) return
+        val deepTarget = settingsStore.resolveDeepAnalysisTarget() ?: return
+
+        if (currentPageIsPrivate && !privateCloudConsentedForCurrentPage) {
+            pendingDeepAnalysisAfterPrivateConsent = true
+            _uiState.update {
+                it.copy(privateConsentProviderLabel = CloudAiCatalog.GEMINI_HYDROGEN_DEEP_LABEL)
+            }
+            return
+        }
+
+        cancelActiveWork()
+        val myGeneration = ++generation
+        runCloudSummary(
+            myGeneration = myGeneration,
+            target = deepTarget,
+            page = page,
+            isDeepAnalysis = true,
+        )
+    }
+
+    /** Arms or disarms Gemini 4 Hydrogen for the next single follow-up question only. */
+    fun toggleOneOffHydrogenFollowUp() {
+        val current = _uiState.value
+        if (!current.canToggleOneOffHydrogenFollowUp || current.isAnswering) return
+        val nextArmed = !current.useHydrogenForNextFollowUp
+        _uiState.update {
+            it.copy(
+                useHydrogenForNextFollowUp = nextArmed,
+                followUpPlaceholder = if (nextArmed) {
+                    "Ask Hydrogen (1× deep)…"
+                } else {
+                    "Ask a follow-up…"
+                },
+            )
+        }
+    }
+
     /** User tapped "Send once" on the Private tab consent card (applies only to current page). */
     fun consentPrivateCloudOnce() {
         val page = currentPage ?: return
-        val target = settingsStore.resolveActiveTarget() ?: return
         if (!page.hasReadableText) return
+        val runDeep = pendingDeepAnalysisAfterPrivateConsent
+        pendingDeepAnalysisAfterPrivateConsent = false
+        val target = if (runDeep) {
+            settingsStore.resolveDeepAnalysisTarget()
+        } else {
+            settingsStore.resolveActiveTarget()
+        } ?: return
+
         privateCloudConsentedForCurrentPage = true
         cancelActiveWork()
         val myGeneration = ++generation
         _uiState.update {
             it.copy(
                 privateConsentProviderLabel = null,
-                engineLabel = target.model.shortLabel,
+                engineLabel = if (runDeep) CloudAiCatalog.GEMINI_HYDROGEN_DEEP_LABEL else target.model.shortLabel,
                 isCloud = true,
+                isDeepAnalysis = runDeep,
                 phase = PageAssistantUiState.Phase.LOADING,
                 notice = null,
                 noticeActionLabel = null,
                 noticeAction = AssistantNoticeAction.NONE,
             )
         }
-        runCloudSummary(myGeneration = myGeneration, target = target, page = page)
+        runCloudSummary(
+            myGeneration = myGeneration,
+            target = target,
+            page = page,
+            isDeepAnalysis = runDeep,
+        )
     }
 
     /** User chose "Stay on-device" on the Private tab consent card. */
     fun declinePrivateCloud() {
+        pendingDeepAnalysisAfterPrivateConsent = false
         privateCloudConsentedForCurrentPage = false
         _uiState.update { it.copy(privateConsentProviderLabel = null) }
     }
@@ -187,7 +268,9 @@ class PageAssistantController(
         _uiState.update {
             it.copy(
                 isCloud = false,
+                isDeepAnalysis = false,
                 canAskFollowUp = false,
+                useHydrogenForNextFollowUp = false,
                 privateConsentProviderLabel = null,
                 notice = null,
                 noticeActionLabel = null,
@@ -198,14 +281,24 @@ class PageAssistantController(
         runOnDeviceSummary(myGeneration = myGeneration, page = page, privateConsentProvider = null)
     }
 
-    /** Retries the summary with the currently configured engine. */
+    /** Retries the summary with the currently configured engine (or Deep Analysis if active). */
     fun retrySummary() {
         val page = currentPage ?: return
-        val target = settingsStore.resolveActiveTarget()
+        val retryingDeep = _uiState.value.isDeepAnalysis
+        val target = if (retryingDeep) {
+            settingsStore.resolveDeepAnalysisTarget()
+        } else {
+            settingsStore.resolveActiveTarget()
+        }
         cancelActiveWork()
         val myGeneration = ++generation
         if (target != null && page.hasReadableText && (!currentPageIsPrivate || privateCloudConsentedForCurrentPage)) {
-            runCloudSummary(myGeneration = myGeneration, target = target, page = page)
+            runCloudSummary(
+                myGeneration = myGeneration,
+                target = target,
+                page = page,
+                isDeepAnalysis = retryingDeep,
+            )
         } else {
             runOnDeviceSummary(myGeneration = myGeneration, page = page, privateConsentProvider = null)
         }
@@ -216,21 +309,45 @@ class PageAssistantController(
         val question = rawQuestion.trim()
         if (question.isEmpty()) return
         val page = currentPage ?: return
-        val target = settingsStore.resolveActiveTarget() ?: return
         if (currentPageIsPrivate && !privateCloudConsentedForCurrentPage) return
         if (_uiState.value.isAnswering) return
 
+        val everydayTarget = settingsStore.resolveActiveTarget()
+        val deepTarget = settingsStore.resolveDeepAnalysisTarget()
+        val useOneOffDeep = _uiState.value.useHydrogenForNextFollowUp && deepTarget != null
+        val target = when {
+            useOneOffDeep -> deepTarget
+            everydayTarget != null -> everydayTarget
+            _uiState.value.isDeepAnalysis -> deepTarget
+            else -> null
+        } ?: return
+
+        val isDeepTurn = useOneOffDeep || (everydayTarget == null && target.provider == CloudAiProvider.GEMINI)
         val myGeneration = generation
         val turnId = ++turnIdCounter
+        turnDeepFlags[turnId] = isDeepTurn
         val completedHistory = _uiState.value.turns
             .filter { !it.isStreaming && it.error == null && !it.response.isEmpty }
             .map { AssistantChatTurn(it.question, it.response.toPlainText()) }
 
-        val newTurn = AssistantTurnUi(id = turnId, question = question, isStreaming = true)
+        val badge = if (target.provider == CloudAiProvider.GEMINI && everydayTarget != null) {
+            "Gemini 4 Hydrogen · 1× Deep"
+        } else {
+            null
+        }
+        val newTurn = AssistantTurnUi(
+            id = turnId,
+            question = question,
+            isStreaming = true,
+            engineBadge = badge,
+        )
         _uiState.update {
             it.copy(
                 turns = it.turns + newTurn,
                 isAnswering = true,
+                // Always reset 1-shot Deep toggle immediately so subsequent turns return to Gemma 4.
+                useHydrogenForNextFollowUp = false,
+                followUpPlaceholder = defaultFollowUpPlaceholder(everydayTarget, deepTarget, it.isDeepAnalysis),
             )
         }
 
@@ -241,15 +358,24 @@ class PageAssistantController(
             page = page,
             history = completedHistory,
             question = question,
+            deepReasoning = isDeepTurn,
         )
     }
 
-    /** Retries a failed follow-up turn in place. */
+    /** Retries a failed follow-up turn in place using the same model mode as the original turn. */
     fun retryTurn(turnId: Int) {
         val page = currentPage ?: return
-        val target = settingsStore.resolveActiveTarget() ?: return
         if (currentPageIsPrivate && !privateCloudConsentedForCurrentPage) return
         if (_uiState.value.isAnswering) return
+
+        val isDeepTurn = turnDeepFlags[turnId] == true
+        val everydayTarget = settingsStore.resolveActiveTarget()
+        val deepTarget = settingsStore.resolveDeepAnalysisTarget()
+        val target = if (isDeepTurn) {
+            deepTarget ?: everydayTarget
+        } else {
+            everydayTarget ?: if (_uiState.value.isDeepAnalysis) deepTarget else null
+        } ?: return
 
         val existingIndex = _uiState.value.turns.indexOfFirst { it.id == turnId }
         if (existingIndex < 0) return
@@ -274,6 +400,7 @@ class PageAssistantController(
             page = page,
             history = history,
             question = question,
+            deepReasoning = isDeepTurn,
         )
     }
 
@@ -296,6 +423,8 @@ class PageAssistantController(
         currentSessionId = null
         currentPage = null
         privateCloudConsentedForCurrentPage = false
+        pendingDeepAnalysisAfterPrivateConsent = false
+        turnDeepFlags.clear()
         _uiState.update { it.copy(isCollapsedForCitation = false, isAnswering = false) }
     }
 
@@ -313,6 +442,25 @@ class PageAssistantController(
         refreshSettingsUi()
     }
 
+    fun setReserveGeminiForDeepAnalysis(reserve: Boolean) {
+        val prefs = settingsStore.readPreferences()
+        val hasOpenRouter = !settingsStore.getApiKey(CloudAiProvider.OPENROUTER).isNullOrBlank()
+        val nextActive = when {
+            reserve && prefs.activeProvider == CloudAiProvider.GEMINI ->
+                if (hasOpenRouter) CloudAiProvider.OPENROUTER else null
+            !reserve && prefs.activeProvider == null && !settingsStore.getApiKey(CloudAiProvider.GEMINI).isNullOrBlank() ->
+                if (hasOpenRouter) CloudAiProvider.OPENROUTER else CloudAiProvider.GEMINI
+            else -> prefs.activeProvider
+        }
+        settingsStore.writePreferences(
+            prefs.copy(
+                reserveGeminiForDeepAnalysis = reserve,
+                activeProvider = nextActive,
+            ),
+        )
+        refreshSettingsUi()
+    }
+
     fun setActiveProvider(providerId: String) {
         val provider = CloudAiProvider.fromId(providerId) ?: return
         if (settingsStore.getApiKey(provider).isNullOrBlank()) return
@@ -321,6 +469,11 @@ class PageAssistantController(
             prefs.copy(
                 activeProvider = provider,
                 engineMode = AssistantEngineMode.CLOUD_WHEN_CONNECTED,
+                reserveGeminiForDeepAnalysis = if (provider == CloudAiProvider.GEMINI) {
+                    false
+                } else {
+                    prefs.reserveGeminiForDeepAnalysis
+                },
             ),
         )
         refreshSettingsUi()
@@ -341,13 +494,22 @@ class PageAssistantController(
                 is KeyValidationResult.Valid -> {
                     settingsStore.setApiKey(CloudAiProvider.GEMINI, key)
                     val prefs = settingsStore.readPreferences()
-                    settingsStore.writePreferences(
-                        prefs.copy(
-                            activeProvider = CloudAiProvider.GEMINI,
-                            engineMode = AssistantEngineMode.CLOUD_WHEN_CONNECTED,
-                        ),
-                    )
-                    geminiStatusMessage = "Connected · ${result.statusLine}"
+                    if (prefs.reserveGeminiForDeepAnalysis) {
+                        // Keep everyday summaries on OpenRouter (or on-device) so the ~20/day
+                        // Hydrogen quota is strictly preserved for one-off Deep Analysis.
+                        settingsStore.writePreferences(
+                            prefs.copy(engineMode = AssistantEngineMode.CLOUD_WHEN_CONNECTED),
+                        )
+                        geminiStatusMessage = "Connected for one-off Deep Analysis (~20/day)"
+                    } else {
+                        settingsStore.writePreferences(
+                            prefs.copy(
+                                activeProvider = CloudAiProvider.GEMINI,
+                                engineMode = AssistantEngineMode.CLOUD_WHEN_CONNECTED,
+                            ),
+                        )
+                        geminiStatusMessage = "Connected · ${result.statusLine}"
+                    }
                     geminiStatusError = false
                 }
                 is KeyValidationResult.Invalid -> {
@@ -522,12 +684,33 @@ class PageAssistantController(
         myGeneration: Int,
         target: CloudAiTarget,
         page: PageContext,
+        isDeepAnalysis: Boolean,
     ) {
         activeJob = scope.launch {
+            val everydayTarget = settingsStore.resolveActiveTarget()
+            val deepTarget = settingsStore.resolveDeepAnalysisTarget()
+            val updatedGeminiUsage = if (target.provider == CloudAiProvider.GEMINI) {
+                settingsStore.recordGeminiUsage().also { refreshSettingsUi() }
+            } else {
+                settingsStore.readGeminiUsageToday()
+            }
+
             _uiState.update {
                 it.copy(
-                    engineLabel = target.model.shortLabel,
+                    engineLabel = if (isDeepAnalysis) {
+                        CloudAiCatalog.GEMINI_HYDROGEN_DEEP_LABEL
+                    } else {
+                        target.model.shortLabel
+                    },
                     isCloud = true,
+                    isDeepAnalysis = isDeepAnalysis,
+                    canRunDeepAnalysis = !isDeepAnalysis && deepTarget != null && page.hasReadableText,
+                    geminiUsageToday = updatedGeminiUsage,
+                    canToggleOneOffHydrogenFollowUp = everydayTarget != null &&
+                        everydayTarget.provider != CloudAiProvider.GEMINI &&
+                        deepTarget != null,
+                    useHydrogenForNextFollowUp = false,
+                    followUpPlaceholder = defaultFollowUpPlaceholder(everydayTarget, deepTarget, isDeepAnalysis),
                     phase = PageAssistantUiState.Phase.LOADING,
                     cloudSummary = null,
                     notice = null,
@@ -537,15 +720,21 @@ class PageAssistantController(
                 )
             }
             try {
-                val finalRaw = cloudAssistant.summarize(target, page) { partial ->
-                    if (generation != myGeneration) return@summarize
-                    val parsed = AssistantResponseParser.parse(partial, page.validParaIds)
-                    _uiState.update {
-                        it.copy(
-                            phase = PageAssistantUiState.Phase.STREAMING,
-                            cloudSummary = parsed,
-                        )
+                val onPartial: (String) -> Unit = { partial ->
+                    if (generation == myGeneration) {
+                        val parsed = AssistantResponseParser.parse(partial, page.validParaIds)
+                        _uiState.update {
+                            it.copy(
+                                phase = PageAssistantUiState.Phase.STREAMING,
+                                cloudSummary = parsed,
+                            )
+                        }
                     }
+                }
+                val finalRaw = if (isDeepAnalysis) {
+                    cloudAssistant.deepAnalyze(target, page, onPartial)
+                } else {
+                    cloudAssistant.summarize(target, page, onPartial)
                 }
                 if (generation != myGeneration) return@launch
                 val parsed = AssistantResponseParser.parse(finalRaw, page.validParaIds)
@@ -582,6 +771,8 @@ class PageAssistantController(
                             PageAssistantUiState.Phase.ERROR
                         },
                         isCloud = false,
+                        isDeepAnalysis = false,
+                        canRunDeepAnalysis = deepTarget != null && page.hasReadableText,
                         engineLabel = fallbackLocal?.backend?.badgeLabel ?: target.model.shortLabel,
                         localSummary = fallbackLocal,
                         notice = err.userMessage,
@@ -609,12 +800,16 @@ class PageAssistantController(
             if (generation != myGeneration) return@launch
             val summary = result.getOrNull()
             val hasProvider = settingsStore.connectedProviders().isNotEmpty()
+            val deepTarget = settingsStore.resolveDeepAnalysisTarget()
             val showConnect = !hasProvider && !settingsStore.isAiPromptDismissed() && privateConsentProvider == null
             _uiState.update {
                 if (summary != null) {
                     it.copy(
                         engineLabel = summary.backend.badgeLabel,
                         isCloud = false,
+                        isDeepAnalysis = false,
+                        canRunDeepAnalysis = deepTarget != null && page.hasReadableText,
+                        geminiUsageToday = settingsStore.readGeminiUsageToday(),
                         phase = PageAssistantUiState.Phase.READY,
                         localSummary = summary,
                         privateConsentProviderLabel = privateConsentProvider,
@@ -625,6 +820,8 @@ class PageAssistantController(
                 } else {
                     it.copy(
                         isCloud = false,
+                        isDeepAnalysis = false,
+                        canRunDeepAnalysis = false,
                         phase = PageAssistantUiState.Phase.ERROR,
                         notice = "Could not extract readable text from this page.",
                         noticeActionLabel = "Retry",
@@ -645,8 +842,14 @@ class PageAssistantController(
         page: PageContext,
         history: List<AssistantChatTurn>,
         question: String,
+        deepReasoning: Boolean,
     ) {
         activeJob = scope.launch {
+            if (target.provider == CloudAiProvider.GEMINI) {
+                val updatedUsage = settingsStore.recordGeminiUsage()
+                _uiState.update { it.copy(geminiUsageToday = updatedUsage) }
+                refreshSettingsUi()
+            }
             try {
                 val finalRaw = cloudAssistant.askFollowUp(
                     target = target,
@@ -654,6 +857,7 @@ class PageAssistantController(
                     summaryText = lastSummaryPlainText,
                     history = history,
                     question = question,
+                    deepReasoning = deepReasoning,
                 ) { partial ->
                     if (generation != myGeneration) return@askFollowUp
                     val parsed = AssistantResponseParser.parse(partial, page.validParaIds)
@@ -698,6 +902,16 @@ class PageAssistantController(
         }
     }
 
+    private fun defaultFollowUpPlaceholder(
+        everydayTarget: CloudAiTarget?,
+        deepTarget: CloudAiTarget?,
+        isDeepSession: Boolean,
+    ): String = when {
+        everydayTarget != null -> "Ask a follow-up…"
+        isDeepSession && deepTarget != null -> "Ask Hydrogen (uses 1/${CloudAiCatalog.GEMINI_FREE_DAILY_BUDGET_HINT})…"
+        else -> "Ask a follow-up…"
+    }
+
     private fun cancelActiveWork() {
         activeJob?.cancel()
         activeJob = null
@@ -718,7 +932,8 @@ class PageAssistantController(
     private fun reconcileActiveProviderAfterDisconnect(disconnected: CloudAiProvider) {
         val prefs = settingsStore.readPreferences()
         if (prefs.activeProvider == disconnected) {
-            val fallback = settingsStore.connectedProviders().firstOrNull()
+            val fallback = settingsStore.connectedProviders()
+                .firstOrNull { !(prefs.reserveGeminiForDeepAnalysis && it == CloudAiProvider.GEMINI) }
             settingsStore.writePreferences(prefs.copy(activeProvider = fallback))
         }
     }
@@ -727,18 +942,26 @@ class PageAssistantController(
         val prefs = settingsStore.readPreferences()
         val geminiKey = settingsStore.getApiKey(CloudAiProvider.GEMINI)
         val openRouterKey = settingsStore.getApiKey(CloudAiProvider.OPENROUTER)
-        val resolvedTarget = settingsStore.resolveActiveTarget()
+        val everydayTarget = settingsStore.resolveActiveTarget()
+        val deepTarget = settingsStore.resolveDeepAnalysisTarget()
+        val geminiUsage = settingsStore.readGeminiUsageToday()
         val summarySubtitle = when {
             prefs.engineMode == AssistantEngineMode.ON_DEVICE_ONLY -> "On-device only"
-            resolvedTarget != null -> resolvedTarget.model.shortLabel
+            everydayTarget != null && deepTarget != null && prefs.reserveGeminiForDeepAnalysis ->
+                "${everydayTarget.model.displayName} · Hydrogen deep"
+            everydayTarget != null -> everydayTarget.model.shortLabel
+            deepTarget != null && prefs.reserveGeminiForDeepAnalysis -> "On-device · Hydrogen deep"
             else -> "On-device · Connect free AI"
         }
         return AiSettingsUiState(
             engineModeCloud = prefs.engineMode == AssistantEngineMode.CLOUD_WHEN_CONNECTED,
-            activeProviderId = resolvedTarget?.provider?.id ?: prefs.activeProvider?.id,
+            activeProviderId = everydayTarget?.provider?.id ?: prefs.activeProvider?.id,
             geminiConnected = !geminiKey.isNullOrBlank(),
             geminiKeyHint = maskKey(geminiKey),
             geminiModelLabel = CloudAiCatalog.GEMINI_HYDROGEN.displayName,
+            reserveGeminiForDeepAnalysis = prefs.reserveGeminiForDeepAnalysis,
+            geminiUsageToday = geminiUsage,
+            geminiDailyLimitHint = CloudAiCatalog.GEMINI_FREE_DAILY_BUDGET_HINT,
             geminiBusy = geminiBusy,
             geminiStatus = geminiStatusMessage,
             geminiStatusIsError = geminiStatusError,
