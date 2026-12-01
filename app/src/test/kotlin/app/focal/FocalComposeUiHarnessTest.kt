@@ -1218,15 +1218,53 @@ class FocalComposeUiHarnessTest {
         val appearanceSnap = composeRule.captureSnapshotPng("20_settings_appearance_tab_tidying.png")
         assertTrue(appearanceSnap.length() > 1_000L)
 
-        // Back to Root hub -> Navigate into AI sub-page & verify free Gemini / OpenRouter controls
+        // Back to Root hub -> Navigate into AI hub & verify Engine / Connections / Privacy sub-pages
         composeRule.onNodeWithTag("settings_subpage_back").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_row_ai").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Gemini 4 Hydrogen").assertIsDisplayed()
-        composeRule.onNodeWithText("Sign in with OpenRouter").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_settings_row_engine").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_settings_row_connections").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_settings_row_privacy").assertIsDisplayed()
         val aiSnap = composeRule.captureSnapshotPng("21_settings_ai_subpage.png")
         assertTrue(aiSnap.length() > 1_000L)
+
+        // AI -> Engine sub-page
+        composeRule.onNodeWithTag("ai_settings_row_engine").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Cloud (Free)").assertIsDisplayed()
+        composeRule.onNodeWithText("Gemma 4 31B").assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_gemini_reserve_deep_toggle").assertIsDisplayed()
+        val aiEngineSnap = composeRule.captureSnapshotPng("21a_settings_ai_engine.png")
+        assertTrue(aiEngineSnap.length() > 1_000L)
+        composeRule.onNodeWithTag("settings_subpage_back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ai_settings_row_connections").assertIsDisplayed()
+
+        // AI -> Connections sub-page
+        composeRule.onNodeWithTag("ai_settings_row_connections").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Gemini 4 Hydrogen").assertIsDisplayed()
+        composeRule.onNodeWithText("Sign in with OpenRouter").assertIsDisplayed()
+        val aiConnectionsSnap = composeRule.captureSnapshotPng("21b_settings_ai_connections.png")
+        assertTrue(aiConnectionsSnap.length() > 1_000L)
+        composeRule.onNodeWithTag("settings_subpage_back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ai_settings_row_privacy").assertIsDisplayed()
+
+        // AI -> Privacy sub-page (includes OpenRouter ZDR / safety-retention copy & link)
+        composeRule.onNodeWithTag("ai_settings_row_privacy").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Ask before sending private tabs").assertIsDisplayed()
+        composeRule.onNodeWithText("Strict ZDR-only", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("ai_openrouter_privacy_button").assertIsDisplayed()
+        val aiPrivacySnap = composeRule.captureSnapshotPng("21c_settings_ai_privacy.png")
+        assertTrue(aiPrivacySnap.length() > 1_000L)
+
+        // Pop Privacy -> AI hub -> Root hub
+        composeRule.onNodeWithTag("settings_subpage_back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("ai_settings_row_engine").assertIsDisplayed()
 
         // Back to Root hub -> Navigate into Privacy & Security & verify 2-step Clear Browsing Data confirm
         composeRule.onNodeWithTag("settings_subpage_back").performClick()

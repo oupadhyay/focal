@@ -129,15 +129,30 @@ sealed interface UpdateBannerState {
 
 /**
  * Navigation destinations inside [GlobalSettingsSheet], keeping the root Settings hub compact
- * with dedicated sub-pages for Search Engine, Appearance, AI, Privacy & Security, and About.
+ * with dedicated sub-pages for Search Engine, Appearance, AI (Engine / Connections / Privacy),
+ * Privacy & Security, and About.
  */
-enum class SettingsSubPage(val title: String) {
-    Root("Settings"),
-    SearchEngine("Search Engine"),
-    Appearance("Appearance"),
-    Ai("AI"),
-    PrivacyAndSecurity("Privacy & Security"),
-    About("About"),
+enum class SettingsSubPage(
+    val title: String,
+    val parent: SettingsSubPage? = null,
+) {
+    Root("Settings", parent = null),
+    SearchEngine("Search Engine", parent = Root),
+    Appearance("Appearance", parent = Root),
+    Ai("AI", parent = Root),
+    AiEngine("Engine", parent = Ai),
+    AiConnections("Connections", parent = Ai),
+    AiPrivacy("Privacy", parent = Ai),
+    PrivacyAndSecurity("Privacy & Security", parent = Root),
+    About("About", parent = Root),
+    ;
+
+    val depth: Int
+        get() = when {
+            parent == null -> 0
+            parent.parent == null -> 1
+            else -> 2
+        }
 }
 
 /**
@@ -342,7 +357,9 @@ fun GlobalSettingsSheet(
                                     .size(48.dp)
                                     .clip(CircleShape)
                                     .testTag("settings_subpage_back")
-                                    .clickable(role = Role.Button) { navigateSubPage(SettingsSubPage.Root) },
+                                    .clickable(role = Role.Button) {
+                                        navigateSubPage(activeSubPage.parent ?: SettingsSubPage.Root)
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Box(
@@ -383,7 +400,7 @@ fun GlobalSettingsSheet(
                 AnimatedContent(
                     targetState = activeSubPage,
                     transitionSpec = {
-                        val enteringSubPage = targetState != SettingsSubPage.Root
+                        val enteringSubPage = targetState.depth > initialState.depth
                         if (enteringSubPage) {
                             (slideInHorizontally(
                                 animationSpec = tween(190, easing = FastOutSlowInEasing),
@@ -448,18 +465,37 @@ fun GlobalSettingsSheet(
                             }
 
                             SettingsSubPage.Ai -> {
-                                AiSettingsSubPage(
+                                AiSettingsHubPage(
+                                    state = aiSettingsState,
+                                    onSelectPage = navigateSubPage,
+                                )
+                            }
+
+                            SettingsSubPage.AiEngine -> {
+                                AiEngineSubPage(
                                     state = aiSettingsState,
                                     onSetEngineModeCloud = onSetAiEngineModeCloud,
-                                    onSetActiveProvider = onSetActiveAiProvider,
                                     onSetReserveGeminiForDeepAnalysis = onSetReserveGeminiForDeepAnalysis,
+                                    onSelectOpenRouterModel = onSelectOpenRouterModel,
+                                    onOpenConnections = { navigateSubPage(SettingsSubPage.AiConnections) },
+                                )
+                            }
+
+                            SettingsSubPage.AiConnections -> {
+                                AiConnectionsSubPage(
+                                    state = aiSettingsState,
+                                    onSetActiveProvider = onSetActiveAiProvider,
                                     onConnectGeminiKey = onConnectGeminiKey,
                                     onDisconnectGemini = onDisconnectGemini,
                                     onOpenGeminiKeyPage = onOpenGeminiKeyPage,
                                     onStartOpenRouterOAuth = onStartOpenRouterOAuth,
                                     onConnectOpenRouterKey = onConnectOpenRouterKey,
                                     onDisconnectOpenRouter = onDisconnectOpenRouter,
-                                    onSelectOpenRouterModel = onSelectOpenRouterModel,
+                                )
+                            }
+
+                            SettingsSubPage.AiPrivacy -> {
+                                AiPrivacySubPage(
                                     onOpenOpenRouterPrivacyPage = onOpenOpenRouterPrivacyPage,
                                 )
                             }

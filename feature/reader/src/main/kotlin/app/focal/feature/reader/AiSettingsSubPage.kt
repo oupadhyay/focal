@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import app.focal.design.FocalGlyphs
 import app.focal.design.FocalGroupedCard
 import app.focal.design.FocalHairlineDivider
+import app.focal.design.FocalMenuRow
 import app.focal.design.FocalTheme
 import app.focal.design.FocalToggleRow
 
@@ -85,29 +86,108 @@ data class AiSettingsUiState(
     val summarySubtitle: String = "On-device only",
 )
 
+/**
+ * Compact AI settings hub (`Settings › AI`) drilling into dedicated `Engine`, `Connections`,
+ * and `Privacy` sub-pages.
+ */
+@Composable
+internal fun AiSettingsHubPage(
+    state: AiSettingsUiState,
+    onSelectPage: (SettingsSubPage) -> Unit,
+) {
+    val selectedOpenRouterLabel = remember(state.openRouterSelectedModelId, state.openRouterPresetModels) {
+        state.openRouterPresetModels.firstOrNull { it.id == state.openRouterSelectedModelId }?.label
+            ?: state.openRouterSelectedModelId.substringAfter('/').removeSuffix(":free")
+    }
+
+    val engineSubtitle = remember(
+        state.engineModeCloud,
+        state.activeProviderId,
+        state.openRouterConnected,
+        state.geminiConnected,
+        state.reserveGeminiForDeepAnalysis,
+        selectedOpenRouterLabel,
+    ) {
+        when {
+            !state.engineModeCloud -> "On-device only"
+            state.openRouterConnected && (state.activeProviderId == "openrouter" || state.reserveGeminiForDeepAnalysis) ->
+                "Cloud (Free) · $selectedOpenRouterLabel"
+            state.geminiConnected && !state.reserveGeminiForDeepAnalysis && state.activeProviderId == "gemini" ->
+                "Cloud (Free) · ${state.geminiModelLabel}"
+            state.geminiConnected && state.reserveGeminiForDeepAnalysis ->
+                "On-device · Hydrogen deep"
+            else -> "Cloud (Free) · On-device fallback"
+        }
+    }
+
+    val connectionsSubtitle = remember(
+        state.openRouterConnected,
+        state.geminiConnected,
+        state.reserveGeminiForDeepAnalysis,
+    ) {
+        when {
+            state.openRouterConnected && state.geminiConnected && state.reserveGeminiForDeepAnalysis ->
+                "OpenRouter · Gemini (Deep)"
+            state.openRouterConnected && state.geminiConnected ->
+                "OpenRouter · Gemini"
+            state.openRouterConnected -> "OpenRouter connected"
+            state.geminiConnected && state.reserveGeminiForDeepAnalysis -> "Gemini (Deep only)"
+            state.geminiConnected -> "Gemini connected"
+            else -> "Connect OpenRouter or Gemini"
+        }
+    }
+
+    FocalGroupedCard {
+        FocalMenuRow(
+            title = SettingsSubPage.AiEngine.title,
+            subtitle = engineSubtitle,
+            icon = FocalGlyphs.Sparkles,
+            showChevron = true,
+            onClick = { onSelectPage(SettingsSubPage.AiEngine) },
+            modifier = Modifier.testTag("ai_settings_row_engine"),
+        )
+
+        FocalHairlineDivider()
+
+        FocalMenuRow(
+            title = SettingsSubPage.AiConnections.title,
+            subtitle = connectionsSubtitle,
+            icon = FocalGlyphs.Convert,
+            showChevron = true,
+            onClick = { onSelectPage(SettingsSubPage.AiConnections) },
+            modifier = Modifier.testTag("ai_settings_row_connections"),
+        )
+
+        FocalHairlineDivider()
+
+        FocalMenuRow(
+            title = SettingsSubPage.AiPrivacy.title,
+            subtitle = "Private tabs locked · KeyStore AES-256",
+            icon = FocalGlyphs.Lock,
+            showChevron = true,
+            onClick = { onSelectPage(SettingsSubPage.AiPrivacy) },
+            modifier = Modifier.testTag("ai_settings_row_privacy"),
+        )
+    }
+}
+
+/**
+ * `Settings › AI › Engine`: controls Cloud vs On-device mode, everyday `:free` OpenRouter model
+ * selection, and Gemini 4 Hydrogen Deep Analysis reservation.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AiSettingsSubPage(
+internal fun AiEngineSubPage(
     state: AiSettingsUiState,
     onSetEngineModeCloud: (Boolean) -> Unit,
-    onSetActiveProvider: (String) -> Unit,
-    onSetReserveGeminiForDeepAnalysis: (Boolean) -> Unit = {},
-    onConnectGeminiKey: (String) -> Unit,
-    onDisconnectGemini: () -> Unit,
-    onOpenGeminiKeyPage: () -> Unit,
-    onStartOpenRouterOAuth: () -> Unit,
-    onConnectOpenRouterKey: (String) -> Unit,
-    onDisconnectOpenRouter: () -> Unit,
+    onSetReserveGeminiForDeepAnalysis: (Boolean) -> Unit,
     onSelectOpenRouterModel: (String) -> Unit,
-    onOpenOpenRouterPrivacyPage: () -> Unit,
+    onOpenConnections: () -> Unit,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
     val focusManager = LocalFocusManager.current
 
-    var geminiKeyDraft by rememberSaveable { mutableStateOf("") }
-    var openRouterKeyDraft by rememberSaveable { mutableStateOf("") }
-    var showOpenRouterPasteKey by rememberSaveable { mutableStateOf(false) }
     var customModelDraft by rememberSaveable(state.openRouterSelectedModelId) {
         mutableStateOf(
             if (state.openRouterPresetModels.any { it.id == state.openRouterSelectedModelId }) {
@@ -117,8 +197,6 @@ internal fun AiSettingsSubPage(
             },
         )
     }
-    var confirmingDisconnectGemini by remember { mutableStateOf(false) }
-    var confirmingDisconnectOpenRouter by remember { mutableStateOf(false) }
 
     // 1. Default Summarizer Engine Mode
     AiSectionGroup(title = "Summary Engine") {
@@ -196,7 +274,191 @@ internal fun AiSettingsSubPage(
         }
     }
 
-    // 2. Google Gemini (Gemini 4 Hydrogen free tier — reserved for one-off Deep Analysis by default)
+    // 2. Everyday Model (OpenRouter :free only)
+    AiSectionGroup(title = "Everyday Model (OpenRouter · :free only)") {
+        FocalGroupedCard(modifier = Modifier.testTag("ai_engine_model_card")) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    state.openRouterPresetModels.forEach { option ->
+                        val isSelected = state.openRouterSelectedModelId == option.id
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) colors.surfacePillActive else colors.inkPrimary.copy(alpha = 0.08f),
+                                )
+                                .semantics { selected = isSelected }
+                                .clickable(role = Role.RadioButton) {
+                                    customModelDraft = ""
+                                    onSelectOpenRouterModel(option.id)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = option.label,
+                                style = typography.controlPillLabel,
+                                color = if (isSelected) colors.inkOnPillActive else colors.inkPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.canvasBackground.copy(alpha = 0.42f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (customModelDraft.isEmpty()) {
+                            Text(
+                                text = "Custom vendor/model:free",
+                                style = typography.captionMetadata,
+                                color = colors.inkFaint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = customModelDraft,
+                            onValueChange = { customModelDraft = it },
+                            singleLine = true,
+                            textStyle = typography.captionMetadata.copy(color = colors.inkPrimary),
+                            cursorBrush = SolidColor(colors.inkPrimary),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    focusManager.clearFocus()
+                                    if (customModelDraft.isNotBlank()) {
+                                        onSelectOpenRouterModel(customModelDraft.trim())
+                                    }
+                                },
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = "Custom free OpenRouter model ID" },
+                        )
+                    }
+                    AiPillAction(
+                        label = "Use",
+                        active = false,
+                        enabled = customModelDraft.isNotBlank(),
+                        onClick = {
+                            focusManager.clearFocus()
+                            onSelectOpenRouterModel(customModelDraft.trim())
+                        },
+                    )
+                }
+
+                state.openRouterStatus?.takeIf { it.isNotBlank() }?.let { status ->
+                    Text(
+                        text = status,
+                        style = typography.captionMetadata.copy(
+                            fontWeight = if (state.openRouterStatusIsError) FontWeight.Medium else FontWeight.Normal,
+                        ),
+                        color = if (state.openRouterStatusIsError) colors.inkPrimary else colors.inkSecondary,
+                    )
+                }
+
+                if (!state.openRouterConnected) {
+                    AiPillAction(
+                        label = "Connect OpenRouter",
+                        active = false,
+                        onClick = onOpenConnections,
+                    )
+                }
+            }
+        }
+    }
+
+    // 3. Deep Analysis Routing (Gemini 4 Hydrogen ~20/day)
+    AiSectionGroup(title = "Deep Analysis · ${state.geminiModelLabel}") {
+        FocalGroupedCard {
+            FocalToggleRow(
+                title = "Reserve for Deep Analysis only",
+                subtitle = "Keep ~20/day free quota for one-offs; everyday summaries use OpenRouter or on-device",
+                icon = FocalGlyphs.Sparkles,
+                checked = state.reserveGeminiForDeepAnalysis,
+                onCheckedChange = onSetReserveGeminiForDeepAnalysis,
+                modifier = Modifier.testTag("ai_gemini_reserve_deep_toggle"),
+            )
+            FocalHairlineDivider()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = if (state.geminiConnected) {
+                        "${state.geminiUsageToday}/${state.geminiDailyLimitHint} deep requests used today · Resets midnight PT"
+                    } else {
+                        "Connect a free Google AI Studio key in Connections to unlock one-off Deep Analysis (~20/day)."
+                    },
+                    style = typography.captionMetadata,
+                    color = colors.inkSecondary,
+                )
+                if (!state.geminiConnected) {
+                    AiPillAction(
+                        label = "Open Connections",
+                        active = false,
+                        onClick = onOpenConnections,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * `Settings › AI › Connections`: connects and manages free Google Gemini (AI Studio) and
+ * OpenRouter accounts.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AiConnectionsSubPage(
+    state: AiSettingsUiState,
+    onSetActiveProvider: (String) -> Unit,
+    onConnectGeminiKey: (String) -> Unit,
+    onDisconnectGemini: () -> Unit,
+    onOpenGeminiKeyPage: () -> Unit,
+    onStartOpenRouterOAuth: () -> Unit,
+    onConnectOpenRouterKey: (String) -> Unit,
+    onDisconnectOpenRouter: () -> Unit,
+) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+    val focusManager = LocalFocusManager.current
+
+    var geminiKeyDraft by rememberSaveable { mutableStateOf("") }
+    var openRouterKeyDraft by rememberSaveable { mutableStateOf("") }
+    var showOpenRouterPasteKey by rememberSaveable { mutableStateOf(false) }
+    var confirmingDisconnectGemini by remember { mutableStateOf(false) }
+    var confirmingDisconnectOpenRouter by remember { mutableStateOf(false) }
+
+    // 1. Google Gemini (Gemini 4 Hydrogen free tier — reserved for one-off Deep Analysis by default)
     AiSectionGroup(title = "Google Gemini · Deep Analysis (~20/day)") {
         FocalGroupedCard(modifier = Modifier.testTag("ai_provider_card_gemini")) {
             Column(
@@ -240,17 +502,6 @@ internal fun AiSettingsSubPage(
                 }
 
                 if (state.geminiConnected) {
-                    FocalHairlineDivider(insetStart = 0.dp)
-                    FocalToggleRow(
-                        title = "Reserve for Deep Analysis only",
-                        subtitle = "Keep ~20/day free quota for one-offs; everyday summaries use OpenRouter or on-device",
-                        icon = FocalGlyphs.Sparkles,
-                        checked = state.reserveGeminiForDeepAnalysis,
-                        onCheckedChange = onSetReserveGeminiForDeepAnalysis,
-                        modifier = Modifier.testTag("ai_gemini_reserve_deep_toggle"),
-                    )
-                    FocalHairlineDivider(insetStart = 0.dp)
-
                     if (confirmingDisconnectGemini) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -359,7 +610,7 @@ internal fun AiSettingsSubPage(
         }
     }
 
-    // 3. OpenRouter (:free models only — everyday summaries & Q&A)
+    // 2. OpenRouter (:free models only — everyday summaries & Q&A)
     AiSectionGroup(title = "OpenRouter · Everyday Summaries (Free)") {
         FocalGroupedCard(modifier = Modifier.testTag("ai_provider_card_openrouter")) {
             Column(
@@ -498,104 +749,6 @@ internal fun AiSettingsSubPage(
                     }
                 }
 
-                FocalHairlineDivider(insetStart = 0.dp)
-
-                // Free model selector
-                Text(
-                    text = "Model (:free only)",
-                    style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
-                    color = colors.inkSecondary,
-                )
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    state.openRouterPresetModels.forEach { option ->
-                        val isSelected = state.openRouterSelectedModelId == option.id
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 38.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isSelected) colors.surfacePillActive else colors.inkPrimary.copy(alpha = 0.08f),
-                                )
-                                .semantics { selected = isSelected }
-                                .clickable(role = Role.RadioButton) {
-                                    customModelDraft = ""
-                                    onSelectOpenRouterModel(option.id)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = option.label,
-                                style = typography.controlPillLabel,
-                                color = if (isSelected) colors.inkOnPillActive else colors.inkPrimary,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.canvasBackground.copy(alpha = 0.42f))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (customModelDraft.isEmpty()) {
-                            Text(
-                                text = "Custom vendor/model:free",
-                                style = typography.captionMetadata,
-                                color = colors.inkFaint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = customModelDraft,
-                            onValueChange = { customModelDraft = it },
-                            singleLine = true,
-                            textStyle = typography.captionMetadata.copy(color = colors.inkPrimary),
-                            cursorBrush = SolidColor(colors.inkPrimary),
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.None,
-                                autoCorrectEnabled = false,
-                                keyboardType = KeyboardType.Uri,
-                                imeAction = ImeAction.Done,
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onDone = {
-                                    focusManager.clearFocus()
-                                    if (customModelDraft.isNotBlank()) {
-                                        onSelectOpenRouterModel(customModelDraft.trim())
-                                    }
-                                },
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { contentDescription = "Custom free OpenRouter model ID" },
-                        )
-                    }
-                    AiPillAction(
-                        label = "Use",
-                        active = false,
-                        enabled = customModelDraft.isNotBlank(),
-                        onClick = {
-                            focusManager.clearFocus()
-                            onSelectOpenRouterModel(customModelDraft.trim())
-                        },
-                    )
-                }
-
                 state.openRouterStatus?.takeIf { it.isNotBlank() }?.let { status ->
                     Text(
                         text = status,
@@ -605,30 +758,23 @@ internal fun AiSettingsSubPage(
                         color = if (state.openRouterStatusIsError) colors.inkPrimary else colors.inkSecondary,
                     )
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "Every request enforces :free and max_price = 0. Strict ZDR-only blocks some :free endpoints (Gemma 4 uses Google safety retention, no training)—adjust in OpenRouter privacy settings if needed.",
-                        style = typography.captionMetadata,
-                        color = colors.inkSecondary,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                AiPillAction(
-                    label = "OpenRouter privacy settings ↗",
-                    active = false,
-                    onClick = onOpenOpenRouterPrivacyPage,
-                )
             }
         }
     }
+}
 
-    // 4. Privacy guarantees
-    AiSectionGroup(title = "Privacy") {
+/**
+ * `Settings › AI › Privacy`: Private tab guardrails, hardware key sealing, and OpenRouter/Gemini
+ * data-retention and ZDR disclosures with direct OpenRouter privacy settings link.
+ */
+@Composable
+internal fun AiPrivacySubPage(
+    onOpenOpenRouterPrivacyPage: () -> Unit,
+) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+
+    AiSectionGroup(title = "Private Tabs & Key Storage") {
         FocalGroupedCard {
             FocalToggleRow(
                 title = "Ask before sending private tabs",
@@ -640,11 +786,57 @@ internal fun AiSettingsSubPage(
             )
             FocalHairlineDivider()
             Text(
-                text = "API keys are sealed with AndroidKeyStore AES-256-GCM and excluded from device backups.",
+                text = "API keys are sealed with AndroidKeyStore AES-256-GCM and excluded from device backups. Page text is only sent when you summarize or ask a follow-up.",
                 style = typography.captionMetadata,
                 color = colors.inkSecondary,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             )
+        }
+    }
+
+    AiSectionGroup(title = "OpenRouter & Provider Retention") {
+        FocalGroupedCard {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "OpenRouter (:free & ZDR)",
+                    style = typography.bodyCompact.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
+                    color = colors.inkPrimary,
+                )
+                Text(
+                    text = "Every request enforces :free and max_price = 0. Strict ZDR-only blocks some :free endpoints (Gemma 4 uses Google safety retention, no training)—adjust in OpenRouter privacy settings if needed.",
+                    style = typography.captionMetadata,
+                    color = colors.inkSecondary,
+                )
+                AiPillAction(
+                    label = "OpenRouter privacy settings ↗",
+                    active = false,
+                    onClick = onOpenOpenRouterPrivacyPage,
+                    modifier = Modifier.testTag("ai_openrouter_privacy_button"),
+                )
+            }
+            FocalHairlineDivider(insetStart = 14.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Google Gemini (AI Studio Free Tier)",
+                    style = typography.bodyCompact.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
+                    color = colors.inkPrimary,
+                )
+                Text(
+                    text = "Unbilled AI Studio projects are restricted to gemini-4-hydrogen (~20 req/day, resets midnight PT). Paid Gemini models are blocked.",
+                    style = typography.captionMetadata,
+                    color = colors.inkSecondary,
+                )
+            }
         }
     }
 }

@@ -998,7 +998,7 @@ private fun FocalRootCoordinator(
                 } else if (session.state.value.canGoBack) {
                     session.goBack()
                 }
-                openGlobalSettings(SettingsSubPage.Ai)
+                openGlobalSettings(SettingsSubPage.AiConnections)
                 return@setExternalAppNavigationInterceptor true
             }
 
@@ -1503,8 +1503,8 @@ private fun FocalRootCoordinator(
                 pendingPairingRequest != null -> sessionVm.dismissPendingPairing()
                 pendingSitePermission != null -> resolvePendingSitePermission(false)
                 pendingExternalAppPrompt != null -> pendingExternalAppPrompt = null
-                overlaySheet == ActiveOverlaySheet.GlobalSettings && settingsSubPage != SettingsSubPage.Root -> {
-                    settingsSubPage = SettingsSubPage.Root
+                overlaySheet == ActiveOverlaySheet.GlobalSettings && settingsSubPage.parent != null -> {
+                    settingsSubPage = settingsSubPage.parent ?: SettingsSubPage.Root
                 }
                 overlaySheet == ActiveOverlaySheet.PinchSummary && assistantUiState.isCollapsedForCitation -> {
                     assistantController.restoreFromCitation()

@@ -507,17 +507,49 @@ class FocalEmulatorVerificationTest {
         }
         composeRule.onNodeWithText("Search Engine").assertIsDisplayed()
 
-        // Drill into AI sub-page to verify free Gemini 4 Hydrogen & OpenRouter Gemma 4 31B UI
+        // Drill into AI hub -> verify Engine, Connections, and Privacy sub-pages
         composeRule.onNodeWithText("AI").performClick()
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithText("Connections").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Engine").assertIsDisplayed()
+        composeRule.onNodeWithText("Connections").assertIsDisplayed()
+        composeRule.onNodeWithText("Privacy").assertIsDisplayed()
+        SystemClock.sleep(250L)
+        captureEmulatorScreenshot("07f3_emulator_settings_ai.png")
+
+        // Drill into AI -> Connections and verify Gemini 4 Hydrogen & OpenRouter above the fold
+        composeRule.onNodeWithText("Connections").performClick()
         composeRule.waitUntil(timeoutMillis = 8_000L) {
             composeRule.onAllNodesWithText("Gemini 4 Hydrogen").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Gemini 4 Hydrogen").assertIsDisplayed()
         composeRule.onNodeWithText("Sign in with OpenRouter").assertIsDisplayed()
-        SystemClock.sleep(300L)
-        captureEmulatorScreenshot("07f3_emulator_settings_ai.png")
+        SystemClock.sleep(250L)
+        captureEmulatorScreenshot("07f4_emulator_settings_ai_connections.png")
 
-        // Back pops AI sub-page back to Root Settings hub
+        // System Back pops Connections -> AI hub (not directly to Root!)
+        composeRule.runOnIdle {
+            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        }
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithText("Privacy").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Privacy").performClick()
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithText("OpenRouter privacy settings ↗").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("OpenRouter privacy settings ↗").assertIsDisplayed()
+        SystemClock.sleep(250L)
+        captureEmulatorScreenshot("07f5_emulator_settings_ai_privacy.png")
+
+        // System Back pops Privacy -> AI hub -> Root Settings hub
+        composeRule.runOnIdle {
+            composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        }
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithText("Engine").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.runOnIdle {
             composeRule.activity.onBackPressedDispatcher.onBackPressed()
         }
