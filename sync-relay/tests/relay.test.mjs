@@ -895,5 +895,49 @@ describe("FocalRoomDO — Broadcast, Ring Buffer Catch-Up, Limits & TTL", () => 
       harness.env
     );
     assert.equal(validWakeup.status, 202);
+
+    // 8. Replay nonce persists across Durable Object hibernation (fresh DO instance on same storage)
+    const { state: existingState } = harness.getRoomEntry(roomIdV2);
+    const hibernatedDo = new FocalRoomDO(existingState, harness.env, {
+      nowFn: () => harness.getNowMs(),
+    });
+    const postHibernateReplay = await hibernatedDo.fetch(
+      new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}`, {
+        headers: {
+          Upgrade: "websocket",
+          "Sec-WebSocket-Protocol": `${V2_WS_SUBPROTOCOL}, focal-auth.${initToken}`,
+        },
+      })
+    );
+    assert.equal(postHibernateReplay.status, 401);
+
+    // 9. Unauthenticated invalid /v2/.../wakeup flood must NOT exhaust authenticated rate-limit budget
+    for (let i = 0; i < 40; i++) {
+      const junkRes = await worker.fetch(
+        new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}/wakeup`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Focal-Auth": `1.${nowSec}.badnonce_${i}.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`,
+          },
+          body: wakeupBody,
+        }),
+        harness.env
+      );
+      assert.equal(junkRes.status, 401);
+    }
+    const postFloodToken = await signV2("WAKEUP", nowSec, "nonce_post_flood_005", bodyHash);
+    const postFloodValid = await worker.fetch(
+      new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}/wakeup`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Focal-Auth": postFloodToken,
+        },
+        body: wakeupBody,
+      }),
+      harness.env
+    );
+    assert.equal(postFloodValid.status, 202);
   });
 });

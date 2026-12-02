@@ -3,11 +3,13 @@ package app.focal.engine.webview
 import android.content.Context
 import android.icu.util.ULocale
 import android.os.Build
+import android.os.CancellationSignal
 import android.view.translation.TranslationCapability
 import android.view.translation.TranslationContext
 import android.view.translation.TranslationManager
 import android.view.translation.TranslationRequest
 import android.view.translation.TranslationRequestValue
+import android.view.translation.TranslationResponse
 import android.view.translation.TranslationSpec
 import android.view.translation.Translator
 import androidx.annotation.RequiresApi
@@ -17,7 +19,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -393,9 +397,6 @@ class SlimOnDeviceTranslationEngine(
 ) : OnDeviceTranslationEngine {
 
     private val appContext = context.applicationContext
-    private val translationExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "focal-os-translate").apply { isDaemon = true }
-    }
 
     override suspend fun identifyLanguage(sampleText: String): String? =
         withContext(Dispatchers.Default) {
@@ -462,15 +463,23 @@ class SlimOnDeviceTranslationEngine(
             ?: TranslationSpec(ULocale.forLanguageTag(targetLanguage), TranslationSpec.DATA_FORMAT_TEXT)
 
         val translationContext = TranslationContext.Builder(srcSpec, dstSpec).build()
+        val pendingTranslatorRef = AtomicReference<Translator?>(null)
         val translator: Translator = suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                pendingTranslatorRef.getAndSet(null)?.let { runCatching { it.destroy() } }
+            }
             try {
-                manager.createOnDeviceTranslator(translationContext, translationExecutor) { created ->
+                manager.createOnDeviceTranslator(translationContext, SHARED_TRANSLATION_EXECUTOR) { created ->
                     if (!cont.isActive) {
                         runCatching { created?.destroy() }
                         return@createOnDeviceTranslator
                     }
                     if (created != null) {
+                        pendingTranslatorRef.set(created)
                         cont.resume(created)
+                        if (!cont.isActive) {
+                            pendingTranslatorRef.getAndSet(null)?.let { runCatching { it.destroy() } }
+                        }
                     } else {
                         cont.resumeWithException(
                             IllegalStateException(
@@ -483,6 +492,8 @@ class SlimOnDeviceTranslationEngine(
                 if (cont.isActive) cont.resumeWithException(t)
             }
         }
+        // Ownership transferred to the try/finally block below
+        pendingTranslatorRef.set(null)
 
         try {
             onTranslating()
@@ -519,9 +530,19 @@ class SlimOnDeviceTranslationEngine(
             .build()
 
         val translatedValues = suspendCancellableCoroutine<List<String>> { cont ->
+            val cancelSignal = CancellationSignal()
+            cont.invokeOnCancellation { runCatching { cancelSignal.cancel() } }
             try {
-                translator.translate(request, null, translationExecutor) { response ->
+                translator.translate(request, cancelSignal, SHARED_TRANSLATION_EXECUTOR) { response ->
                     if (!cont.isActive) return@translate
+                    if (response.translationStatus != TranslationResponse.TRANSLATION_STATUS_SUCCESS) {
+                        cont.resumeWithException(
+                            IllegalStateException(
+                                "On-device translation failed (status=${response.translationStatus})",
+                            ),
+                        )
+                        return@translate
+                    }
                     val out = ArrayList<String>(values.size)
                     val sparse = response.translationResponseValues
                     for (i in values.indices) {
@@ -540,6 +561,13 @@ class SlimOnDeviceTranslationEngine(
             merged[originalIdx] = translatedValues.getOrElse(pos) { batchTexts[originalIdx] }
         }
         return merged
+    }
+
+    companion object {
+        private val SHARED_TRANSLATION_EXECUTOR: ExecutorService =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "focal-os-translate").apply { isDaemon = true }
+            }
     }
 }
 

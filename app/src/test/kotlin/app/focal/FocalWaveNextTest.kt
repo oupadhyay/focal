@@ -580,6 +580,58 @@ class FocalWaveNextTest {
         assertEquals(64, BrowserPageExportManager.sanitizeExportTitle(longTitle).length)
     }
 
+    @Test
+    fun sidebarSpaceSwitch_reconcilesViewportTabSoPrivateWebViewNeverLeaksIntoRegularChrome() {
+        val vm = createViewModel()
+        vm.openUrlInTab("https://private.example.com", privateMode = true)
+        val privateTabId = vm.selectedTabId.value!!
+        assertTrue(vm.isPrivateAperture.value)
+        assertTrue(vm.getSession(privateTabId)?.isPrivate == true)
+
+        // Switching to a regular Space via sidebar MUST NOT leave the Private WebView visible
+        vm.selectSpaceAndSyncTab(spaceId = "personal", allRegularTabs = emptyList())
+        assertFalse(vm.isPrivateAperture.value)
+        assertNull("Private WebView must be deselected when switching to an empty regular Space", vm.selectedTabId.value)
+
+        // Opening a regular tab and switching back to Private Aperture switches viewport to the Private tab
+        vm.openUrlInTab("https://kotlinlang.org", privateMode = false)
+        val regularTabId = vm.selectedTabId.value!!
+        assertFalse(vm.isPrivateAperture.value)
+        val regularMeta = TabMetadataEntity(
+            id = regularTabId,
+            spaceId = "personal",
+            url = "https://kotlinlang.org",
+            domain = "kotlinlang.org",
+            title = "Kotlin",
+            lastActiveEpochMs = System.currentTimeMillis(),
+            createdAtEpochMs = System.currentTimeMillis(),
+        )
+        vm.enterPrivateApertureAndSyncTab(allRegularTabs = listOf(regularMeta))
+        assertTrue(vm.isPrivateAperture.value)
+        assertEquals(privateTabId, vm.selectedTabId.value)
+    }
+
+    @Test
+    fun coldStartInitialSettings_honorsUserOptOutsBeforeFirstNavigation() {
+        val optOutVm = BrowserSessionViewModel(
+            browserEngine = engine,
+            database = database,
+            syncManager = syncManager,
+            thumbnailDiskCache = null,
+            initialSettings = app.focal.design.FocalBrowserSettings(
+                globalPrivacyControlEnabled = false,
+                deAmpEnabled = false,
+                passkeysEnabled = false,
+            ),
+        ).also { createdViewModels += it }
+
+        optOutVm.openUrlInTab("https://example.com")
+        val session = optOutVm.getSession(optOutVm.selectedTabId.value!!) as WaveTestSession
+        assertFalse(session.gpcEnabled)
+        assertFalse(session.deAmpEnabled)
+        assertFalse(session.passkeysEnabled)
+    }
+
     private fun createViewModel(): BrowserSessionViewModel = BrowserSessionViewModel(
         browserEngine = engine,
         database = database,

@@ -213,14 +213,30 @@ class AdblockFilterListManager internal constructor(
                                 if (firstError == null) firstError = err
                                 entry.copy(lastError = "Invalid filter list format")
                             } else {
-                                runCatching { bodyFile.writeText(sanitized.text, StandardCharsets.UTF_8) }
-                                updatedCount++
-                                entry.copy(
-                                    ruleCount = sanitized.ruleCount,
-                                    lastUpdatedEpochMs = now,
-                                    etag = response.etag ?: entry.etag,
-                                    lastError = null,
-                                )
+                                val writeResult = runCatching {
+                                    bodyFile.parentFile?.mkdirs()
+                                    val tmp = File(bodyFile.parentFile, "${bodyFile.name}.tmp")
+                                    tmp.writeText(sanitized.text, StandardCharsets.UTF_8)
+                                    if (!tmp.renameTo(bodyFile)) {
+                                        tmp.copyTo(bodyFile, overwrite = true)
+                                        tmp.delete()
+                                    }
+                                }
+                                if (writeResult.isFailure) {
+                                    failedCount++
+                                    val reason = writeResult.exceptionOrNull()?.message ?: "Storage write error"
+                                    val err = "${entry.name}: $reason"
+                                    if (firstError == null) firstError = err
+                                    entry.copy(lastError = "Storage write error")
+                                } else {
+                                    updatedCount++
+                                    entry.copy(
+                                        ruleCount = sanitized.ruleCount,
+                                        lastUpdatedEpochMs = now,
+                                        etag = response.etag ?: entry.etag,
+                                        lastError = null,
+                                    )
+                                }
                             }
                         }
                         is FilterListFetchResponse.Failure -> {
@@ -508,6 +524,15 @@ private object DefaultHttpsFilterListFetcher : FilterListFetcher {
         for (hop in 0..MAX_REDIRECTS) {
             val validated = AdblockFilterListManager.validateFilterListUrl(currentUrl)
                 ?: return FilterListFetchResponse.Failure("Blocked unsafe redirect URL")
+
+            val targetUri = runCatching { URI(validated) }.getOrNull()
+                ?: return FilterListFetchResponse.Failure("Malformed filter list URL")
+            val host = targetUri.host
+                ?: return FilterListFetchResponse.Failure("Missing host in filter list URL")
+            val resolvedAddrs = runCatching { java.net.InetAddress.getAllByName(host) }.getOrNull()
+            if (resolvedAddrs.isNullOrEmpty() || resolvedAddrs.any { !AmpUrlCleaner.isPublicInetAddress(it) }) {
+                return FilterListFetchResponse.Failure("Blocked private or non-public filter list host")
+            }
 
             val conn = (URL(validated).openConnection() as? HttpURLConnection)
                 ?: return FilterListFetchResponse.Failure("Unsupported HTTP transport")

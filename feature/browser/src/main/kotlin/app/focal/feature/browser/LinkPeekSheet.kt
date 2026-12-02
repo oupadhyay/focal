@@ -210,6 +210,7 @@ fun LinkPeekSheet(
                     onOpenInApp = onOpenInApp,
                     gpcEnabled = gpcEnabled,
                     peekSession = peekSession,
+                    isPromoted = wasPromoted,
                     wasDeAmped = wasDeAmped,
                     onDismiss = onDismiss,
                 )
@@ -532,6 +533,7 @@ private fun LiveLinkPeekContent(
     onOpenInApp: ((url: String) -> Unit)? = null,
     gpcEnabled: Boolean = true,
     peekSession: EngineSession? = null,
+    isPromoted: Boolean = false,
     wasDeAmped: Boolean = false,
     onDismiss: () -> Unit,
 ) {
@@ -782,19 +784,25 @@ private fun LiveLinkPeekContent(
                     .fillMaxWidth()
                     .weight(1f)
                     .clip(RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp))
-                if (peekSession != null) {
-                    WebEngineSurface(
-                        session = peekSession,
-                        modifier = previewModifier.testTag("link_peek_promotable_surface"),
-                    )
-                } else {
-                    LinkPeekWebPreview(
-                        cleanUrl = cleanedResult.cleanUrl,
-                        adblockController = adblockController,
-                        gpcEnabled = gpcEnabled,
-                        onRenderProcessGone = onDismiss,
-                        modifier = previewModifier,
-                    )
+                when {
+                    isPromoted -> {
+                        Box(modifier = previewModifier)
+                    }
+                    peekSession != null -> {
+                        WebEngineSurface(
+                            session = peekSession,
+                            modifier = previewModifier.testTag("link_peek_promotable_surface"),
+                        )
+                    }
+                    else -> {
+                        LinkPeekWebPreview(
+                            cleanUrl = cleanedResult.cleanUrl,
+                            adblockController = adblockController,
+                            gpcEnabled = gpcEnabled,
+                            onRenderProcessGone = onDismiss,
+                            modifier = previewModifier,
+                        )
+                    }
                 }
             }
         }

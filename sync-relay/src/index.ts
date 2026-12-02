@@ -25,7 +25,7 @@ export const MAX_WS_FRAMES_PER_MINUTE = 120;
 export const MAX_WAKEUP_REQUESTS_PER_MINUTE = 30;
 export const MAX_FCM_TOKEN_LENGTH = 4096;
 export const MAX_DEVICE_TAG_LENGTH = 128;
-export const V2_AUTH_CLOCK_SKEW_SEC = 300; // +/- 5 minute replay window
+export const V2_AUTH_CLOCK_SKEW_SEC = 120; // +/- 2 minute replay window
 export const V2_AUTH_NONCE_CACHE_CAP = 512;
 export const V2_WS_SUBPROTOCOL = "focal-sync-v2";
 export const V2_ROOM_ID_DOMAIN_PREFIX = "focal-room-v2:";
@@ -34,6 +34,7 @@ const STORAGE_KEY_RING_BUFFER = "ringBuffer";
 const STORAGE_KEY_PUSH_TARGETS = "pushTargets";
 const STORAGE_KEY_ROOM_ID = "roomId";
 const STORAGE_KEY_ROOM_AUTH_KEY = "roomAuthKeyV2";
+const STORAGE_KEY_AUTH_NONCES = "v2AuthNonces";
 
 export interface Env {
   FOCAL_ROOMS: DurableObjectNamespace;
@@ -339,6 +340,7 @@ export class FocalRoomDO implements DurableObject {
   private readonly wsFrameTimestamps: number[] = [];
   private readonly wakeupTimestamps: number[] = [];
   private readonly seenAuthNonces = new Map<string, number>();
+  private authNoncesLoaded = false;
 
   constructor(
     state: DurableObjectState,
@@ -701,7 +703,8 @@ export class FocalRoomDO implements DurableObject {
       };
     }
 
-    // Check and record replay nonce only after HMAC verification passes
+    // Check and record replay nonce (backed by DO storage so replays fail across hibernation)
+    await this.ensureAuthNoncesLoaded();
     this.pruneExpiredAuthNonces(nowSec);
     if (this.seenAuthNonces.has(parsed.nonce)) {
       return {
@@ -713,12 +716,12 @@ export class FocalRoomDO implements DurableObject {
       };
     }
     this.seenAuthNonces.set(parsed.nonce, parsed.timestampSec);
-    if (this.seenAuthNonces.size > V2_AUTH_NONCE_CACHE_CAP) {
+    while (this.seenAuthNonces.size > V2_AUTH_NONCE_CACHE_CAP) {
       const oldestKey = this.seenAuthNonces.keys().next().value;
-      if (oldestKey !== undefined) {
-        this.seenAuthNonces.delete(oldestKey);
-      }
+      if (oldestKey === undefined) break;
+      this.seenAuthNonces.delete(oldestKey);
     }
+    await this.persistAuthNonces();
 
     if (shouldPersistKey) {
       // Encode back to base64url without padding for DO storage
@@ -737,6 +740,29 @@ export class FocalRoomDO implements DurableObject {
     return { ok: true, hasV2Subprotocol: parsed.hasV2Subprotocol };
   }
 
+  private async ensureAuthNoncesLoaded(): Promise<void> {
+    if (this.authNoncesLoaded) return;
+    this.authNoncesLoaded = true;
+    const stored = await this.state.storage.get<Record<string, number>>(
+      STORAGE_KEY_AUTH_NONCES
+    );
+    if (stored && typeof stored === "object") {
+      for (const [nonce, tsSec] of Object.entries(stored)) {
+        if (typeof tsSec === "number" && Number.isFinite(tsSec)) {
+          this.seenAuthNonces.set(nonce, tsSec);
+        }
+      }
+    }
+  }
+
+  private async persistAuthNonces(): Promise<void> {
+    const serialized: Record<string, number> = {};
+    for (const [nonce, tsSec] of this.seenAuthNonces.entries()) {
+      serialized[nonce] = tsSec;
+    }
+    await this.state.storage.put(STORAGE_KEY_AUTH_NONCES, serialized);
+  }
+
   private pruneExpiredAuthNonces(nowSec: number): void {
     const cutoffSec = nowSec - V2_AUTH_CLOCK_SKEW_SEC;
     for (const [nonce, tsSec] of this.seenAuthNonces.entries()) {
@@ -751,20 +777,13 @@ export class FocalRoomDO implements DurableObject {
     roomId: string,
     version: "v1" | "v2" = "v1"
   ): Promise<Response> {
-    if (
-      !this.consumeRateLimitToken(
-        this.wakeupTimestamps,
-        MAX_WAKEUP_REQUESTS_PER_MINUTE
-      )
-    ) {
-      return jsonResponse({ error: "Rate limit exceeded" }, 429);
-    }
-
     const rawBodyBytes = await request.arrayBuffer();
     if (rawBodyBytes.byteLength > MAX_FRAME_BYTES * 2) {
       return jsonResponse({ error: "Payload too large" }, 413);
     }
 
+    // Verify v2 HMAC auth BEFORE deducting per-room wakeup rate-limit budget so
+    // unauthenticated callers cannot DoS legitimate authenticated peers (P0 #6).
     if (version === "v2") {
       const bodyHash = await sha256Hex(rawBodyBytes);
       const authResult = await this.verifyV2RequestAuth(
@@ -776,6 +795,15 @@ export class FocalRoomDO implements DurableObject {
       if (!authResult.ok) {
         return authResult.response;
       }
+    }
+
+    if (
+      !this.consumeRateLimitToken(
+        this.wakeupTimestamps,
+        MAX_WAKEUP_REQUESTS_PER_MINUTE
+      )
+    ) {
+      return jsonResponse({ error: "Rate limit exceeded" }, 429);
     }
 
     let parsed: WakeupRequestBody;

@@ -942,15 +942,18 @@ internal fun FocalOverlaySheetRouter(
                             OAuthUrlDetector.isAuthOrOAuthUrl(normalizedRaw) ||
                                 OAuthUrlDetector.isAuthOrOAuthUrl(cleaned.cleanUrl)
                             )
-                        // Phase-2 Perf #2: Spawn a promotable EngineSession so Open / Background transfers
-                        // the already-loaded WebView cleanly with zero reload!
+                        // Phase-2 Perf #2 + Privacy P0: Only directly promote live sessions when
+                        // already inside Private Aperture (shared ephemeral profile). In Regular
+                        // mode, keep unconfirmed peeks strictly isolated in `focal_link_peek` so
+                        // long-pressing untrusted links never sends default cookies or breaks
+                        // "Open in Private Tab".
                         val peekSession = remember(cleaned.cleanUrl, isPrivateAperture, isImageOnly, isAuthOrOAuth) {
-                            if (isImageOnly || isAuthOrOAuth) {
+                            if (!isPrivateAperture || isImageOnly || isAuthOrOAuth) {
                                 null
                             } else {
                                 sessionVm.createLinkPeekSession(
                                     url = cleaned.cleanUrl,
-                                    isPrivate = isPrivateAperture,
+                                    isPrivate = true,
                                 )
                             }
                         }

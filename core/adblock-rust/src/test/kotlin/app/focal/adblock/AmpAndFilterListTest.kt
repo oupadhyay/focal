@@ -56,14 +56,25 @@ class AmpAndFilterListTest {
 
     @Test
     fun ampUrlCleaner_rejectsLoopbackPrivateAndNonHttpTargets() {
-        val loopback = AmpUrlCleaner.deampUrl("https://www.google.com/amp/s/127.0.0.1/secret")
-        assertFalse(loopback.wasDeAmped)
-
-        val privateLan = AmpUrlCleaner.deampUrl("https://www.google.com/amp/s/192.168.1.1/router")
-        assertFalse(privateLan.wasDeAmped)
-
-        val javascriptScheme = AmpUrlCleaner.deampUrl("javascript:alert(1)//amp=1")
-        assertFalse(javascriptScheme.wasDeAmped)
+        for (blocked in listOf(
+            "https://google.evil.com/amp/s/example.com/article",
+            "https://www.google.com/amp/s/127.0.0.1/secret",
+            "https://www.google.com/amp/s/127.0.0.2/secret",
+            "https://www.google.com/amp/s/192.168.1.1/router",
+            "https://www.google.com/amp/s/172.16.0.1/admin",
+            "https://www.google.com/amp/s/100.64.0.1/cgnat",
+            "https://www.google.com/amp/s/0.0.0.1/zero",
+            "https://www.google.com/amp/s/[::ffff:127.0.0.1]/v4mapped",
+            "https://www.google.com/amp/s/[::ffff:169.254.169.254]/meta",
+            "https://www.google.com/amp/s/[fc00::1]/ula",
+            "https://www.google.com/amp/s/[fe80::1]/linklocal",
+            "javascript:alert(1)//amp=1",
+        )) {
+            assertFalse("Expected $blocked to be rejected", AmpUrlCleaner.deampUrl(blocked).wasDeAmped)
+        }
+        assertNull(AdblockFilterListManager.validateFilterListUrl("https://127.0.0.2/list.txt"))
+        assertNull(AdblockFilterListManager.validateFilterListUrl("https://[::ffff:127.0.0.1]/list.txt"))
+        assertNull(AdblockFilterListManager.validateFilterListUrl("https://100.64.0.1/list.txt"))
     }
 
     @Test

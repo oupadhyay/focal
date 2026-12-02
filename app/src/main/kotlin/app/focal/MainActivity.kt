@@ -128,6 +128,7 @@ import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -155,6 +156,9 @@ class MainActivity : ComponentActivity() {
 
     @Volatile
     private var hardwareKeyboardHandler: ((FocalKeyboardAction) -> Boolean)? = null
+
+    @Volatile
+    private var textInputSheetOpenForKeyboard: Boolean = false
 
     private val sessionVm: BrowserSessionViewModel by viewModels {
         BrowserSessionViewModel.factory(application as FocalApplication)
@@ -207,6 +211,9 @@ class MainActivity : ComponentActivity() {
                 onRegisterHardwareKeyboardHandler = { handler ->
                     hardwareKeyboardHandler = handler
                 },
+                onSyncKeyboardTextInputFocus = { isTextInputOpen ->
+                    textInputSheetOpenForKeyboard = isTextInputOpen
+                },
                 onSyncStopSecurityState = { biometricEnabled, regularTabs ->
                     biometricLockEnabledForStop = biometricEnabled
                     latestRegularTabsForStop = regularTabs
@@ -217,7 +224,10 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val focused = currentFocus
-        val hasTextInputFocus = focused is EditText || focused?.onCheckIsTextEditor() == true
+        // WebView.onCheckIsTextEditor() always returns true even when reading an article, which
+        // would break Alt+Left/Right navigation, while Compose BasicTextField lives inside
+        // AndroidComposeView (onCheckIsTextEditor() == false). Track Compose text-entry surfaces explicitly.
+        val hasTextInputFocus = focused is EditText || textInputSheetOpenForKeyboard
         val action = FocalKeyboardShortcuts.resolve(
             event = event,
             hasTextInputFocus = hasTextInputFocus,
@@ -306,6 +316,7 @@ private fun FocalRootCoordinator(
     onLaunchModeConsumed: () -> Unit,
     onEnterSystemPip: () -> Unit,
     onRegisterHardwareKeyboardHandler: (((FocalKeyboardAction) -> Boolean)?) -> Unit,
+    onSyncKeyboardTextInputFocus: (Boolean) -> Unit,
     onSyncStopSecurityState: (biometricEnabled: Boolean, regularTabs: List<TabMetadataEntity>) -> Unit,
 ) {
     val context = LocalContext.current
@@ -332,18 +343,6 @@ private fun FocalRootCoordinator(
     val pendingPairingRequest by sessionVm.pendingPairingRequest.collectAsStateWithLifecycle()
     val lastClosedTab by sessionVm.lastClosedTab.collectAsStateWithLifecycle()
     val activeAutoReloadUiState by sessionVm.activeAutoReloadUiState.collectAsStateWithLifecycle()
-
-    // Protect Private Aperture from Android Recents snapshots & screen recording (Security P1-4)
-    DisposableEffect(activity, isPrivateAperture) {
-        if (isPrivateAperture) {
-            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
-            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-        onDispose {
-            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-    }
 
     // Room reactive streams wrapped in remember { ... } so recompositions never re-query SQLite
     val spaces by remember(database) {
@@ -401,6 +400,18 @@ private fun FocalRootCoordinator(
     }
 
     val activeSession: EngineSession? = selectedTabId?.let { liveSessions[it] }
+    // Protect Private Aperture from Android Recents snapshots & screen recording (Security P1-4 / P0 #4)
+    val shouldSecureWindow = isPrivateAperture || activeSession?.isPrivate == true
+    DisposableEffect(activity, shouldSecureWindow) {
+        if (shouldSecureWindow) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
     // Key state collection by sessionId so switching tabs never leaks the prior tab's state for 1 frame (P0-2)
     val activeSessionState = key(activeSession?.sessionId) {
         activeSession?.state?.collectAsStateWithLifecycle()?.value
@@ -1465,9 +1476,8 @@ private fun FocalRootCoordinator(
                                 onProgress = if (!isPriv && !isInlineData) {
                                     { bytesDown, totalBytes ->
                                         scope.launch(Dispatchers.IO) {
-                                            database.downloadRecordDao().updateProgressAndStatus(
+                                            database.downloadRecordDao().updateRunningProgress(
                                                 id = recordId,
-                                                status = DownloadRecordStatus.RUNNING,
                                                 bytesDownloaded = bytesDown,
                                                 totalBytes = totalBytes,
                                             )
@@ -1529,15 +1539,18 @@ private fun FocalRootCoordinator(
                                     }
                                 }
                             }
-                        } catch (_: CancellationException) {
+                        } catch (ce: CancellationException) {
                             if (!isPriv) {
-                                database.downloadRecordDao().updateProgressAndStatus(
-                                    id = recordId,
-                                    status = DownloadRecordStatus.CANCELLED,
-                                    bytesDownloaded = 0L,
-                                    totalBytes = -1L,
-                                )
+                                withContext(NonCancellable + Dispatchers.IO) {
+                                    database.downloadRecordDao().updateProgressAndStatus(
+                                        id = recordId,
+                                        status = DownloadRecordStatus.CANCELLED,
+                                        bytesDownloaded = 0L,
+                                        totalBytes = -1L,
+                                    )
+                                }
                             }
+                            throw ce
                         } finally {
                             activeHttpDownloadJobs.remove(recordId)
                         }
@@ -1806,7 +1819,6 @@ private fun FocalRootCoordinator(
     val retryDownloadRecord: (DownloadRecordEntity) -> Unit = { record ->
         val rawUrl = record.url.trim()
         if (rawUrl.startsWith("https://", ignoreCase = true) || rawUrl.startsWith("http://", ignoreCase = true)) {
-            val sessionSnapshot = activeSession
             val recordId = record.id
             downloadBannerNotice = DownloadBannerNotice(
                 fileName = record.fileName.ifBlank { "file" },
@@ -1823,6 +1835,13 @@ private fun FocalRootCoordinator(
                             createdAtEpochMs = System.currentTimeMillis(),
                         ),
                     )
+                    // Privacy P0 #5: Room download records are strictly non-private; NEVER read
+                    // cookies from an active Private Aperture EngineSession when retrying them.
+                    val regularCookieProvider: (String) -> String? = { targetUrl ->
+                        runCatching {
+                            android.webkit.CookieManager.getInstance().getCookie(targetUrl)
+                        }.getOrNull()?.takeIf { it.isNotBlank() }
+                    }
                     val outcome = BrowserDownloadManager.handleDownloadRequest(
                         context = context,
                         event = EngineSessionEvent.DownloadRequested(
@@ -1831,14 +1850,13 @@ private fun FocalRootCoordinator(
                             suggestedFileName = record.fileName.takeIf { it.isNotBlank() },
                             contentLength = -1L,
                         ),
-                        cookieProvider = { targetUrl -> sessionSnapshot?.getCookieHeader(targetUrl) },
+                        cookieProvider = regularCookieProvider,
                         isPrivateSession = false,
                         recordId = recordId,
                         onProgress = { bytesDown, totalBytes ->
                             scope.launch(Dispatchers.IO) {
-                                database.downloadRecordDao().updateProgressAndStatus(
+                                database.downloadRecordDao().updateRunningProgress(
                                     id = recordId,
-                                    status = DownloadRecordStatus.RUNNING,
                                     bytesDownloaded = bytesDown,
                                     totalBytes = totalBytes,
                                 )
@@ -1882,13 +1900,16 @@ private fun FocalRootCoordinator(
                             }
                         }
                     }
-                } catch (_: CancellationException) {
-                    database.downloadRecordDao().updateProgressAndStatus(
-                        id = recordId,
-                        status = DownloadRecordStatus.CANCELLED,
-                        bytesDownloaded = 0L,
-                        totalBytes = -1L,
-                    )
+                } catch (ce: CancellationException) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        database.downloadRecordDao().updateProgressAndStatus(
+                            id = recordId,
+                            status = DownloadRecordStatus.CANCELLED,
+                            bytesDownloaded = 0L,
+                            totalBytes = -1L,
+                        )
+                    }
+                    throw ce
                 } finally {
                     activeHttpDownloadJobs.remove(recordId)
                 }
@@ -1931,6 +1952,8 @@ private fun FocalRootCoordinator(
                         fileName = "Full-page screenshot",
                         errorMessage = "Could not capture full page",
                     )
+                } else if (!scope.isActive) {
+                    runCatching { if (!stitchedBitmap.isRecycled) stitchedBitmap.recycle() }
                 } else {
                     scope.launch {
                         val saved = BrowserPageExportManager.saveFullPageScreenshot(
@@ -2126,6 +2149,18 @@ private fun FocalRootCoordinator(
             }
             FocalKeyboardAction.DismissOrStop -> {
                 when {
+                    pendingPairingRequest != null -> {
+                        sessionVm.dismissPendingPairing()
+                        true
+                    }
+                    pendingSitePermission != null -> {
+                        resolvePendingSitePermission(false)
+                        true
+                    }
+                    pendingExternalAppPrompt != null -> {
+                        pendingExternalAppPrompt = null
+                        true
+                    }
                     isFindInPageOpen -> {
                         isFindInPageOpen = false
                         activeSession?.clearFindInPage()
@@ -2139,6 +2174,10 @@ private fun FocalRootCoordinator(
                         pageMenuTab = PageMenuTab.MENU
                         true
                     }
+                    overlaySheet == ActiveOverlaySheet.PinchSummary && assistantUiState.isCollapsedForCitation -> {
+                        assistantController.restoreFromCitation()
+                        true
+                    }
                     overlaySheet == ActiveOverlaySheet.TabSwitcher -> {
                         sessionVm.dismissTabSwitcher(immutableActiveTabs)
                         true
@@ -2148,7 +2187,16 @@ private fun FocalRootCoordinator(
                             cancelActiveSummarization()
                             pinchProgressState.floatValue = 0f
                         }
+                        if (overlaySheet is ActiveOverlaySheet.Reader) {
+                            activeSessionState?.url?.takeIf { it.isNotBlank() }?.let { url ->
+                                dismissedAutoReaderUrls = dismissedAutoReaderUrls + url
+                            }
+                        }
                         sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                        true
+                    }
+                    activeSessionState?.isElementZapperActive == true -> {
+                        activeSession?.setElementZapperActive(false)
                         true
                     }
                     activeSessionState?.isLoading == true -> {
@@ -2160,9 +2208,21 @@ private fun FocalRootCoordinator(
             }
         }
     }
+    LaunchedEffect(overlaySheet, isFindInPageOpen) {
+        val textEntryActive = isFindInPageOpen ||
+            overlaySheet == ActiveOverlaySheet.Search ||
+            overlaySheet == ActiveOverlaySheet.GlobalSettings ||
+            overlaySheet == ActiveOverlaySheet.History ||
+            overlaySheet == ActiveOverlaySheet.Bookmarks ||
+            overlaySheet == ActiveOverlaySheet.PinchSummary
+        onSyncKeyboardTextInputFocus(textEntryActive)
+    }
     DisposableEffect(Unit) {
         onRegisterHardwareKeyboardHandler { action -> latestKeyboardHandler.value(action) }
-        onDispose { onRegisterHardwareKeyboardHandler(null) }
+        onDispose {
+            onRegisterHardwareKeyboardHandler(null)
+            onSyncKeyboardTextInputFocus(false)
+        }
     }
 
     FocalTheme(
@@ -2201,10 +2261,12 @@ private fun FocalRootCoordinator(
                                         privateMode = isPrivateAperture,
                                     )
                                 },
-                                onSelectSpace = { spaceId -> sessionVm.selectSpace(spaceId) },
+                                onSelectSpace = { spaceId ->
+                                    sessionVm.selectSpaceAndSyncTab(spaceId, allActiveTabs)
+                                },
                                 onSelectPrivate = {
                                     requestPrivateAperture(true) {
-                                        sessionVm.setPrivateAperture(true)
+                                        sessionVm.enterPrivateApertureAndSyncTab(allActiveTabs)
                                     }
                                 },
                                 onManageSpaces = { openGlobalSettings(SettingsSubPage.SpacesManager) },

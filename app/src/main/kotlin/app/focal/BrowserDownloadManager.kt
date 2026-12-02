@@ -92,6 +92,9 @@ internal class AndroidMediaStoreDownloadSink(
                 displayName = actualDisplayName,
                 byteCount = written,
             )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            runCatching { resolver.delete(insertedUri, null, null) }
+            throw ce
         } catch (_: Throwable) {
             runCatching { resolver.delete(insertedUri, null, null) }
             null

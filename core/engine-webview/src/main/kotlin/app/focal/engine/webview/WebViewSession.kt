@@ -1211,6 +1211,10 @@ class WebViewSession internal constructor(
                         view?.evaluateJavascript(ElementZapperScripts.GLOBAL_PRIVACY_CONTROL_JS, null)
                     }
                     if (currentOverrides.blockAdsAndTrackers && safeUrl.isNotBlank()) {
+                        val currentGen = adblockController.filterRulesGeneration.value
+                        if (lastObservedRulesGeneration.getAndSet(currentGen) != currentGen) {
+                            cosmeticCssCache.evictAll()
+                        }
                         val parsedUri = runCatching { Uri.parse(safeUrl) }.getOrNull()
                         val cacheKey = if (parsedUri?.scheme != null && parsedUri.host != null) {
                             "${parsedUri.scheme?.lowercase(Locale.ROOT)}://${parsedUri.host?.lowercase(Locale.ROOT)}"
@@ -2248,6 +2252,7 @@ class WebViewSession internal constructor(
                 maxWidthPx = maxWidthPx,
                 scope = sessionScope,
                 canCapture = ::isSnapshotCaptureEligible,
+                isAlive = { !disposed.get() },
                 onResult = onResult,
             )
         }
@@ -2264,6 +2269,7 @@ class WebViewSession internal constructor(
                 maxHeightPx = maxHeightPx,
                 scope = sessionScope,
                 canCapture = ::isSnapshotCaptureEligible,
+                isAlive = { !disposed.get() },
                 onResult = onResult,
             )
         }
@@ -2281,7 +2287,7 @@ class WebViewSession internal constructor(
             return false
         }
         val currentUrl = _state.value.url
-        val liveViewUrl = webView.url
+        val liveViewUrl = if (Looper.myLooper() == Looper.getMainLooper()) webView.url else null
         if (
             currentUrl.isBlank() ||
             currentUrl.equals("about:blank", ignoreCase = true) ||
@@ -2311,12 +2317,17 @@ class WebViewSession internal constructor(
             maxWidthPx = HISTORY_PREVIEW_MAX_WIDTH_PX,
             scope = sessionScope,
             canCapture = { !disposed.get() },
+            isAlive = { !disposed.get() },
             onResult = { snapshot ->
-                if (snapshot != null && !disposed.get()) {
-                    if (pushToForward) {
-                        historyFrames.pushForward(snapshot)
-                    } else {
-                        historyFrames.pushBack(snapshot)
+                if (snapshot != null) {
+                    if (!disposed.get()) {
+                        if (pushToForward) {
+                            historyFrames.pushForward(snapshot)
+                        } else {
+                            historyFrames.pushBack(snapshot)
+                        }
+                    } else if (!snapshot.isRecycled) {
+                        snapshot.recycle()
                     }
                 }
             },

@@ -265,14 +265,67 @@ pub fn clean_tracking_url(raw_url: &str) -> CleanedUrlResult {
     }
 }
 
+const GOOGLE_SEARCH_TLDS: &[&str] = &[
+    "com", "co.uk", "co.in", "co.jp", "de", "fr", "ca", "com.au", "com.br", "es", "it",
+    "nl", "pl", "ru", "com.mx", "co.kr", "com.tw", "com.sg", "ch", "se", "be", "at",
+    "ie", "co.nz", "co.za", "com.tr", "com.hk", "com.ar", "com.co", "com.pe", "cl",
+    "pt", "dk", "no", "fi", "cz", "gr", "hu", "ro", "sk", "bg", "hr", "lt", "lv",
+    "ee", "si", "co.id", "com.my", "com.ph", "co.th", "com.vn", "com.pk", "com.bd",
+    "com.eg", "com.sa", "ae", "co.il", "com.ua", "com.ng", "co.ke",
+];
+
 fn is_google_search_host(host: &str) -> bool {
     let h = host.to_ascii_lowercase();
     let stripped = h.strip_prefix("www.").unwrap_or(&h);
-    if !stripped.starts_with("google.") {
+    let Some(tld) = stripped.strip_prefix("google.") else {
+        return false;
+    };
+    GOOGLE_SEARCH_TLDS.contains(&tld)
+}
+
+fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, c, _d] = ip.octets();
+    if a == 0 || a == 10 || a == 127 || a >= 224 {
         return false;
     }
-    let tld = &stripped["google.".len()..];
-    !tld.is_empty() && tld.chars().all(|c| c.is_ascii_lowercase() || c == '.')
+    if a == 100 && (64..=127).contains(&b) {
+        return false; // CGNAT 100.64.0.0/10
+    }
+    if a == 169 && b == 254 {
+        return false; // Link-local / cloud metadata
+    }
+    if a == 172 && (16..=31).contains(&b) {
+        return false; // RFC1918 172.16.0.0/12
+    }
+    if a == 192 && b == 168 {
+        return false; // RFC1918 192.168.0.0/16
+    }
+    if a == 192 && b == 0 && (c == 0 || c == 2) {
+        return false;
+    }
+    if a == 198 && (b == 18 || b == 19) {
+        return false;
+    }
+    true
+}
+
+fn is_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
+        return false;
+    }
+    if let Some(mapped_v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(mapped_v4);
+    }
+    let segs = ip.segments();
+    // Unique local fc00::/7
+    if (segs[0] & 0xfe00) == 0xfc00 {
+        return false;
+    }
+    // Link-local fe80::/10
+    if (segs[0] & 0xffc0) == 0xfe80 {
+        return false;
+    }
+    true
 }
 
 fn is_safe_public_http_target(candidate: &Url) -> bool {
@@ -282,24 +335,32 @@ fn is_safe_public_http_target(candidate: &Url) -> bool {
     if !candidate.username().is_empty() || candidate.password().is_some() {
         return false;
     }
-    let host = match candidate.host_str() {
-        Some(h) if !h.is_empty() => h.to_ascii_lowercase(),
-        _ => return false,
-    };
-    if host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host == "127.0.0.1"
-        || host == "::1"
-        || host == "[::1]"
-        || host.starts_with("10.")
-        || host.starts_with("192.168.")
-        || host.starts_with("169.254.")
-        || !host.contains('.')
-    {
+    let Some(host) = candidate.host() else {
         return false;
+    };
+    match host {
+        url::Host::Ipv4(v4) => is_public_ipv4(v4),
+        url::Host::Ipv6(v6) => is_public_ipv6(v6),
+        url::Host::Domain(domain) => {
+            let h = domain.trim_end_matches('.').to_ascii_lowercase();
+            if h.is_empty()
+                || !h.contains('.')
+                || h == "localhost"
+                || h.ends_with(".localhost")
+                || h.ends_with(".local")
+                || h.ends_with(".internal")
+            {
+                return false;
+            }
+            if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+                return match ip {
+                    std::net::IpAddr::V4(v4) => is_public_ipv4(v4),
+                    std::net::IpAddr::V6(v6) => is_public_ipv6(v6),
+                };
+            }
+            true
+        }
     }
-    true
 }
 
 fn rebuild_unwrapped_amp_target(
@@ -386,22 +447,12 @@ pub fn deamp_url(raw_url: &str) -> (String, bool) {
     let query = parsed.query().map(str::to_owned);
     let fragment = parsed.fragment().map(str::to_owned);
 
-    // 1. Google AMP Viewer: https://www.google.com/amp/s/example.com/article
+    // 1. Google AMP Viewer: https://www.google.com/amp/s/example.com/article or /amp/example.com/...
     if is_google_search_host(&host) {
-        if let Some(rest) = path.strip_prefix("/amp/s/") {
+        if let Some(rest) = path.strip_prefix("/amp/") {
+            let inner = rest.strip_prefix("s/").unwrap_or(rest);
             if let Some(unwrapped) =
-                rebuild_unwrapped_amp_target(rest, "https", query.as_deref(), fragment.as_deref())
-            {
-                return (unwrapped, true);
-            }
-        } else if let Some(rest) = path.strip_prefix("/amp/") {
-            let (scheme, inner) = if let Some(s) = rest.strip_prefix("s/") {
-                ("https", s)
-            } else {
-                ("https", rest)
-            };
-            if let Some(unwrapped) =
-                rebuild_unwrapped_amp_target(inner, scheme, query.as_deref(), fragment.as_deref())
+                rebuild_unwrapped_amp_target(inner, "https", query.as_deref(), fragment.as_deref())
             {
                 return (unwrapped, true);
             }
@@ -572,9 +623,22 @@ mod tests {
         assert!(changed4);
         assert_eq!(u4, "https://news.example.com/article?id=42");
 
-        // Rejects loopback/private SSRF targets cleanly
-        let (u5, changed5) = deamp_url("https://www.google.com/amp/s/127.0.0.1/admin");
-        assert!(!changed5);
-        assert_eq!(u5, "https://www.google.com/amp/s/127.0.0.1/admin");
+        // Rejects loopback/private/IPv4-mapped/CGNAT SSRF targets and spoofed google.* hosts cleanly
+        for blocked in [
+            "https://google.evil.com/amp/s/example.com/article",
+            "https://www.google.com/amp/s/127.0.0.1/admin",
+            "https://www.google.com/amp/s/127.0.0.2/secret",
+            "https://www.google.com/amp/s/172.16.0.1/admin",
+            "https://www.google.com/amp/s/100.64.0.1/internal",
+            "https://www.google.com/amp/s/0.0.0.1/x",
+            "https://www.google.com/amp/s/[::ffff:127.0.0.1]/x",
+            "https://www.google.com/amp/s/[::ffff:169.254.169.254]/latest/meta-data",
+            "https://www.google.com/amp/s/[fc00::1]/ula",
+            "https://www.google.com/amp/s/[fe80::1]/ll",
+        ] {
+            let (out, changed) = deamp_url(blocked);
+            assert!(!changed, "Expected SSRF/spoofed AMP target to be rejected: {blocked}");
+            assert_eq!(out, blocked);
+        }
     }
 }

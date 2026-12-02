@@ -100,8 +100,10 @@ internal class DownloadProgressMonitor(
         var anyStillActive = false
 
         val query = DownloadManager.Query().setFilterById(*downloadManagerIds.toLongArray())
+        var querySucceeded = false
         runCatching {
             dm.query(query)?.use { cursor ->
+                querySucceeded = true
                 val idCol = cursor.getColumnIndex(DownloadManager.COLUMN_ID)
                 val statusCol = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
                 val reasonCol = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
@@ -129,9 +131,9 @@ internal class DownloadProgressMonitor(
                     val resolvedUri = if (mappedStatus == DownloadRecordStatus.COMPLETED) {
                         runCatching { dm.getUriForDownloadedFile(dmId)?.toString() }.getOrNull()
                             ?.takeIf { it.isNotBlank() }
-                            ?: localUri
+                            ?: localUri.takeIf { it.isNotBlank() }
                     } else {
-                        localUri
+                        localUri.takeIf { it.isNotBlank() }
                     }
                     downloadRecordDao.updateByDownloadManagerId(
                         downloadManagerId = dmId,
@@ -145,6 +147,11 @@ internal class DownloadProgressMonitor(
             }
         }
 
+        if (!querySucceeded) {
+            // Transient DownloadManager IPC failure: keep polling rather than falsely cancelling active rows
+            return true
+        }
+
         // Downloads removed from Android's DownloadManager outside Focal are marked CANCELLED
         for (dmId in downloadManagerIds) {
             if (!foundIds.contains(dmId)) {
@@ -153,7 +160,7 @@ internal class DownloadProgressMonitor(
                     status = DownloadRecordStatus.CANCELLED,
                     bytesDownloaded = 0L,
                     totalBytes = -1L,
-                    localUri = "",
+                    localUri = null,
                     failureReason = "",
                 )
             }

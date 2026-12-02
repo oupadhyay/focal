@@ -13,12 +13,15 @@ import android.os.Looper
 import android.view.PixelCopy
 import android.view.Window
 import android.webkit.WebView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -29,9 +32,13 @@ import kotlin.math.roundToInt
  * - Tab thumbnails and history previews capture directly from the compositor `Window` surface
  *   via `PixelCopy.request(...)` on a dedicated daemon [HandlerThread] (`0ms` main-thread
  *   software `webView.draw(canvas)` stall at 120Hz!), scaling to `RGB_565` off-thread on
- *   [Dispatchers.Default].
- * - Full-page screenshots stitch viewport tiles asynchronously while temporarily un-fixing
- *   `position: fixed`/`sticky` chrome after tile 0, always restoring scroll position and CSS.
+ *   [Dispatchers.Default]. Thread-safety invariant: **no `WebView` method is ever invoked on
+ *   `focal-pixelcopy`**; only thread-safe [isAlive] runs on the callback thread while [canCapture]
+ *   and `onResult` always execute strictly on the main thread.
+ * - Full-page screenshots stitch clean WebView-only `Canvas` tiles (with zero stamped Focal
+ *   chrome, menus, or overlay pills), temporarily hiding `position: fixed`/`sticky` headers after
+ *   tile 0, stopping immediately on inner-scroll containers where `webView.scrollY` stops
+ *   advancing, and always restoring scroll position & CSS even on coroutine cancellation.
  * - Falls back gracefully to software `Canvas` draw when the WebView is detached or running in
  *   headless/Robolectric tests without a real hardware `Window`.
  */
@@ -40,6 +47,7 @@ internal object WebViewSnapshotHelper {
     private const val MAX_STITCHED_PIXELS: Long = 16_000_000L // ~64 MB peak ARGB_8888 safety cap
     private const val MAX_STITCH_TILES: Int = 18
     private const val TILE_SETTLE_DELAY_MS: Long = 90L
+    private const val JS_BRIDGE_TIMEOUT_MS: Long = 1_500L
 
     private val pixelCopyHandler: Handler by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         val thread = HandlerThread("focal-pixelcopy").apply {
@@ -67,15 +75,20 @@ internal object WebViewSnapshotHelper {
     /**
      * Captures a scaled thumbnail bitmap using async `PixelCopy` on the compositor surface when
      * attached to an Activity [Window], falling back cleanly to [captureSoftwareFallback].
+     *
+     * Must be invoked on the main thread. [isAlive] must be safe to invoke from any thread (e.g.
+     * an `AtomicBoolean` check), whereas [canCapture] and [onResult] are guaranteed to execute
+     * exclusively on the main thread.
      */
     fun captureViewportThumbnailAsync(
         webView: WebView,
         maxWidthPx: Int,
         scope: CoroutineScope,
         canCapture: () -> Boolean,
+        isAlive: () -> Boolean = { true },
         onResult: (Bitmap?) -> Unit,
     ) {
-        if (!canCapture()) {
+        if (!isAlive() || !canCapture()) {
             onResult(null)
             return
         }
@@ -106,16 +119,47 @@ internal object WebViewSnapshotHelper {
                         visibleRect,
                         rawBitmap,
                         { copyResult ->
-                            if (copyResult == PixelCopy.SUCCESS && canCapture()) {
-                                scope.launch(Dispatchers.Default) {
-                                    val compact = convertToCompactRgb565(rawBitmap)
-                                    mainHandler.post { onResult(compact) }
+                            // Runs on `focal-pixelcopy` HandlerThread: NEVER touch WebView methods here!
+                            if (copyResult == PixelCopy.SUCCESS && isAlive()) {
+                                if (!scope.isActive) {
+                                    rawBitmap.recycle()
+                                    mainHandler.post { onResult(null) }
+                                    return@request
+                                }
+                                val conversionJob = scope.launch(Dispatchers.Default) {
+                                    var converted: Bitmap? = null
+                                    try {
+                                        converted = convertToCompactRgb565(rawBitmap)
+                                    } finally {
+                                        if (converted == null && !rawBitmap.isRecycled) {
+                                            rawBitmap.recycle()
+                                        }
+                                    }
+                                    val compact = converted ?: return@launch
+                                    val posted = mainHandler.post {
+                                        if (isAlive() && canCapture()) {
+                                            onResult(compact)
+                                        } else {
+                                            if (!compact.isRecycled) compact.recycle()
+                                            onResult(null)
+                                        }
+                                    }
+                                    if (!posted && !compact.isRecycled) {
+                                        compact.recycle()
+                                    }
+                                }
+                                if (conversionJob.isCancelled && !rawBitmap.isRecycled) {
+                                    rawBitmap.recycle()
                                 }
                             } else {
-                                rawBitmap.recycle()
+                                if (!rawBitmap.isRecycled) rawBitmap.recycle()
                                 mainHandler.post {
                                     onResult(
-                                        if (canCapture()) captureSoftwareFallback(webView, safeMaxW) else null,
+                                        if (isAlive() && canCapture()) {
+                                            captureSoftwareFallback(webView, safeMaxW)
+                                        } else {
+                                            null
+                                        },
                                     )
                                 }
                             }
@@ -137,17 +181,21 @@ internal object WebViewSnapshotHelper {
 
     /**
      * Captures a high-resolution scrolling full-page screenshot stitched off-thread into a single
-     * `ARGB_8888` [Bitmap], always restoring the user's original scroll position and fixed-header CSS.
+     * `ARGB_8888` [Bitmap], rendering directly from the [WebView] so browser chrome, menus, and
+     * overlay pills are never stamped onto the captured page.
+     *
+     * Always restores the user's original scroll position and fixed-header CSS, even if cancelled.
      */
     fun captureFullPageScreenshotAsync(
         webView: WebView,
         maxHeightPx: Int,
         scope: CoroutineScope,
         canCapture: () -> Boolean,
+        isAlive: () -> Boolean = { true },
         onResult: (Bitmap?) -> Unit,
     ) {
         scope.launch(Dispatchers.Main.immediate) {
-            if (!canCapture()) {
+            if (!isAlive() || !canCapture()) {
                 onResult(null)
                 return@launch
             }
@@ -160,7 +208,7 @@ internal object WebViewSnapshotHelper {
 
             val savedScrollX = webView.scrollX
             val savedScrollY = webView.scrollY
-            val metrics = queryScrollMetrics(webView)
+            val metrics = withTimeoutOrNull(JS_BRIDGE_TIMEOUT_MS) { queryScrollMetrics(webView) }
             val effectiveContentH = metrics?.totalHeightPx?.coerceAtLeast(viewH) ?: viewH
 
             // Cap output dimensions to protect against OOM on infinite-scroll feeds
@@ -176,33 +224,43 @@ internal object WebViewSnapshotHelper {
                 ceil(desiredOutH / widthBudgetScale).toInt().coerceAtLeast(viewH),
             )
 
-            // Single-screen fast path: zero scroll flicker!
+            // Single-screen fast path: zero scroll flicker and zero stamped window chrome
             if (finalSrcH <= (viewH * 1.06f).roundToInt()) {
-                val single = captureSingleHighResTile(webView, widthBudgetScale)
+                val single = captureCleanWebViewTile(webView, widthBudgetScale)
                 onResult(single)
                 return@launch
             }
 
-            val tiles = mutableListOf<Pair<Int, Bitmap>>()
+            val tiles = mutableListOf<Bitmap>()
             var unfixInjected = false
             try {
                 var currentY = 0
+                var prevActualScrollY = -1
                 var tileCount = 0
-                while (currentY < finalSrcH && tileCount < MAX_STITCH_TILES && canCapture()) {
+                while (currentY < finalSrcH && tileCount < MAX_STITCH_TILES && isAlive() && canCapture()) {
                     val maxScrollY = (effectiveContentH - viewH).coerceAtLeast(0)
                     val targetScrollY = currentY.coerceAtMost(maxScrollY)
 
                     if (tileCount == 1 && !unfixInjected) {
                         unfixInjected = true
-                        evaluateJsQuiet(webView, UNFIX_STICKY_HEADERS_JS)
+                        withTimeoutOrNull(JS_BRIDGE_TIMEOUT_MS) {
+                            evaluateJsQuiet(webView, UNFIX_STICKY_HEADERS_JS)
+                        }
                     }
 
                     webView.scrollTo(savedScrollX, targetScrollY)
                     delay(TILE_SETTLE_DELAY_MS)
-                    if (!canCapture()) break
+                    if (!isAlive() || !canCapture()) break
 
-                    val tileBmp = captureSingleHighResTile(webView, widthBudgetScale) ?: break
-                    val overlapSrcY = (currentY - targetScrollY).coerceAtLeast(0)
+                    val actualScrollY = webView.scrollY
+                    if (tileCount > 0 && actualScrollY <= prevActualScrollY) {
+                        // Inner-scroll SPA or zoomed page cannot scroll WebView further: avoid duplicate tiles
+                        break
+                    }
+                    prevActualScrollY = actualScrollY
+
+                    val tileBmp = captureCleanWebViewTile(webView, widthBudgetScale) ?: break
+                    val overlapSrcY = (currentY - actualScrollY).coerceIn(0, (viewH - 1).coerceAtLeast(0))
                     val remainingSrcH = (finalSrcH - currentY).coerceAtLeast(1)
                     val sliceSrcH = minOf(viewH - overlapSrcY, remainingSrcH)
 
@@ -218,10 +276,10 @@ internal object WebViewSnapshotHelper {
                         tileBmp
                     }
 
-                    tiles += (currentY to cropped)
-                    currentY += sliceSrcH
+                    tiles += cropped
+                    currentY = actualScrollY + viewH
                     tileCount++
-                    if (targetScrollY >= maxScrollY && currentY >= finalSrcH) break
+                    if (actualScrollY >= maxScrollY || currentY >= finalSrcH) break
                 }
 
                 if (tiles.isEmpty()) {
@@ -230,13 +288,13 @@ internal object WebViewSnapshotHelper {
                 }
 
                 val stitched = withContext(Dispatchers.Default) {
-                    val outW = tiles.first().second.width
-                    val totalH = tiles.sumOf { it.second.height }.coerceAtLeast(1)
+                    val outW = tiles.first().width
+                    val totalH = tiles.sumOf { it.height }.coerceAtLeast(1)
                     val result = Bitmap.createBitmap(outW, totalH, Bitmap.Config.ARGB_8888)
                     val canvas = Canvas(result)
                     val paint = Paint(Paint.FILTER_BITMAP_FLAG)
                     var drawY = 0f
-                    for ((_, tile) in tiles) {
+                    for (tile in tiles) {
                         canvas.drawBitmap(tile, 0f, drawY, paint)
                         drawY += tile.height
                         tile.recycle()
@@ -245,20 +303,31 @@ internal object WebViewSnapshotHelper {
                 }
                 tiles.clear()
                 onResult(stitched)
+            } catch (ce: CancellationException) {
+                tiles.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
+                tiles.clear()
+                throw ce
             } catch (_: Throwable) {
-                tiles.forEach { runCatching { it.second.recycle() } }
+                tiles.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
                 tiles.clear()
                 onResult(null)
             } finally {
-                if (unfixInjected) {
-                    evaluateJsQuiet(webView, RESTORE_STICKY_HEADERS_JS)
+                // Non-suspending cleanup guarantees sticky headers & scroll position always restore even on cancel
+                if (unfixInjected && isAlive()) {
+                    runCatching { webView.evaluateJavascript(RESTORE_STICKY_HEADERS_JS, null) }
                 }
-                runCatching { webView.scrollTo(savedScrollX, savedScrollY) }
+                if (isAlive()) {
+                    runCatching { webView.scrollTo(savedScrollX, savedScrollY) }
+                }
             }
         }
     }
 
-    private suspend fun captureSingleHighResTile(
+    /**
+     * Renders only the [WebView] content (excluding Activity overlays, floating bottom bar, and
+     * banners) at full target width into an `ARGB_8888` tile bitmap.
+     */
+    private fun captureCleanWebViewTile(
         webView: WebView,
         scale: Float,
     ): Bitmap? {
@@ -267,44 +336,14 @@ internal object WebViewSnapshotHelper {
         if (viewW <= 0 || viewH <= 0) return null
         val targetW = (viewW * scale).roundToInt().coerceAtLeast(1)
         val targetH = (viewH * scale).roundToInt().coerceAtLeast(1)
-
-        val window = findHostWindow(webView.context)
-        val visibleRect = if (window != null) computeVisibleWindowRect(webView, window) else null
-        if (window != null && visibleRect != null) {
-            val copied = suspendCancellableCoroutine<Bitmap?> { cont ->
-                val bmp = runCatching {
-                    Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                }.getOrNull()
-                if (bmp == null) {
-                    cont.resume(null)
-                    return@suspendCancellableCoroutine
-                }
-                val started = runCatching {
-                    PixelCopy.request(
-                        window,
-                        visibleRect,
-                        bmp,
-                        { code ->
-                            if (code == PixelCopy.SUCCESS) {
-                                if (cont.isActive) cont.resume(bmp) else bmp.recycle()
-                            } else {
-                                bmp.recycle()
-                                if (cont.isActive) cont.resume(null)
-                            }
-                        },
-                        pixelCopyHandler,
-                    )
-                    true
-                }.getOrDefault(false)
-                if (!started) {
-                    bmp.recycle()
-                    if (cont.isActive) cont.resume(null)
-                }
-            }
-            if (copied != null) return copied
-        }
-
-        return captureSoftwareFallback(webView, maxWidthPx = targetW, config = Bitmap.Config.ARGB_8888)
+        return runCatching {
+            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.scale(scale, scale)
+            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
+            webView.draw(canvas)
+            bmp
+        }.getOrNull()
     }
 
     private data class PageScrollMetrics(
@@ -316,11 +355,12 @@ internal object WebViewSnapshotHelper {
             val script = """
                 (function() {
                   var dpr = window.devicePixelRatio || 1;
+                  var vvScale = (window.visualViewport && window.visualViewport.scale) ? window.visualViewport.scale : 1;
                   var docH = Math.max(
                     document.documentElement ? document.documentElement.scrollHeight : 0,
                     document.body ? document.body.scrollHeight : 0
                   );
-                  return Math.round(docH * dpr);
+                  return Math.round(docH * dpr * vvScale);
                 })();
             """.trimIndent()
             runCatching {

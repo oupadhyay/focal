@@ -16,6 +16,8 @@ import app.focal.database.FocalDatabase
 import app.focal.database.SpaceEntity
 import app.focal.database.TabMetadataEntity
 import app.focal.design.FaviconCache
+import app.focal.design.FocalBrowserSettings
+import app.focal.design.FocalSettingsStore
 import app.focal.design.SpaceAmbientPalette
 import app.focal.design.TabThumbnailDiskCache
 import app.focal.engine.api.BrowserEngine
@@ -106,6 +108,7 @@ class BrowserSessionViewModel(
     private val thumbnailDiskCache: TabThumbnailDiskCache? = null,
     private val monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val connectivityObserver: ConnectivityObserver? = null,
+    initialSettings: FocalBrowserSettings = FocalBrowserSettings(),
 ) : ViewModel() {
 
     private val sessionLock = Any()
@@ -189,13 +192,13 @@ class BrowserSessionViewModel(
         get() = updaterCoordinator.updateBannerState
 
     @Volatile
-    private var globalPrivacyControlEnabled: Boolean = true
+    private var globalPrivacyControlEnabled: Boolean = initialSettings.globalPrivacyControlEnabled
 
     @Volatile
-    private var deAmpEnabled: Boolean = true
+    private var deAmpEnabled: Boolean = initialSettings.deAmpEnabled
 
     @Volatile
-    private var passkeysEnabled: Boolean = true
+    private var passkeysEnabled: Boolean = initialSettings.passkeysEnabled
 
     init {
         bindMultiTabMediaHandlers()
@@ -796,6 +799,38 @@ class BrowserSessionViewModel(
     fun selectSpace(spaceId: String) {
         updatePrivateApertureState(false)
         _activeSpaceId.value = spaceId
+    }
+
+    /**
+     * Switches to regular Space [spaceId] from the always-visible tablet/foldable sidebar and
+     * immediately reconciles the visible viewport tab so a Private Aperture WebView is never left
+     * exposed under regular chrome (`FLAG_SECURE` / visual isolation invariant).
+     */
+    fun selectSpaceAndSyncTab(spaceId: String, allRegularTabs: List<TabMetadataEntity>) {
+        updatePrivateApertureState(false)
+        _activeSpaceId.value = spaceId
+        val spaceTabs = allRegularTabs.filter { it.spaceId == spaceId }
+        val selId = _selectedTabId.value
+        val currentBelongsToSpace = selId != null &&
+            getSession(selId)?.isPrivate != true &&
+            spaceTabs.any { it.id == selId }
+        if (!currentBelongsToSpace) {
+            activateTab(spaceTabs.firstOrNull()?.id, spaceTabs, dismissOverlay = false)
+        }
+    }
+
+    /**
+     * Enters Private Aperture from the always-visible tablet/foldable sidebar and reconciles the
+     * visible viewport tab to the top Private tab (or empty Private launch canvas if none exist).
+     */
+    fun enterPrivateApertureAndSyncTab(allRegularTabs: List<TabMetadataEntity>) {
+        updatePrivateApertureState(true)
+        val privTabs = _privateTabs.value
+        val selId = _selectedTabId.value
+        val currentIsPrivate = selId != null && privTabs.any { it.id == selId }
+        if (!currentIsPrivate) {
+            activateTab(privTabs.firstOrNull()?.id, allRegularTabs, dismissOverlay = false)
+        }
     }
 
     /**
@@ -1972,6 +2007,7 @@ class BrowserSessionViewModel(
                         syncManager = app.syncManager,
                         thumbnailDiskCache = TabThumbnailDiskCache(app),
                         connectivityObserver = AndroidNetworkConnectivityMonitor(app),
+                        initialSettings = FocalSettingsStore(app).read(),
                     ) as T
                 }
             }

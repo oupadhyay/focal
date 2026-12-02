@@ -114,11 +114,20 @@ object AmpUrlCleaner {
         return DeAmpResult(trimmed, false)
     }
 
+    private val GOOGLE_SEARCH_TLDS: Set<String> = setOf(
+        "com", "co.uk", "co.in", "co.jp", "de", "fr", "ca", "com.au", "com.br", "es", "it",
+        "nl", "pl", "ru", "com.mx", "co.kr", "com.tw", "com.sg", "ch", "se", "be", "at",
+        "ie", "co.nz", "co.za", "com.tr", "com.hk", "com.ar", "com.co", "com.pe", "cl",
+        "pt", "dk", "no", "fi", "cz", "gr", "hu", "ro", "sk", "bg", "hr", "lt", "lv",
+        "ee", "si", "co.id", "com.my", "com.ph", "co.th", "com.vn", "com.pk", "com.bd",
+        "com.eg", "com.sa", "ae", "co.il", "com.ua", "com.ng", "co.ke",
+    )
+
     private fun isGoogleSearchHost(host: String): Boolean {
         val stripped = host.removePrefix("www.")
         if (!stripped.startsWith("google.")) return false
         val tld = stripped.removePrefix("google.")
-        return tld.isNotEmpty() && tld.all { it in 'a'..'z' || it == '.' }
+        return tld in GOOGLE_SEARCH_TLDS
     }
 
     private fun rebuildUnwrappedTarget(
@@ -173,27 +182,112 @@ object AmpUrlCleaner {
         val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
         if (scheme != "http" && scheme != "https") return false
         if (!uri.rawUserInfo.isNullOrEmpty()) return false
-        val host = uri.host?.lowercase(Locale.US) ?: return false
-        if (host.isEmpty() || '.' !in host) return false
-        if (host == "localhost" ||
-            host.endsWith(".localhost") ||
-            host.endsWith(".local") ||
-            host == "127.0.0.1" ||
-            host == "::1" ||
-            host == "[::1]" ||
-            host.startsWith("10.") ||
-            host.startsWith("192.168.") ||
-            host.startsWith("169.254.") ||
-            isPrivate172Ip(host)
+        val rawHost = uri.host?.lowercase(Locale.US)?.trimEnd('.') ?: return false
+        if (rawHost.isEmpty()) return false
+        val unbracketed = if (rawHost.startsWith("[") && rawHost.endsWith("]")) {
+            rawHost.substring(1, rawHost.length - 1)
+        } else {
+            rawHost
+        }
+        if (unbracketed.isEmpty()) return false
+        if (unbracketed == "localhost" ||
+            unbracketed.endsWith(".localhost") ||
+            unbracketed.endsWith(".local") ||
+            unbracketed.endsWith(".internal")
         ) {
+            return false
+        }
+        // Reject IPv6 bracketed literals or colon-containing hosts unless strictly verified public
+        if (':' in unbracketed) {
+            return isPublicIpv6Literal(unbracketed)
+        }
+        if ('.' !in unbracketed) return false
+        // If host looks like a numeric IPv4 literal (dotted digits), enforce strict public IPv4 ranges
+        val parts = unbracketed.split('.')
+        if (parts.size == 4 && parts.all { p -> p.isNotEmpty() && p.all { it in '0'..'9' } }) {
+            val octets = parts.map { it.toIntOrNull() ?: return false }
+            if (octets.any { it !in 0..255 }) return false
+            return isPublicIpv4Octets(octets[0], octets[1], octets[2], octets[3])
+        }
+        // Reject legacy single-integer / hex / octal IPv4 encodings (e.g. 2130706433, 0x7f000001)
+        if (parts.all { p -> p.startsWith("0x") || p.all { it in '0'..'9' } }) {
             return false
         }
         return true
     }
 
-    private fun isPrivate172Ip(host: String): Boolean {
-        if (!host.startsWith("172.")) return false
-        val secondOctet = host.removePrefix("172.").substringBefore('.').toIntOrNull() ?: return false
-        return secondOctet in 16..31
+    internal fun isPublicInetAddress(address: java.net.InetAddress): Boolean {
+        if (address.isAnyLocalAddress ||
+            address.isLoopbackAddress ||
+            address.isLinkLocalAddress ||
+            address.isSiteLocalAddress ||
+            address.isMulticastAddress
+        ) {
+            return false
+        }
+        val bytes = address.address
+        return when (bytes.size) {
+            4 -> isPublicIpv4Octets(
+                bytes[0].toInt() and 0xFF,
+                bytes[1].toInt() and 0xFF,
+                bytes[2].toInt() and 0xFF,
+                bytes[3].toInt() and 0xFF,
+            )
+            16 -> isPublicIpv6Bytes(bytes)
+            else -> false
+        }
+    }
+
+    private fun isPublicIpv4Octets(a: Int, b: Int, c: Int, d: Int): Boolean {
+        if (a == 0) return false // 0.0.0.0/8 "this network"
+        if (a == 10) return false // 10.0.0.0/8 RFC1918
+        if (a == 100 && b in 64..127) return false // 100.64.0.0/10 CGNAT RFC6598
+        if (a == 127) return false // 127.0.0.0/8 loopback
+        if (a == 169 && b == 254) return false // 169.254.0.0/16 link-local / metadata
+        if (a == 172 && b in 16..31) return false // 172.16.0.0/12 RFC1918
+        if (a == 192 && b == 168) return false // 192.168.0.0/16 RFC1918
+        if (a == 192 && b == 0 && (c == 0 || c == 2)) return false // IETF protocol / TEST-NET-1
+        if (a == 198 && (b == 18 || b == 19)) return false // Benchmarking
+        if (a >= 224) return false // Multicast & reserved (224.0.0.0/4, 240.0.0.0/4, broadcast)
+        if (a == 255 && b == 255 && c == 255 && d == 255) return false
+        return true
+    }
+
+    private fun isPublicIpv6Literal(literal: String): Boolean {
+        // Strip optional zone ID (e.g. fe80::1%eth0)
+        val clean = literal.substringBefore('%')
+        if (clean.isEmpty() || !clean.all { it in '0'..'9' || it in 'a'..'f' || it == ':' || it == '.' }) {
+            return false
+        }
+        val parsed = runCatching { java.net.InetAddress.getByName(clean) }.getOrNull() ?: return false
+        return isPublicInetAddress(parsed)
+    }
+
+    private fun isPublicIpv6Bytes(bytes: ByteArray): Boolean {
+        if (bytes.size != 16) return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        // Unspecified (::) and loopback (::1)
+        val allZeroPrefix = (0 until 15).all { bytes[it].toInt() == 0 }
+        if (allZeroPrefix && (bytes[15].toInt() == 0 || bytes[15].toInt() == 1)) return false
+        // IPv4-mapped IPv6 (::ffff:a.b.c.d) — unwrap and enforce IPv4 rules!
+        val isV4Mapped = (0 until 10).all { bytes[it].toInt() == 0 } &&
+            (bytes[10].toInt() and 0xFF) == 0xFF &&
+            (bytes[11].toInt() and 0xFF) == 0xFF
+        if (isV4Mapped) {
+            return isPublicIpv4Octets(
+                bytes[12].toInt() and 0xFF,
+                bytes[13].toInt() and 0xFF,
+                bytes[14].toInt() and 0xFF,
+                bytes[15].toInt() and 0xFF,
+            )
+        }
+        // Unique Local Addresses fc00::/7
+        if ((b0 and 0xFE) == 0xFC) return false
+        // Link-local fe80::/10
+        if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return false
+        // Multicast ff00::/8
+        if (b0 == 0xFF) return false
+        return true
     }
 }

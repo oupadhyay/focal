@@ -114,8 +114,10 @@ class FocalApplication : Application(), Configuration.Provider {
                 // Keep Frame 1 + FocusEvent + Gboard reveal 100% uncontested on low-core devices
                 delay(450L)
                 runCatching { File(cacheDir, "focal_adblock_engine.dat").delete() }
+                runCatching { File(cacheDir, NativeAdblockController.VERSIONED_CACHE_FILENAME).delete() }
+                val compiledDir = File(filesDir, "adblock_compiled").apply { mkdirs() }
                 nativeAdblockController.initializeOrLoadCache(
-                    File(cacheDir, NativeAdblockController.VERSIONED_CACHE_FILENAME),
+                    File(compiledDir, NativeAdblockController.VERSIONED_CACHE_FILENAME),
                 )
             }
             launch {

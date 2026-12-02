@@ -379,6 +379,21 @@ interface DownloadRecordDao {
     @Query(
         """
         UPDATE download_records
+        SET bytesDownloaded = :bytesDownloaded,
+            totalBytes = :totalBytes
+        WHERE id = :id
+          AND status IN ('PENDING', 'RUNNING', 'PAUSED')
+        """,
+    )
+    suspend fun updateRunningProgress(
+        id: String,
+        bytesDownloaded: Long,
+        totalBytes: Long,
+    )
+
+    @Query(
+        """
+        UPDATE download_records
         SET status = :status,
             bytesDownloaded = :bytesDownloaded,
             totalBytes = :totalBytes,
