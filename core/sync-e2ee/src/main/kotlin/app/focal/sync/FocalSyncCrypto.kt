@@ -9,6 +9,7 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
+import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.Mac
@@ -34,6 +35,8 @@ data class DerivedFocalKeys(
     val sasWords: List<String>,
     val sasDigits: Int,
     val sas: String,
+    val roomAuthKey: ByteArray = ByteArray(0),
+    val roomIdV2: String = roomId,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -42,7 +45,9 @@ data class DerivedFocalKeys(
             roomIdBytes.contentEquals(other.roomIdBytes) &&
             symKey.contentEquals(other.symKey) &&
             sasBytes.contentEquals(other.sasBytes) &&
-            sas == other.sas
+            sas == other.sas &&
+            roomAuthKey.contentEquals(other.roomAuthKey) &&
+            roomIdV2 == other.roomIdV2
     }
 
     override fun hashCode(): Int = roomId.hashCode()
@@ -156,6 +161,11 @@ object FocalSyncCrypto {
     const val HKDF_INFO_ROOM_ID = "focal-room-id-v1"
     const val HKDF_INFO_AEAD_KEY = "focal-aead-key-v1"
     const val HKDF_INFO_SAS = "focal-sas-v1"
+    const val HKDF_INFO_ROOM_AUTH_V2 = "focal-room-auth-v2"
+    const val ROOM_AUTH_KEY_BYTE_LENGTH = 32
+    const val V2_ROOM_ID_DOMAIN_PREFIX = "focal-room-v2:"
+    const val V2_WS_SUBPROTOCOL = "focal-sync-v2"
+    const val V2_AUTH_NONCE_BYTE_LENGTH = 12
 
     /**
      * Exact 64-word optical/nature SAS wordlist (`sasBytes[i] & 63`).
@@ -537,6 +547,12 @@ object FocalSyncCrypto {
             info = HKDF_INFO_SAS.toByteArray(StandardCharsets.UTF_8),
             outputLength = SAS_BYTE_LENGTH,
         )
+        val roomAuthKeyBytes = hkdfExpandSha256(
+            prk = prk,
+            info = HKDF_INFO_ROOM_AUTH_V2.toByteArray(StandardCharsets.UTF_8),
+            outputLength = ROOM_AUTH_KEY_BYTE_LENGTH,
+        )
+        val roomIdV2 = deriveV2RoomIdFromAuthKey(roomAuthKeyBytes)
 
         val words = listOf(
             SAS_WORDS[sasBytes[0].toInt() and 63],
@@ -553,7 +569,120 @@ object FocalSyncCrypto {
             sasWords = words,
             sasDigits = digits,
             sas = formatSasBytes(sasBytes),
+            roomAuthKey = roomAuthKeyBytes,
+            roomIdV2 = roomIdV2,
         )
+    }
+
+    /** Computes lowercase hex SHA-256 of [bytes]. */
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return bytesToHex(digest)
+    }
+
+    /**
+     * Self-certifying Sync Relay v2 room ID commitment:
+     * `hex(SHA-256("focal-room-v2:" || roomAuthKey))`.
+     */
+    fun deriveV2RoomIdFromAuthKey(roomAuthKey: ByteArray): String {
+        if (roomAuthKey.size != ROOM_AUTH_KEY_BYTE_LENGTH) {
+            throw FocalCryptoException("roomAuthKey must be $ROOM_AUTH_KEY_BYTE_LENGTH bytes")
+        }
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(V2_ROOM_ID_DOMAIN_PREFIX.toByteArray(StandardCharsets.UTF_8))
+        md.update(roomAuthKey)
+        return bytesToHex(md.digest())
+    }
+
+    /** Computes raw 32-byte `HMAC-SHA256(key, message)`. */
+    fun hmacSha256(key: ByteArray, message: ByteArray): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        return mac.doFinal(message)
+    }
+
+    /** Builds the canonical UTF-8 payload signed for Sync Relay v2 HMAC room authentication. */
+    fun buildV2AuthCanonicalMessage(
+        kind: String,
+        roomIdV2: String,
+        timestampSec: Long,
+        nonce: String,
+        bodySha256Hex: String? = null,
+    ): String {
+        return if (kind == "WAKEUP") {
+            "focal-relay-v2\nWAKEUP\n$roomIdV2\n$timestampSec\n$nonce\n${bodySha256Hex.orEmpty()}"
+        } else {
+            "focal-relay-v2\nWS\n$roomIdV2\n$timestampSec\n$nonce"
+        }
+    }
+
+    /**
+     * Produces `<tsSec>.<nonce>.<base64url(HMAC-SHA256)>` for `GET /v2/rooms/:roomIdV2` WS upgrades.
+     */
+    fun createV2WebSocketAuthToken(
+        keys: DerivedFocalKeys,
+        timestampSec: Long = System.currentTimeMillis() / 1_000L,
+        nonceOverride: String? = null,
+    ): String {
+        val nonce = nonceOverride ?: ByteArray(V2_AUTH_NONCE_BYTE_LENGTH)
+            .also(secureRandom::nextBytes)
+            .let(::bytesToBase64Url)
+        val canonical = buildV2AuthCanonicalMessage(
+            kind = "WS",
+            roomIdV2 = keys.roomIdV2,
+            timestampSec = timestampSec,
+            nonce = nonce,
+        )
+        val mac = hmacSha256(keys.roomAuthKey, canonical.toByteArray(StandardCharsets.UTF_8))
+        return "$timestampSec.$nonce.${bytesToBase64Url(mac)}"
+    }
+
+    /**
+     * Builds the RFC 6455 `Sec-WebSocket-Protocol` token list for Sync Relay v2 connections.
+     */
+    fun buildV2WebSocketProtocols(
+        keys: DerivedFocalKeys,
+        timestampSec: Long = System.currentTimeMillis() / 1_000L,
+        nonceOverride: String? = null,
+        authTokenOverride: String? = null,
+        includeKeyProof: Boolean = true,
+    ): List<String> {
+        val authToken = authTokenOverride ?: createV2WebSocketAuthToken(
+            keys = keys,
+            timestampSec = timestampSec,
+            nonceOverride = nonceOverride,
+        )
+        return buildList(3) {
+            add(V2_WS_SUBPROTOCOL)
+            add("focal-auth.$authToken")
+            if (includeKeyProof && keys.roomAuthKey.size == ROOM_AUTH_KEY_BYTE_LENGTH) {
+                add("focal-key.${bytesToBase64Url(keys.roomAuthKey)}")
+            }
+        }
+    }
+
+    /**
+     * Produces `<tsSec>.<nonce>.<base64url(HMAC-SHA256)>` binding the SHA-256 of [bodyBytes]
+     * for `POST /v2/rooms/:roomIdV2/wakeup`.
+     */
+    fun createV2WakeupAuthToken(
+        keys: DerivedFocalKeys,
+        bodyBytes: ByteArray,
+        timestampSec: Long = System.currentTimeMillis() / 1_000L,
+        nonceOverride: String? = null,
+    ): String {
+        val nonce = nonceOverride ?: ByteArray(V2_AUTH_NONCE_BYTE_LENGTH)
+            .also(secureRandom::nextBytes)
+            .let(::bytesToBase64Url)
+        val canonical = buildV2AuthCanonicalMessage(
+            kind = "WAKEUP",
+            roomIdV2 = keys.roomIdV2,
+            timestampSec = timestampSec,
+            nonce = nonce,
+            bodySha256Hex = sha256Hex(bodyBytes),
+        )
+        val mac = hmacSha256(keys.roomAuthKey, canonical.toByteArray(StandardCharsets.UTF_8))
+        return "$timestampSec.$nonce.${bytesToBase64Url(mac)}"
     }
 
     /**

@@ -11,10 +11,14 @@ import worker, {
   RATE_LIMIT_WINDOW_MS,
   RING_BUFFER_CAPACITY,
   RING_BUFFER_TTL_MS,
+  V2_WS_SUBPROTOCOL,
+  buildV2AuthCanonicalMessage,
+  deriveV2RoomIdFromAuthKey,
   isValidDeviceTag,
   isValidFcmToken,
   isValidRoomId,
   isValidWireFrame,
+  sha256Hex,
 } from "../dist/index.js";
 
 function makeOpaqueWireFrame(label) {
@@ -217,6 +221,9 @@ function createTestHarness(extraEnv = {}) {
     fcmRequests,
     advanceTimeMs(deltaMs) {
       currentNowMs += deltaMs;
+    },
+    getNowMs() {
+      return currentNowMs;
     },
     getRoomEntry(roomId) {
       const id = env.FOCAL_ROOMS.idFromName(roomId);
@@ -753,5 +760,184 @@ describe("FocalRoomDO — Broadcast, Ring Buffer Catch-Up, Limits & TTL", () => 
       fcmHarness.env
     );
     assert.equal(refreshRes.status, 200);
+  });
+
+  it("enforces v2 HMAC room authentication on /v2/rooms/:roomId WS upgrades and /wakeup", async () => {
+    const authKey = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) authKey[i] = (i * 11 + 5) & 0xff;
+    const roomIdV2 = await deriveV2RoomIdFromAuthKey(authKey);
+    const keyB64Url = Buffer.from(authKey).toString("base64url");
+
+    async function signV2(kind, tsSec, nonce, bodyHash) {
+      const canonical = buildV2AuthCanonicalMessage(kind, roomIdV2, tsSec, nonce, bodyHash);
+      const hmacKey = await globalThis.crypto.subtle.importKey(
+        "raw",
+        authKey,
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"]
+      );
+      const sig = await globalThis.crypto.subtle.sign(
+        "HMAC",
+        hmacKey,
+        new TextEncoder().encode(canonical)
+      );
+      return `${tsSec}.${nonce}.${Buffer.from(sig).toString("base64url")}`;
+    }
+
+    const nowSec = Math.floor(harness.getNowMs() / 1000);
+
+    // 1. Unauthenticated /v2 WS upgrade rejected with 401
+    const unauthWs = await worker.fetch(
+      new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}`, {
+        headers: { Upgrade: "websocket" },
+      }),
+      harness.env
+    );
+    assert.equal(unauthWs.status, 401);
+
+    // 2. Wrong roomAuthKey commitment rejected with 401 (prevents squatting)
+    const rogueKey = new Uint8Array(32).fill(0x42);
+    const token1 = await signV2("WS", nowSec, "nonce_rogue_1234");
+    const wrongKeyWs = await worker.fetch(
+      new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}`, {
+        headers: {
+          Upgrade: "websocket",
+          "Sec-WebSocket-Protocol": `${V2_WS_SUBPROTOCOL}, focal-auth.${token1}, focal-key.${Buffer.from(rogueKey).toString("base64url")}`,
+        },
+      }),
+      harness.env
+    );
+    assert.equal(wrongKeyWs.status, 401);
+
+    // 3. Valid first WS connection with self-certifying key proof succeeds (101) & echoes focal-sync-v2
+    const initToken = await signV2("WS", nowSec, "nonce_init_00001");
+    const okWs1 = await worker.fetch(
+      new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}`, {
+        headers: {
+          Upgrade: "websocket",
+          "Sec-WebSocket-Protocol": `${V2_WS_SUBPROTOCOL}, focal-auth.${initToken}, focal-key.${keyB64Url}`,
+        },
+      }),
+      harness.env
+    );
+    assert.equal(okWs1.status, 101);
+    assert.equal(okWs1.headers.get("Sec-WebSocket-Protocol"), V2_WS_SUBPROTOCOL);
+
+    // 4. Replaying the exact same nonce is rejected (401 AUTH_REPLAY)
+    const replayWs = await worker.fetch(
+      new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}`, {
+        headers: {
+          Upgrade: "websocket",
+          "Sec-WebSocket-Protocol": `${V2_WS_SUBPROTOCOL}, focal-auth.${initToken}`,
+        },
+      }),
+      harness.env
+    );
+    assert.equal(replayWs.status, 401);
+
+    // 5. Subsequent WS connection WITHOUT focal-key succeeds using DO's persisted auth key
+    const secondToken = await signV2("WS", nowSec, "nonce_second_002");
+    const okWs2 = await worker.fetch(
+      new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}`, {
+        headers: {
+          Upgrade: "websocket",
+          "Sec-WebSocket-Protocol": `${V2_WS_SUBPROTOCOL}, focal-auth.${secondToken}`,
+        },
+      }),
+      harness.env
+    );
+    assert.equal(okWs2.status, 101);
+
+    // 6. Expired timestamp (> 300s skew) rejected with 401
+    const staleToken = await signV2("WS", nowSec - 600, "nonce_stale_0003");
+    const staleWs = await worker.fetch(
+      new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}`, {
+        headers: {
+          Upgrade: "websocket",
+          "Sec-WebSocket-Protocol": `${V2_WS_SUBPROTOCOL}, focal-auth.${staleToken}`,
+        },
+      }),
+      harness.env
+    );
+    assert.equal(staleWs.status, 401);
+
+    // 7. /v2/rooms/:roomId/wakeup binds request body SHA-256 via X-Focal-Auth
+    const wakeupBody = JSON.stringify({ wireFrame: makeOpaqueWireFrame("v2_wakeup_ok") });
+    const wakeupBytes = new TextEncoder().encode(wakeupBody);
+    const bodyHash = await sha256Hex(wakeupBytes);
+    const wakeupToken = await signV2("WAKEUP", nowSec, "nonce_wakeup_004", bodyHash);
+
+    // Tampered body with same MAC -> 401
+    const tamperedWakeup = await worker.fetch(
+      new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}/wakeup`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Focal-Auth": wakeupToken,
+        },
+        body: JSON.stringify({ wireFrame: makeOpaqueWireFrame("v2_tampered") }),
+      }),
+      harness.env
+    );
+    assert.equal(tamperedWakeup.status, 401);
+
+    // Untampered body with matching MAC -> 202
+    const validWakeup = await worker.fetch(
+      new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}/wakeup`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Focal-Auth": wakeupToken,
+        },
+        body: wakeupBody,
+      }),
+      harness.env
+    );
+    assert.equal(validWakeup.status, 202);
+
+    // 8. Replay nonce persists across Durable Object hibernation (fresh DO instance on same storage)
+    const { state: existingState } = harness.getRoomEntry(roomIdV2);
+    const hibernatedDo = new FocalRoomDO(existingState, harness.env, {
+      nowFn: () => harness.getNowMs(),
+    });
+    const postHibernateReplay = await hibernatedDo.fetch(
+      new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}`, {
+        headers: {
+          Upgrade: "websocket",
+          "Sec-WebSocket-Protocol": `${V2_WS_SUBPROTOCOL}, focal-auth.${initToken}`,
+        },
+      })
+    );
+    assert.equal(postHibernateReplay.status, 401);
+
+    // 9. Unauthenticated invalid /v2/.../wakeup flood must NOT exhaust authenticated rate-limit budget
+    for (let i = 0; i < 40; i++) {
+      const junkRes = await worker.fetch(
+        new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}/wakeup`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Focal-Auth": `1.${nowSec}.badnonce_${i}.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`,
+          },
+          body: wakeupBody,
+        }),
+        harness.env
+      );
+      assert.equal(junkRes.status, 401);
+    }
+    const postFloodToken = await signV2("WAKEUP", nowSec, "nonce_post_flood_005", bodyHash);
+    const postFloodValid = await worker.fetch(
+      new Request(`https://sync.focal.app/v2/rooms/${roomIdV2}/wakeup`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Focal-Auth": postFloodToken,
+        },
+        body: wakeupBody,
+      }),
+      harness.env
+    );
+    assert.equal(postFloodValid.status, 202);
   });
 });

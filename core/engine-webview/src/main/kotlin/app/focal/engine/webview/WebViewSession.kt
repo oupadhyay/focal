@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
@@ -262,11 +261,13 @@ class WebViewSession internal constructor(
     private val recentBlobDownloadAtMs = LinkedHashMap<String, Long>()
     private val translationGeneration = AtomicLong(0L)
     private var activeTranslationJob: Job? = null
-    private val translationEngine: OnDeviceTranslationEngine by lazy { MlKitTranslationEngine() }
+    private val translationEngine: OnDeviceTranslationEngine by lazy { SlimOnDeviceTranslationEngine(appContext) }
     private val documentScriptHandlers = mutableListOf<ScriptHandler>()
     private var gpcScriptHandler: ScriptHandler? = null
     private val historyFrames = HistoryFrameStore()
     private val cosmeticCssCache = LruCache<String, String>(COSMETIC_CSS_CACHE_MAX_ENTRIES)
+    private val lastObservedRulesGeneration = AtomicLong(adblockController.filterRulesGeneration.value)
+    private val recentDeAmpedUrls = LinkedHashMap<String, Long>()
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
     private val assetLoader: WebViewAssetLoader = run {
         val resourcesHandler = WebViewAssetLoader.ResourcesPathHandler(appContext.applicationContext)
@@ -291,6 +292,12 @@ class WebViewSession internal constructor(
 
     @Volatile
     private var gpcEnabled: Boolean = true
+
+    @Volatile
+    private var deAmpEnabled: Boolean = true
+
+    @Volatile
+    private var passkeysEnabled: Boolean = true
 
     @Volatile
     private var multiProfileBound: Boolean = false
@@ -371,6 +378,11 @@ class WebViewSession internal constructor(
         }
         if (isPrivate) {
             view.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            PasskeySupportHelper.applyWebAuthnSupport(
+                settings = view.settings,
+                isPrivate = true,
+                passkeysEnabled = false,
+            )
             val bound = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
                 runCatching { WebViewCompat.setProfile(view, EPHEMERAL_PROFILE_NAME) }.isSuccess
             multiProfileBound = bound
@@ -394,6 +406,11 @@ class WebViewSession internal constructor(
         } else {
             multiProfileBound = false
             view.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_YES
+            PasskeySupportHelper.applyWebAuthnSupport(
+                settings = view.settings,
+                isPrivate = false,
+                passkeysEnabled = passkeysEnabled,
+            )
             runCatching {
                 val cm = CookieManager.getInstance()
                 sessionCookieManager = cm
@@ -508,6 +525,10 @@ class WebViewSession internal constructor(
                                 originHost = originHost,
                             )
                             if (currentOverrides.blockAdsAndTrackers) {
+                                val currentGen = adblockController.filterRulesGeneration.value
+                                if (lastObservedRulesGeneration.getAndSet(currentGen) != currentGen) {
+                                    cosmeticCssCache.evictAll()
+                                }
                                 val cacheKey = "$originScheme://$originHost"
                                 val cachedCss = cosmeticCssCache.get(cacheKey)
                                 if (cachedCss != null) {
@@ -919,6 +940,15 @@ class WebViewSession internal constructor(
                     if (handledExternally) {
                         return true
                     }
+
+                    // De-AMP Google/Bing AMP viewer & CDN cache links cleanly to canonical publisher URLs
+                    if (currentOverrides.blockAdsAndTrackers && deAmpEnabled) {
+                        val deamped = maybeDeAmpUrlLoopSafe(targetUrl)
+                        if (deamped != null && !deamped.equals(targetUrl, ignoreCase = true)) {
+                            loadUrl(deamped)
+                            return true
+                        }
+                    }
                 }
 
                 if (
@@ -928,9 +958,7 @@ class WebViewSession internal constructor(
                     Looper.myLooper() == Looper.getMainLooper() &&
                     !targetUrl.equals(_state.value.url, ignoreCase = true)
                 ) {
-                    captureHistorySnapshotIfNotRecent()?.let { snapshot ->
-                        historyFrames.pushBack(snapshot)
-                    }
+                    captureHistorySnapshotAsyncIfNotRecent()
                     historyFrames.clearForward()
                 }
                 return false
@@ -1183,6 +1211,10 @@ class WebViewSession internal constructor(
                         view?.evaluateJavascript(ElementZapperScripts.GLOBAL_PRIVACY_CONTROL_JS, null)
                     }
                     if (currentOverrides.blockAdsAndTrackers && safeUrl.isNotBlank()) {
+                        val currentGen = adblockController.filterRulesGeneration.value
+                        if (lastObservedRulesGeneration.getAndSet(currentGen) != currentGen) {
+                            cosmeticCssCache.evictAll()
+                        }
                         val parsedUri = runCatching { Uri.parse(safeUrl) }.getOrNull()
                         val cacheKey = if (parsedUri?.scheme != null && parsedUri.host != null) {
                             "${parsedUri.scheme?.lowercase(Locale.ROOT)}://${parsedUri.host?.lowercase(Locale.ROOT)}"
@@ -1633,10 +1665,15 @@ class WebViewSession internal constructor(
         if (!isAllowedNavigationUrl(url) || disposed.get()) return
         runOnMain {
             if (disposed.get()) return@runOnMain
-            val cleaned = if (currentOverrides.blockAdsAndTrackers) {
-                adblockController.cleanTrackingUrl(url).cleanUrl
+            val deamped = if (currentOverrides.blockAdsAndTrackers && deAmpEnabled) {
+                maybeDeAmpUrlLoopSafe(url) ?: url
             } else {
                 url
+            }
+            val cleaned = if (currentOverrides.blockAdsAndTrackers) {
+                adblockController.cleanTrackingUrl(deamped).cleanUrl
+            } else {
+                deamped
             }
             if (!isAllowedNavigationUrl(cleaned)) return@runOnMain
             val isBlankTarget = cleaned.equals("about:blank", ignoreCase = true)
@@ -1644,9 +1681,7 @@ class WebViewSession internal constructor(
                 navigationGeneration.incrementAndGet()
                 failedLoadGeneration.set(-1L)
                 lastRequestedUrl = cleaned
-                captureHistorySnapshotIfNotRecent()?.let { snapshot ->
-                    historyFrames.pushBack(snapshot)
-                }
+                captureHistorySnapshotAsyncIfNotRecent()
                 historyFrames.clearForward()
                 cancelAndResetTranslation(resetState = false)
                 _telemetry.update { it.copy(loadProgress = 8) }
@@ -1769,9 +1804,7 @@ class WebViewSession internal constructor(
                 if (_state.value.isElementZapperActive) {
                     setElementZapperActive(false)
                 }
-                captureHistorySnapshotIfNotRecent()?.let { snapshot ->
-                    historyFrames.pushForward(snapshot)
-                }
+                captureHistorySnapshotAsyncIfNotRecent(pushToForward = true)
             }
             historyFrames.popBack()
             webView.goBack()
@@ -1791,9 +1824,7 @@ class WebViewSession internal constructor(
                 if (_state.value.isElementZapperActive) {
                     setElementZapperActive(false)
                 }
-                captureHistorySnapshotIfNotRecent()?.let { snapshot ->
-                    historyFrames.pushBack(snapshot)
-                }
+                captureHistorySnapshotAsyncIfNotRecent(pushToForward = false)
             }
             historyFrames.popForward()
             webView.goForward()
@@ -2216,68 +2247,107 @@ class WebViewSession internal constructor(
             return
         }
         runOnMain {
-            onResult(captureSnapshotSync(maxWidthPx))
+            WebViewSnapshotHelper.captureViewportThumbnailAsync(
+                webView = webView,
+                maxWidthPx = maxWidthPx,
+                scope = sessionScope,
+                canCapture = ::isSnapshotCaptureEligible,
+                isAlive = { !disposed.get() },
+                onResult = onResult,
+            )
         }
     }
 
-    private fun captureHistorySnapshotIfNotRecent(): Bitmap? {
-        if (disposed.get()) return null
+    override fun captureFullPageScreenshot(maxHeightPx: Int, onResult: (Bitmap?) -> Unit) {
+        if (disposed.get()) {
+            onResult(null)
+            return
+        }
+        runOnMain {
+            WebViewSnapshotHelper.captureFullPageScreenshotAsync(
+                webView = webView,
+                maxHeightPx = maxHeightPx,
+                scope = sessionScope,
+                canCapture = ::isSnapshotCaptureEligible,
+                isAlive = { !disposed.get() },
+                onResult = onResult,
+            )
+        }
+    }
+
+    override fun createPrintAdapter(documentName: String): android.print.PrintDocumentAdapter? {
+        if (disposed.get() || Looper.myLooper() != Looper.getMainLooper()) return null
+        val safeName = documentName.trim().ifBlank { "Focal Page" }.take(80)
+        return runCatching { webView.createPrintDocumentAdapter(safeName) }.getOrNull()
+    }
+
+    private fun isSnapshotCaptureEligible(): Boolean {
+        if (disposed.get()) return false
         if (_state.value.loadError != null || failedLoadGeneration.get() == navigationGeneration.get()) {
-            return null
+            return false
         }
         val currentUrl = _state.value.url
+        val liveViewUrl = if (Looper.myLooper() == Looper.getMainLooper()) webView.url else null
         if (
             currentUrl.isBlank() ||
             currentUrl.equals("about:blank", ignoreCase = true) ||
-            WebViewErrorClassifier.isInternalErrorPageUrl(currentUrl)
+            WebViewErrorClassifier.isInternalErrorPageUrl(currentUrl) ||
+            (liveViewUrl != null && WebViewErrorClassifier.isInternalErrorPageUrl(liveViewUrl))
         ) {
-            return null
+            return false
         }
+        return webView.width > 0 && webView.height > 0
+    }
+
+    private fun captureHistorySnapshotAsyncIfNotRecent(pushToForward: Boolean = false) {
+        if (!isSnapshotCaptureEligible()) return
+        val currentUrl = _state.value.url
         val nowMs = SystemClock.elapsedRealtime()
         if (
             lastHistorySnapshotAtMs > 0L &&
             currentUrl.equals(lastHistorySnapshotUrl, ignoreCase = true) &&
             (nowMs - lastHistorySnapshotAtMs) < HISTORY_SNAPSHOT_DEDUP_WINDOW_MS
         ) {
-            return null
+            return
         }
-        val snapshot = captureSnapshotSync(HISTORY_PREVIEW_MAX_WIDTH_PX) ?: return null
         lastHistorySnapshotUrl = currentUrl
         lastHistorySnapshotAtMs = nowMs
-        return snapshot
+        WebViewSnapshotHelper.captureViewportThumbnailAsync(
+            webView = webView,
+            maxWidthPx = HISTORY_PREVIEW_MAX_WIDTH_PX,
+            scope = sessionScope,
+            canCapture = { !disposed.get() },
+            isAlive = { !disposed.get() },
+            onResult = { snapshot ->
+                if (snapshot != null) {
+                    if (!disposed.get()) {
+                        if (pushToForward) {
+                            historyFrames.pushForward(snapshot)
+                        } else {
+                            historyFrames.pushBack(snapshot)
+                        }
+                    } else if (!snapshot.isRecycled) {
+                        snapshot.recycle()
+                    }
+                }
+            },
+        )
     }
 
-    private fun captureSnapshotSync(maxWidthPx: Int): Bitmap? {
-        if (disposed.get()) return null
-        if (_state.value.loadError != null || failedLoadGeneration.get() == navigationGeneration.get()) {
+    private fun maybeDeAmpUrlLoopSafe(rawUrl: String): String? {
+        val result = adblockController.deampUrl(rawUrl)
+        if (!result.wasDeAmped || result.url.equals(rawUrl, ignoreCase = true)) return null
+        val nowMs = SystemClock.elapsedRealtime()
+        val lastSeen = recentDeAmpedUrls[rawUrl]
+        if (lastSeen != null && (nowMs - lastSeen) < 6_000L) {
+            // Publisher redirected canonical URL back to AMP within 6s: avoid redirect loops
             return null
         }
-        val currentUrl = _state.value.url
-        val liveViewUrl = webView.url
-        val viewW = webView.width
-        val viewH = webView.height
-        if (
-            currentUrl.isBlank() ||
-            currentUrl.equals("about:blank", ignoreCase = true) ||
-            WebViewErrorClassifier.isInternalErrorPageUrl(currentUrl) ||
-            (liveViewUrl != null && WebViewErrorClassifier.isInternalErrorPageUrl(liveViewUrl)) ||
-            viewW <= 0 ||
-            viewH <= 0
-        ) {
-            return null
+        if (recentDeAmpedUrls.size >= 16) {
+            recentDeAmpedUrls.keys.firstOrNull()?.let { recentDeAmpedUrls.remove(it) }
         }
-        return runCatching {
-            val safeMaxW = maxWidthPx.coerceIn(180, 720)
-            val scale = (safeMaxW.toFloat() / viewW.toFloat()).coerceAtMost(1f)
-            val targetW = (viewW * scale).toInt().coerceAtLeast(1)
-            val targetH = (viewH * scale).toInt().coerceAtLeast(1)
-            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565)
-            val canvas = Canvas(bmp)
-            canvas.scale(scale, scale)
-            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
-            webView.draw(canvas)
-            bmp
-        }.getOrNull()
+        recentDeAmpedUrls[rawUrl] = nowMs
+        return result.url
     }
 
     private fun cancelAndResetTranslation(resetState: Boolean) {
@@ -2405,6 +2475,23 @@ class WebViewSession internal constructor(
                 }
             }
             webView.evaluateJavascript(ElementZapperScripts.buildGpcToggleScript(enabled), null)
+        }
+    }
+
+    override fun setDeAmpEnabled(enabled: Boolean) {
+        deAmpEnabled = enabled
+    }
+
+    override fun setPasskeysEnabled(enabled: Boolean) {
+        passkeysEnabled = enabled
+        if (disposed.get()) return
+        runOnMain {
+            if (disposed.get()) return@runOnMain
+            PasskeySupportHelper.applyWebAuthnSupport(
+                settings = webView.settings,
+                isPrivate = isPrivate,
+                passkeysEnabled = enabled,
+            )
         }
     }
 

@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import androidx.work.Configuration
 import app.focal.adblock.AdblockController
+import app.focal.adblock.AdblockFilterListManager
 import app.focal.adblock.NativeAdblockController
 import app.focal.ai.LocalSummarizer
 import app.focal.ai.OnDeviceSummarizer
@@ -49,6 +50,9 @@ class FocalApplication : Application(), Configuration.Provider {
     lateinit var adblockController: AdblockController
         private set
 
+    lateinit var adblockFilterListManager: AdblockFilterListManager
+        private set
+
     lateinit var database: FocalDatabase
         private set
 
@@ -76,6 +80,10 @@ class FocalApplication : Application(), Configuration.Provider {
         // Zero heavy I/O, JNI, WebView startup, or socket connections on headless background wakeups
         nativeAdblockController = NativeAdblockController(autoLoadNativeLibrary = false)
         adblockController = nativeAdblockController
+        adblockFilterListManager = AdblockFilterListManager(
+            context = this,
+            adblockController = nativeAdblockController,
+        )
         database = FocalDatabase.getInstance(this)
         browserEngine = WebViewBrowserEngine(
             context = this,
@@ -106,7 +114,11 @@ class FocalApplication : Application(), Configuration.Provider {
                 // Keep Frame 1 + FocusEvent + Gboard reveal 100% uncontested on low-core devices
                 delay(450L)
                 runCatching { File(cacheDir, "focal_adblock_engine.dat").delete() }
-                nativeAdblockController.initializeOrLoadCache(File(cacheDir, "focal_adblock_engine_v2.dat"))
+                runCatching { File(cacheDir, NativeAdblockController.VERSIONED_CACHE_FILENAME).delete() }
+                val compiledDir = File(filesDir, "adblock_compiled").apply { mkdirs() }
+                nativeAdblockController.initializeOrLoadCache(
+                    File(compiledDir, NativeAdblockController.VERSIONED_CACHE_FILENAME),
+                )
             }
             launch {
                 // Run a lightweight foreground 24h tidy sweep shortly after launch

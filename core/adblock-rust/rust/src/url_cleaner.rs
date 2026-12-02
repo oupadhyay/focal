@@ -265,6 +265,234 @@ pub fn clean_tracking_url(raw_url: &str) -> CleanedUrlResult {
     }
 }
 
+const GOOGLE_SEARCH_TLDS: &[&str] = &[
+    "com", "co.uk", "co.in", "co.jp", "de", "fr", "ca", "com.au", "com.br", "es", "it",
+    "nl", "pl", "ru", "com.mx", "co.kr", "com.tw", "com.sg", "ch", "se", "be", "at",
+    "ie", "co.nz", "co.za", "com.tr", "com.hk", "com.ar", "com.co", "com.pe", "cl",
+    "pt", "dk", "no", "fi", "cz", "gr", "hu", "ro", "sk", "bg", "hr", "lt", "lv",
+    "ee", "si", "co.id", "com.my", "com.ph", "co.th", "com.vn", "com.pk", "com.bd",
+    "com.eg", "com.sa", "ae", "co.il", "com.ua", "com.ng", "co.ke",
+];
+
+fn is_google_search_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    let stripped = h.strip_prefix("www.").unwrap_or(&h);
+    let Some(tld) = stripped.strip_prefix("google.") else {
+        return false;
+    };
+    GOOGLE_SEARCH_TLDS.contains(&tld)
+}
+
+fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, c, _d] = ip.octets();
+    if a == 0 || a == 10 || a == 127 || a >= 224 {
+        return false;
+    }
+    if a == 100 && (64..=127).contains(&b) {
+        return false; // CGNAT 100.64.0.0/10
+    }
+    if a == 169 && b == 254 {
+        return false; // Link-local / cloud metadata
+    }
+    if a == 172 && (16..=31).contains(&b) {
+        return false; // RFC1918 172.16.0.0/12
+    }
+    if a == 192 && b == 168 {
+        return false; // RFC1918 192.168.0.0/16
+    }
+    if a == 192 && b == 0 && (c == 0 || c == 2) {
+        return false;
+    }
+    if a == 198 && (b == 18 || b == 19) {
+        return false;
+    }
+    true
+}
+
+fn is_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
+        return false;
+    }
+    if let Some(mapped_v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(mapped_v4);
+    }
+    let segs = ip.segments();
+    // Unique local fc00::/7
+    if (segs[0] & 0xfe00) == 0xfc00 {
+        return false;
+    }
+    // Link-local fe80::/10
+    if (segs[0] & 0xffc0) == 0xfe80 {
+        return false;
+    }
+    true
+}
+
+fn is_safe_public_http_target(candidate: &Url) -> bool {
+    if !matches!(candidate.scheme(), "http" | "https") {
+        return false;
+    }
+    if !candidate.username().is_empty() || candidate.password().is_some() {
+        return false;
+    }
+    let Some(host) = candidate.host() else {
+        return false;
+    };
+    match host {
+        url::Host::Ipv4(v4) => is_public_ipv4(v4),
+        url::Host::Ipv6(v6) => is_public_ipv6(v6),
+        url::Host::Domain(domain) => {
+            let h = domain.trim_end_matches('.').to_ascii_lowercase();
+            if h.is_empty()
+                || !h.contains('.')
+                || h == "localhost"
+                || h.ends_with(".localhost")
+                || h.ends_with(".local")
+                || h.ends_with(".internal")
+            {
+                return false;
+            }
+            if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+                return match ip {
+                    std::net::IpAddr::V4(v4) => is_public_ipv4(v4),
+                    std::net::IpAddr::V6(v6) => is_public_ipv6(v6),
+                };
+            }
+            true
+        }
+    }
+}
+
+fn rebuild_unwrapped_amp_target(
+    remainder: &str,
+    scheme: &str,
+    original_query: Option<&str>,
+    original_fragment: Option<&str>,
+) -> Option<String> {
+    let trimmed = remainder.trim_start_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut target = Url::parse(&format!("{scheme}://{trimmed}")).ok()?;
+    if !is_safe_public_http_target(&target) {
+        return None;
+    }
+    // Preserve non-AMP query parameters if the inner path didn't already carry them
+    if target.query().is_none() {
+        if let Some(q) = original_query {
+            let kept = filter_amp_query_segments(q);
+            if !kept.is_empty() {
+                target.set_query(Some(&kept.join("&")));
+            }
+        }
+    } else if let Some(inner_q) = target.query().map(str::to_owned) {
+        let kept = filter_amp_query_segments(&inner_q);
+        if kept.is_empty() {
+            target.set_query(None);
+        } else {
+            target.set_query(Some(&kept.join("&")));
+        }
+    }
+    if target.fragment().is_none() {
+        if let Some(frag) = original_fragment {
+            target.set_fragment(Some(frag));
+        }
+    }
+    Some(target.into())
+}
+
+fn filter_amp_query_segments(raw_query: &str) -> Vec<&str> {
+    raw_query
+        .split('&')
+        .filter(|seg| {
+            if seg.is_empty() {
+                return false;
+            }
+            let mut parts = seg.splitn(2, '=');
+            let key = parts.next().unwrap_or("").to_ascii_lowercase();
+            let val = parts.next().unwrap_or("").to_ascii_lowercase();
+            match key.as_str() {
+                "amp" if val.is_empty() || val == "1" || val == "true" => false,
+                "outputtype" if val == "amp" => false,
+                "amp_js_v" | "amp_gsa" | "amp_r" | "amp_kit" => false,
+                "usqp" if val.starts_with("mq331") => false,
+                _ => true,
+            }
+        })
+        .collect()
+}
+
+/// Unwraps Google AMP Viewer (`google.<tld>/amp/s/...`), Google AMP CDN (`*.cdn.ampproject.org`),
+/// Bing AMP cache (`*.bing-amp.com`), and AMP query flags (`?amp=1`, `?outputType=amp`) into
+/// canonical publisher HTTPS URLs.
+///
+/// Returns `(canonical_url, was_deamped)`. Never unwraps to non-HTTP(S) or loopback/private hosts.
+pub fn deamp_url(raw_url: &str) -> (String, bool) {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return (raw_url.to_string(), false);
+    }
+    let mut parsed = match Url::parse(trimmed) {
+        Ok(u) => u,
+        Err(_) => return (raw_url.to_string(), false),
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return (trimmed.to_string(), false);
+    }
+    let host = match parsed.host_str() {
+        Some(h) => h.to_ascii_lowercase(),
+        None => return (trimmed.to_string(), false),
+    };
+    let path = parsed.path().to_owned();
+    let query = parsed.query().map(str::to_owned);
+    let fragment = parsed.fragment().map(str::to_owned);
+
+    // 1. Google AMP Viewer: https://www.google.com/amp/s/example.com/article or /amp/example.com/...
+    if is_google_search_host(&host) {
+        if let Some(rest) = path.strip_prefix("/amp/") {
+            let inner = rest.strip_prefix("s/").unwrap_or(rest);
+            if let Some(unwrapped) =
+                rebuild_unwrapped_amp_target(inner, "https", query.as_deref(), fragment.as_deref())
+            {
+                return (unwrapped, true);
+            }
+        }
+    }
+
+    // 2. Google AMP CDN & Bing AMP Cache: *.cdn.ampproject.org / *.bing-amp.com
+    if host.ends_with(".cdn.ampproject.org") || host.ends_with(".bing-amp.com") {
+        let prefixes = ["/c/s/", "/v/s/", "/i/s/", "/c/", "/v/"];
+        for prefix in prefixes {
+            if let Some(rest) = path.strip_prefix(prefix) {
+                if let Some(unwrapped) = rebuild_unwrapped_amp_target(
+                    rest,
+                    "https",
+                    query.as_deref(),
+                    fragment.as_deref(),
+                ) {
+                    return (unwrapped, true);
+                }
+            }
+        }
+    }
+
+    // 3. Publisher AMP query flags (?amp=1, ?outputType=amp, ?amp_js_v=..., ?amp_gsa=1)
+    if let Some(raw_q) = query.as_deref() {
+        let orig_count = raw_q.split('&').filter(|s| !s.is_empty()).count();
+        let kept = filter_amp_query_segments(raw_q);
+        if kept.len() < orig_count {
+            if kept.is_empty() {
+                parsed.set_query(None);
+            } else {
+                parsed.set_query(Some(&kept.join("&")));
+            }
+            return (parsed.into(), true);
+        }
+    }
+
+    (trimmed.to_string(), false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,5 +603,42 @@ mod tests {
         let (clean_empty, stripped_empty) = clean_url(empty);
         assert_eq!(clean_empty, "");
         assert!(stripped_empty.is_empty());
+    }
+
+    #[test]
+    fn deamps_google_viewer_cdn_bing_and_amp_query_flags() {
+        let (u1, changed1) = deamp_url("https://www.google.com/amp/s/www.theverge.com/2026/11/story?amp_js_v=a6&page=2#sec");
+        assert!(changed1);
+        assert_eq!(u1, "https://www.theverge.com/2026/11/story?page=2#sec");
+
+        let (u2, changed2) = deamp_url("https://www-bbc-com.cdn.ampproject.org/c/s/www.bbc.com/news/tech-123");
+        assert!(changed2);
+        assert_eq!(u2, "https://www.bbc.com/news/tech-123");
+
+        let (u3, changed3) = deamp_url("https://example-org.bing-amp.com/c/s/example.org/post");
+        assert!(changed3);
+        assert_eq!(u3, "https://example.org/post");
+
+        let (u4, changed4) = deamp_url("https://news.example.com/article?id=42&amp=1&outputType=amp");
+        assert!(changed4);
+        assert_eq!(u4, "https://news.example.com/article?id=42");
+
+        // Rejects loopback/private/IPv4-mapped/CGNAT SSRF targets and spoofed google.* hosts cleanly
+        for blocked in [
+            "https://google.evil.com/amp/s/example.com/article",
+            "https://www.google.com/amp/s/127.0.0.1/admin",
+            "https://www.google.com/amp/s/127.0.0.2/secret",
+            "https://www.google.com/amp/s/172.16.0.1/admin",
+            "https://www.google.com/amp/s/100.64.0.1/internal",
+            "https://www.google.com/amp/s/0.0.0.1/x",
+            "https://www.google.com/amp/s/[::ffff:127.0.0.1]/x",
+            "https://www.google.com/amp/s/[::ffff:169.254.169.254]/latest/meta-data",
+            "https://www.google.com/amp/s/[fc00::1]/ula",
+            "https://www.google.com/amp/s/[fe80::1]/ll",
+        ] {
+            let (out, changed) = deamp_url(blocked);
+            assert!(!changed, "Expected SSRF/spoofed AMP target to be rejected: {blocked}");
+            assert_eq!(out, blocked);
+        }
     }
 }

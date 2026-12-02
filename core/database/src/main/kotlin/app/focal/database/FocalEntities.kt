@@ -120,6 +120,15 @@ data class HistoryEntryEntity(
     val visitCount: Int = 1,
 )
 
+object DownloadRecordStatus {
+    const val PENDING = "PENDING"
+    const val RUNNING = "RUNNING"
+    const val PAUSED = "PAUSED"
+    const val COMPLETED = "COMPLETED"
+    const val FAILED = "FAILED"
+    const val CANCELLED = "CANCELLED"
+}
+
 @Entity(
     tableName = "download_records",
     indices = [
@@ -135,7 +144,31 @@ data class DownloadRecordEntity(
     val originDomain: String,
     val downloadManagerId: Long = -1L,
     val createdAtEpochMs: Long,
-)
+    @ColumnInfo(defaultValue = "'COMPLETED'")
+    val status: String = DownloadRecordStatus.COMPLETED,
+    @ColumnInfo(defaultValue = "0")
+    val bytesDownloaded: Long = 0L,
+    @ColumnInfo(defaultValue = "-1")
+    val totalBytes: Long = -1L,
+    val localUri: String? = null,
+    val failureReason: String? = null,
+) {
+    val isActive: Boolean
+        get() = status == DownloadRecordStatus.PENDING ||
+            status == DownloadRecordStatus.RUNNING ||
+            status == DownloadRecordStatus.PAUSED
+
+    val isCompleted: Boolean
+        get() = status == DownloadRecordStatus.COMPLETED
+
+    val isFailedOrCancelled: Boolean
+        get() = status == DownloadRecordStatus.FAILED ||
+            status == DownloadRecordStatus.CANCELLED
+
+    val effectiveLocalUri: String?
+        get() = localUri?.takeIf { it.isNotBlank() }
+            ?: url.takeIf { it.startsWith("content://", ignoreCase = true) }
+}
 
 /**
  * Dependency-free RFC 8259 JSON string-array codec for per-origin Element Zapper CSS selectors

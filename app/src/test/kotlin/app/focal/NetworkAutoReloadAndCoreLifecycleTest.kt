@@ -2,6 +2,7 @@ package app.focal
 
 import android.graphics.Bitmap
 import android.os.Bundle
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.focal.database.FocalDatabase
@@ -19,6 +20,7 @@ import app.focal.engine.api.ReadableDocument
 import app.focal.feature.media.FocalMediaBridge
 import app.focal.sync.InMemorySyncStateStore
 import app.focal.sync.SyncRelaySessionManager
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,11 +52,13 @@ class NetworkAutoReloadAndCoreLifecycleTest {
     private lateinit var syncManager: SyncRelaySessionManager
     private lateinit var connectivity: FakeConnectivityObserver
     private var fakeClockMs: Long = 1_000_000L
+    private val createdViewModels = mutableListOf<BrowserSessionViewModel>()
 
     @Before
     fun setUp() {
         FocalMediaBridge.clearAll()
         FocalMediaBridge.clearMediaHandlers()
+        createdViewModels.clear()
         database = Room.inMemoryDatabaseBuilder(
             ApplicationProvider.getApplicationContext(),
             FocalDatabase::class.java,
@@ -75,6 +79,10 @@ class NetworkAutoReloadAndCoreLifecycleTest {
 
     @After
     fun tearDown() {
+        createdViewModels.forEach { it.viewModelScope.cancel() }
+        createdViewModels.clear()
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        Thread.sleep(50L)
         FocalMediaBridge.clearAll()
         FocalMediaBridge.clearMediaHandlers()
         database.close()
@@ -276,7 +284,7 @@ class NetworkAutoReloadAndCoreLifecycleTest {
         thumbnailDiskCache = null,
         monotonicClockMs = { fakeClockMs },
         connectivityObserver = connectivity,
-    )
+    ).also { createdViewModels += it }
 
     private class FakeConnectivityObserver : ConnectivityObserver {
         private val _snapshot = MutableStateFlow(

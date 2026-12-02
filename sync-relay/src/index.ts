@@ -25,10 +25,16 @@ export const MAX_WS_FRAMES_PER_MINUTE = 120;
 export const MAX_WAKEUP_REQUESTS_PER_MINUTE = 30;
 export const MAX_FCM_TOKEN_LENGTH = 4096;
 export const MAX_DEVICE_TAG_LENGTH = 128;
+export const V2_AUTH_CLOCK_SKEW_SEC = 120; // +/- 2 minute replay window
+export const V2_AUTH_NONCE_CACHE_CAP = 512;
+export const V2_WS_SUBPROTOCOL = "focal-sync-v2";
+export const V2_ROOM_ID_DOMAIN_PREFIX = "focal-room-v2:";
 
 const STORAGE_KEY_RING_BUFFER = "ringBuffer";
 const STORAGE_KEY_PUSH_TARGETS = "pushTargets";
 const STORAGE_KEY_ROOM_ID = "roomId";
+const STORAGE_KEY_ROOM_AUTH_KEY = "roomAuthKeyV2";
+const STORAGE_KEY_AUTH_NONCES = "v2AuthNonces";
 
 export interface Env {
   FOCAL_ROOMS: DurableObjectNamespace;
@@ -58,7 +64,7 @@ interface WakeupRequestBody {
   deviceTag?: unknown;
 }
 
-const ROOM_ROUTE_REGEX = /^\/v1\/rooms\/([^/]+)(\/wakeup)?$/;
+const ROOM_ROUTE_REGEX = /^\/(v1|v2)\/rooms\/([^/]+)(\/wakeup)?$/;
 const ROOM_ID_HEX_REGEX = /^[0-9a-f]{64}$/;
 const WIRE_FRAME_BASE64URL_REGEX = /^[A-Za-z0-9_-]+$/;
 const FCM_TOKEN_ASCII_REGEX = /^[\x21-\x7E]+$/;
@@ -115,6 +121,182 @@ export function isValidDeviceTag(tag: string): boolean {
   );
 }
 
+function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.byteLength; i++) {
+    out += bytes[i]!.toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+function decodeBase64UrlNoPad(encoded: string): Uint8Array<ArrayBuffer> | null {
+  if (
+    typeof encoded !== "string" ||
+    encoded.length === 0 ||
+    encoded.length % 4 === 1 ||
+    !WIRE_FRAME_BASE64URL_REGEX.test(encoded)
+  ) {
+    return null;
+  }
+  const padded =
+    encoded.replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (encoded.length % 4)) % 4);
+  try {
+    const bin = atob(padded);
+    const out = new Uint8Array(new ArrayBuffer(bin.length));
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function constantTimeEquals(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.byteLength; i++) {
+    diff |= a[i]! ^ b[i]!;
+  }
+  return diff === 0;
+}
+
+/**
+ * Self-certifying v2 room ID commitment: `hex(SHA-256("focal-room-v2:" || roomAuthKey))`.
+ */
+export async function deriveV2RoomIdFromAuthKey(
+  roomAuthKey: Uint8Array
+): Promise<string> {
+  const prefixBytes = textEncoder.encode(V2_ROOM_ID_DOMAIN_PREFIX);
+  const input = new Uint8Array(
+    new ArrayBuffer(prefixBytes.byteLength + roomAuthKey.byteLength)
+  );
+  input.set(prefixBytes, 0);
+  input.set(roomAuthKey, prefixBytes.byteLength);
+  const digest = await crypto.subtle.digest("SHA-256", input);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+export async function sha256Hex(bytes: ArrayBuffer | Uint8Array): Promise<string> {
+  const buffer =
+    bytes instanceof Uint8Array
+      ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+      : bytes;
+  const digest = await crypto.subtle.digest("SHA-256", buffer as ArrayBuffer);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+export function buildV2AuthCanonicalMessage(
+  kind: "WS" | "WAKEUP",
+  roomId: string,
+  timestampSec: number,
+  nonce: string,
+  bodySha256Hex?: string
+): string {
+  if (kind === "WAKEUP") {
+    return `focal-relay-v2\nWAKEUP\n${roomId}\n${timestampSec}\n${nonce}\n${bodySha256Hex ?? ""}`;
+  }
+  return `focal-relay-v2\nWS\n${roomId}\n${timestampSec}\n${nonce}`;
+}
+
+async function computeV2HmacBytes(
+  roomAuthKey: Uint8Array<ArrayBuffer>,
+  canonicalMessage: string
+): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    roomAuthKey,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    textEncoder.encode(canonicalMessage)
+  );
+  return new Uint8Array(sig);
+}
+
+interface ParsedV2AuthCredentials {
+  timestampSec: number;
+  nonce: string;
+  macBytes: Uint8Array;
+  providedKeyBytes: Uint8Array<ArrayBuffer> | null;
+  hasV2Subprotocol: boolean;
+}
+
+function parseV2AuthFromRequest(
+  request: Request,
+  isWebSocket: boolean
+): ParsedV2AuthCredentials | null {
+  let rawAuthToken = request.headers.get("X-Focal-Auth")?.trim() ?? null;
+  let rawKeyToken = request.headers.get("X-Focal-Room-Key")?.trim() ?? null;
+  let hasV2Subprotocol = false;
+
+  if (isWebSocket) {
+    const protoHeader = request.headers.get("Sec-WebSocket-Protocol");
+    if (protoHeader) {
+      const tokens = protoHeader
+        .split(",")
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0);
+      for (const token of tokens) {
+        if (token === V2_WS_SUBPROTOCOL) {
+          hasV2Subprotocol = true;
+        } else if (token.startsWith("focal-auth.") && rawAuthToken === null) {
+          rawAuthToken = token.slice("focal-auth.".length);
+        } else if (token.startsWith("focal-key.") && rawKeyToken === null) {
+          rawKeyToken = token.slice("focal-key.".length);
+        }
+      }
+    }
+  }
+
+  if (!rawAuthToken) {
+    return null;
+  }
+  const parts = rawAuthToken.split(".");
+  if (parts.length !== 3) {
+    return null;
+  }
+  const [tsRaw, nonce, macRaw] = parts;
+  if (!tsRaw || !nonce || !macRaw || !/^\d{1,12}$/.test(tsRaw)) {
+    return null;
+  }
+  const timestampSec = Number.parseInt(tsRaw, 10);
+  if (!Number.isSafeInteger(timestampSec) || timestampSec <= 0) {
+    return null;
+  }
+  if (nonce.length < 8 || nonce.length > 64 || !WIRE_FRAME_BASE64URL_REGEX.test(nonce)) {
+    return null;
+  }
+  const macBytes = decodeBase64UrlNoPad(macRaw);
+  if (!macBytes || macBytes.byteLength !== 32) {
+    return null;
+  }
+
+  let providedKeyBytes: Uint8Array<ArrayBuffer> | null = null;
+  if (rawKeyToken !== null) {
+    const decodedKey = decodeBase64UrlNoPad(rawKeyToken);
+    if (!decodedKey || decodedKey.byteLength !== 32) {
+      return null;
+    }
+    providedKeyBytes = decodedKey;
+  }
+
+  return {
+    timestampSec,
+    nonce,
+    macBytes,
+    providedKeyBytes,
+    hasV2Subprotocol,
+  };
+}
+
 function jsonResponse(body: Record<string, unknown>, status: number): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -125,15 +307,22 @@ function jsonResponse(body: Record<string, unknown>, status: number): Response {
   });
 }
 
-function createSwitchingProtocolsResponse(clientSocket: WebSocket): Response {
+function createSwitchingProtocolsResponse(
+  clientSocket: WebSocket,
+  selectedSubprotocol?: string
+): Response {
+  const headers = selectedSubprotocol
+    ? { "Sec-WebSocket-Protocol": selectedSubprotocol }
+    : undefined;
   try {
     return new Response(null, {
       status: 101,
+      headers,
       webSocket: clientSocket,
     });
   } catch {
     // Non-workerd runtimes (e.g. Node.js undici in unit tests) reject status 101 in Response constructor
-    const fallback = new Response(null, { status: 200 });
+    const fallback = new Response(null, { status: 200, headers });
     Object.defineProperty(fallback, "status", { value: 101 });
     Object.defineProperty(fallback, "webSocket", { value: clientSocket });
     return fallback;
@@ -150,6 +339,8 @@ export class FocalRoomDO implements DurableObject {
   private readonly fetchFn: typeof fetch;
   private readonly wsFrameTimestamps: number[] = [];
   private readonly wakeupTimestamps: number[] = [];
+  private readonly seenAuthNonces = new Map<string, number>();
+  private authNoncesLoaded = false;
 
   constructor(
     state: DurableObjectState,
@@ -169,8 +360,9 @@ export class FocalRoomDO implements DurableObject {
       return jsonResponse({ error: "Not found" }, 404);
     }
 
-    const roomId = match[1]!;
-    const subRoute = match[2];
+    const version = match[1] as "v1" | "v2";
+    const roomId = match[2]!;
+    const subRoute = match[3];
 
     if (!isValidRoomId(roomId)) {
       return jsonResponse(
@@ -183,7 +375,7 @@ export class FocalRoomDO implements DurableObject {
       if (request.method !== "POST") {
         return jsonResponse({ error: "Method not allowed" }, 405);
       }
-      return this.handleHttpWakeup(request, roomId);
+      return this.handleHttpWakeup(request, roomId, version);
     }
 
     if (request.method !== "GET") {
@@ -193,6 +385,22 @@ export class FocalRoomDO implements DurableObject {
     const upgradeHeader = request.headers.get("Upgrade");
     if (!upgradeHeader || upgradeHeader.toLowerCase() !== "websocket") {
       return jsonResponse({ error: "Expected Upgrade: websocket" }, 426);
+    }
+
+    let selectedSubprotocol: string | undefined = undefined;
+    if (version === "v2") {
+      const authResult = await this.verifyV2RequestAuth(
+        request,
+        roomId,
+        "WS",
+        undefined
+      );
+      if (!authResult.ok) {
+        return authResult.response;
+      }
+      if (authResult.hasV2Subprotocol) {
+        selectedSubprotocol = V2_WS_SUBPROTOCOL;
+      }
     }
 
     const activeSockets = this.state.getWebSockets();
@@ -261,7 +469,7 @@ export class FocalRoomDO implements DurableObject {
       }
     }
 
-    return createSwitchingProtocolsResponse(client);
+    return createSwitchingProtocolsResponse(client, selectedSubprotocol);
   }
 
   async webSocketMessage(
@@ -399,10 +607,196 @@ export class FocalRoomDO implements DurableObject {
     return true;
   }
 
+  private async verifyV2RequestAuth(
+    request: Request,
+    roomId: string,
+    kind: "WS" | "WAKEUP",
+    bodySha256Hex: string | undefined
+  ): Promise<
+    | { ok: true; hasV2Subprotocol: boolean }
+    | { ok: false; response: Response }
+  > {
+    const parsed = parseV2AuthFromRequest(request, kind === "WS");
+    if (!parsed) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: "Missing or malformed v2 HMAC room authentication", code: "AUTH_REQUIRED" },
+          401
+        ),
+      };
+    }
+
+    const nowSec = Math.floor(this.nowFn() / 1000);
+    if (Math.abs(nowSec - parsed.timestampSec) > V2_AUTH_CLOCK_SKEW_SEC) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: "v2 HMAC timestamp outside allowed clock skew window", code: "AUTH_EXPIRED" },
+          401
+        ),
+      };
+    }
+
+    // Resolve or self-certify the room's 32-byte HMAC auth key
+    const storedKeyRaw = await this.state.storage.get<string>(
+      STORAGE_KEY_ROOM_AUTH_KEY
+    );
+    let roomAuthKey: Uint8Array<ArrayBuffer> | null = storedKeyRaw
+      ? decodeBase64UrlNoPad(storedKeyRaw)
+      : null;
+    let shouldPersistKey = false;
+
+    if (parsed.providedKeyBytes !== null) {
+      const derivedRoomId = await deriveV2RoomIdFromAuthKey(
+        parsed.providedKeyBytes
+      );
+      if (derivedRoomId !== roomId) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            { error: "Room auth key does not match roomId commitment", code: "AUTH_KEY_MISMATCH" },
+            401
+          ),
+        };
+      }
+      if (roomAuthKey !== null && !constantTimeEquals(roomAuthKey, parsed.providedKeyBytes)) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            { error: "Room auth key mismatch", code: "AUTH_KEY_MISMATCH" },
+            401
+          ),
+        };
+      }
+      if (roomAuthKey === null) {
+        roomAuthKey = parsed.providedKeyBytes;
+        shouldPersistKey = true;
+      }
+    }
+
+    if (roomAuthKey === null) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: "Room auth key proof required to initialize room", code: "AUTH_KEY_REQUIRED" },
+          401
+        ),
+      };
+    }
+
+    const canonical = buildV2AuthCanonicalMessage(
+      kind,
+      roomId,
+      parsed.timestampSec,
+      parsed.nonce,
+      bodySha256Hex
+    );
+    const expectedMac = await computeV2HmacBytes(roomAuthKey, canonical);
+    if (!constantTimeEquals(expectedMac, parsed.macBytes)) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: "Invalid v2 HMAC signature", code: "AUTH_INVALID" },
+          401
+        ),
+      };
+    }
+
+    // Check and record replay nonce (backed by DO storage so replays fail across hibernation)
+    await this.ensureAuthNoncesLoaded();
+    this.pruneExpiredAuthNonces(nowSec);
+    if (this.seenAuthNonces.has(parsed.nonce)) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: "Replayed v2 HMAC auth nonce", code: "AUTH_REPLAY" },
+          401
+        ),
+      };
+    }
+    this.seenAuthNonces.set(parsed.nonce, parsed.timestampSec);
+    while (this.seenAuthNonces.size > V2_AUTH_NONCE_CACHE_CAP) {
+      const oldestKey = this.seenAuthNonces.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.seenAuthNonces.delete(oldestKey);
+    }
+    await this.persistAuthNonces();
+
+    if (shouldPersistKey) {
+      // Encode back to base64url without padding for DO storage
+      let bin = "";
+      for (let i = 0; i < roomAuthKey.byteLength; i++) {
+        bin += String.fromCharCode(roomAuthKey[i]!);
+      }
+      const keyB64Url = btoa(bin)
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/, "");
+      await this.state.storage.put(STORAGE_KEY_ROOM_AUTH_KEY, keyB64Url);
+      await this.state.storage.setAlarm(this.nowFn() + RING_BUFFER_TTL_MS);
+    }
+
+    return { ok: true, hasV2Subprotocol: parsed.hasV2Subprotocol };
+  }
+
+  private async ensureAuthNoncesLoaded(): Promise<void> {
+    if (this.authNoncesLoaded) return;
+    this.authNoncesLoaded = true;
+    const stored = await this.state.storage.get<Record<string, number>>(
+      STORAGE_KEY_AUTH_NONCES
+    );
+    if (stored && typeof stored === "object") {
+      for (const [nonce, tsSec] of Object.entries(stored)) {
+        if (typeof tsSec === "number" && Number.isFinite(tsSec)) {
+          this.seenAuthNonces.set(nonce, tsSec);
+        }
+      }
+    }
+  }
+
+  private async persistAuthNonces(): Promise<void> {
+    const serialized: Record<string, number> = {};
+    for (const [nonce, tsSec] of this.seenAuthNonces.entries()) {
+      serialized[nonce] = tsSec;
+    }
+    await this.state.storage.put(STORAGE_KEY_AUTH_NONCES, serialized);
+  }
+
+  private pruneExpiredAuthNonces(nowSec: number): void {
+    const cutoffSec = nowSec - V2_AUTH_CLOCK_SKEW_SEC;
+    for (const [nonce, tsSec] of this.seenAuthNonces.entries()) {
+      if (tsSec < cutoffSec) {
+        this.seenAuthNonces.delete(nonce);
+      }
+    }
+  }
+
   private async handleHttpWakeup(
     request: Request,
-    roomId: string
+    roomId: string,
+    version: "v1" | "v2" = "v1"
   ): Promise<Response> {
+    const rawBodyBytes = await request.arrayBuffer();
+    if (rawBodyBytes.byteLength > MAX_FRAME_BYTES * 2) {
+      return jsonResponse({ error: "Payload too large" }, 413);
+    }
+
+    // Verify v2 HMAC auth BEFORE deducting per-room wakeup rate-limit budget so
+    // unauthenticated callers cannot DoS legitimate authenticated peers (P0 #6).
+    if (version === "v2") {
+      const bodyHash = await sha256Hex(rawBodyBytes);
+      const authResult = await this.verifyV2RequestAuth(
+        request,
+        roomId,
+        "WAKEUP",
+        bodyHash
+      );
+      if (!authResult.ok) {
+        return authResult.response;
+      }
+    }
+
     if (
       !this.consumeRateLimitToken(
         this.wakeupTimestamps,
@@ -410,11 +804,6 @@ export class FocalRoomDO implements DurableObject {
       )
     ) {
       return jsonResponse({ error: "Rate limit exceeded" }, 429);
-    }
-
-    const rawBodyBytes = await request.arrayBuffer();
-    if (rawBodyBytes.byteLength > MAX_FRAME_BYTES * 2) {
-      return jsonResponse({ error: "Payload too large" }, 413);
     }
 
     let parsed: WakeupRequestBody;
@@ -704,14 +1093,15 @@ export class FocalRoomDO implements DurableObject {
 }
 
 /**
- * Stateless Cloudflare Worker entry point routing `/v1/rooms/:roomId` to `FocalRoomDO`.
+ * Stateless Cloudflare Worker entry point routing `/v1/rooms/:roomId` and
+ * HMAC-authenticated `/v2/rooms/:roomId` to `FocalRoomDO`.
  */
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname === "/health" && request.method === "GET") {
-      return jsonResponse({ ok: true, service: "focal-sync-relay" }, 200);
+      return jsonResponse({ ok: true, service: "focal-sync-relay", protocols: ["v1", "v2"] }, 200);
     }
 
     const match = ROOM_ROUTE_REGEX.exec(url.pathname);
@@ -719,7 +1109,8 @@ export default {
       return jsonResponse({ error: "Not found" }, 404);
     }
 
-    const roomId = match[1]!;
+    const version = match[1] as "v1" | "v2";
+    const roomId = match[2]!;
     if (!isValidRoomId(roomId)) {
       return jsonResponse(
         { error: "Invalid roomId: expected 64-character lowercase hex" },
@@ -727,7 +1118,8 @@ export default {
       );
     }
 
-    const durableObjectId = env.FOCAL_ROOMS.idFromName(roomId);
+    const doName = version === "v2" ? `v2:${roomId}` : roomId;
+    const durableObjectId = env.FOCAL_ROOMS.idFromName(doName);
     const roomStub = env.FOCAL_ROOMS.get(durableObjectId);
     return roomStub.fetch(request);
   },

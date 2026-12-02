@@ -6,22 +6,16 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,24 +26,18 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -63,21 +51,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
@@ -94,17 +78,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import app.focal.database.SpaceEntity
 import app.focal.database.TabMetadataEntity
 import app.focal.design.FocalGlyphs
-import app.focal.design.FocalGroupedCard
 import app.focal.design.FocalMotion
 import app.focal.design.FocalTheme
-import app.focal.design.SiteFavicon
 import app.focal.design.SpaceAmbientPalette
 import app.focal.design.shaders.SmokedGlassBox
 import kotlinx.collections.immutable.ImmutableList
@@ -112,171 +92,13 @@ import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
-import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sign
-
-private data class ActiveTabDragState(
-    val tab: TabMetadataEntity,
-    val hoveredSpaceId: String?,
-)
-
-private data class TabMovedBanner(
-    val spaceId: String,
-    val spaceName: String,
-    val ambientHex: String?,
-)
-
-private enum class DeckDragMode {
-    UNDECIDED,
-    HORIZONTAL_SCRUB,
-    VERTICAL_CLOSE,
-}
-
-private class DeckInteractionState {
-    var cardWidthPx: Float = 0f
-    var isGestureActive: Boolean = false
-    var suppressNextCardClick: Boolean = false
-    var activeDeckAnimJob: Job? = null
-    var activeLiftAnimJob: Job? = null
-}
-
-internal data class TabDeckCardVisuals(
-    val translationX: Float,
-    val translationY: Float,
-    val scale: Float,
-    val rotationY: Float,
-    val veilAlpha: Float,
-    val alpha: Float,
-    val titleAlpha: Float,
-    val zIndex: Float,
-)
-
-/**
- * Pure JVM physics & continuous depth-curve engine for the 120Hz stacked tab card deck.
- *
- * Drives multi-tab momentum flings (no 1-tab clamp), smooth C1 rubber-band edge resistance,
- * and continuous GPU-only depth transforms (`translationX/Y`, `scale`, `rotationY`, `veilAlpha`,
- * `alpha`) without triggering recompositions.
- */
-internal object TabDeckPhysics {
-    const val MAX_EDGE_OVERSHOOT_CARDS: Float = 0.38f
-    const val MOMENTUM_PROJECTION_SEC: Float = 0.28f
-    const val FLICK_VELOCITY_THRESHOLD_FOCUS_PER_SEC: Float = 0.8f
-    const val SNAP_BACK_DISPLACEMENT_THRESHOLD: Float = 0.25f
-    const val MAX_ROTATION_Y_DEGREES: Float = 3.5f
-
-    fun rubberBand(overshoot: Float, maxRange: Float): Float {
-        if (maxRange <= 0f || overshoot == 0f) return 0f
-        val absOvershoot = overshoot.absoluteValue
-        val resisted = maxRange * (1f - 1f / (1f + absOvershoot / maxRange))
-        return if (overshoot > 0f) resisted else -resisted
-    }
-
-    fun resistedFocus(rawFocus: Float, maxFocus: Float, stepPx: Float): Float {
-        val clampedMax = maxFocus.coerceAtLeast(0f)
-        val safeStep = stepPx.coerceAtLeast(1f)
-        val maxOvershootPx = safeStep * MAX_EDGE_OVERSHOOT_CARDS
-        return when {
-            rawFocus < 0f -> rubberBand(rawFocus * safeStep, maxOvershootPx) / safeStep
-            rawFocus > clampedMax -> clampedMax + rubberBand((rawFocus - clampedMax) * safeStep, maxOvershootPx) / safeStep
-            else -> rawFocus
-        }
-    }
-
-    fun projectFlingTargetFocus(
-        anchorFocus: Float,
-        currentFocus: Float,
-        velocityXpxPerSec: Float,
-        stepPx: Float,
-        maxFocus: Float,
-    ): Int {
-        val maxIndex = maxFocus.toInt().coerceAtLeast(0)
-        if (maxIndex == 0) return 0
-
-        val safeStep = stepPx.coerceAtLeast(1f)
-        val anchorIndex = anchorFocus.roundToInt().coerceIn(0, maxIndex)
-        val velocityFocusPerSec = -velocityXpxPerSec / safeStep
-        val absVelFocus = velocityFocusPerSec.absoluteValue
-
-        if (absVelFocus >= FLICK_VELOCITY_THRESHOLD_FOCUS_PER_SEC) {
-            val projected = currentFocus + velocityFocusPerSec * MOMENTUM_PROJECTION_SEC
-            val committed = if (velocityFocusPerSec > 0f) {
-                val rounded = floor(projected + 0.5f).toInt()
-                val minForward = floor(currentFocus).toInt() + 1
-                maxOf(rounded, minForward)
-            } else {
-                val rounded = ceil(projected - 0.5f).toInt()
-                val minBackward = ceil(currentFocus).toInt() - 1
-                minOf(rounded, minBackward)
-            }
-            return committed.coerceIn(0, maxIndex)
-        }
-
-        val displacement = currentFocus - anchorFocus
-        if (displacement.absoluteValue < SNAP_BACK_DISPLACEMENT_THRESHOLD) {
-            return anchorIndex
-        }
-
-        val nearest = currentFocus.roundToInt()
-        val resolved = if (nearest == anchorIndex) {
-            anchorIndex + if (displacement > 0f) 1 else -1
-        } else {
-            nearest
-        }
-        return resolved.coerceIn(0, maxIndex)
-    }
-
-    fun computeCardVisuals(
-        depth: Float,
-        cardWidthPx: Float,
-        density: Float,
-    ): TabDeckCardVisuals {
-        val clampedDepth = depth.coerceIn(-3.6f, 3.6f)
-        val absDepth = clampedDepth.absoluteValue
-        val safeWidth = cardWidthPx.coerceAtLeast(0f)
-        val safeDensity = density.coerceAtLeast(0.5f)
-
-        val translationX = if (clampedDepth == 0f || safeWidth == 0f) {
-            0f
-        } else {
-            -safeWidth * (0.20f * clampedDepth) / (1f + 0.38f * absDepth)
-        }
-        val translationY = absDepth * 7f * safeDensity
-        val scale = (1f / (1f + absDepth * 0.082f)).coerceIn(0.76f, 1f)
-        val rotationY = if (clampedDepth == 0f) {
-            0f
-        } else {
-            (-MAX_ROTATION_Y_DEGREES * (clampedDepth / (1f + 0.65f * absDepth)))
-                .coerceIn(-MAX_ROTATION_Y_DEGREES, MAX_ROTATION_Y_DEGREES)
-        }
-        val veilAlpha = (absDepth * 0.24f).coerceIn(0f, 0.54f)
-        val alpha = (1f - (absDepth - 2.2f).coerceAtLeast(0f)).coerceIn(0f, 1f)
-        val titleAlpha = titleAlphaForDepth(clampedDepth)
-        val zIndex = 100f - absDepth * 10f
-
-        return TabDeckCardVisuals(
-            translationX = translationX,
-            translationY = translationY,
-            scale = scale,
-            rotationY = rotationY,
-            veilAlpha = veilAlpha,
-            alpha = alpha,
-            titleAlpha = titleAlpha,
-            zIndex = zIndex,
-        )
-    }
-
-    fun titleAlphaForDepth(depth: Float): Float =
-        (1f - depth.absoluteValue * 2.2f).coerceIn(0f, 1f)
-}
 
 /**
  * Screen 06 · YAB-Style Stacked Card-Deck Tab Switcher with Top Space Groups.
@@ -320,6 +142,7 @@ fun TabSwitcherSheet(
     lastClosedTabTitle: String? = null,
     onUndoCloseTab: (() -> Unit)? = null,
     onDismissUndoCloseTab: () -> Unit = {},
+    onManageSpaces: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
@@ -455,6 +278,7 @@ fun TabSwitcherSheet(
                         movedBanner = null
                         onTogglePrivateMode(true)
                     },
+                    onManageSpaces = onManageSpaces,
                 )
 
                 // Contextual sub-strip for Tidied archive, Private Close All, and 1-tap category auto-tidy toggle.
@@ -591,205 +415,21 @@ fun TabSwitcherSheet(
                         }
                     }
 
-                    var confirmingClearAllTidied by remember(archiveExpanded, archivedTabs.size) {
-                        mutableStateOf(false)
-                    }
-                    var showAllArchivedTabs by remember { mutableStateOf(false) }
                     LaunchedEffect(archivedTabs.isEmpty()) {
                         if (archivedTabs.isEmpty()) {
                             archiveExpanded = false
-                            showAllArchivedTabs = false
-                        }
-                    }
-                    LaunchedEffect(archiveExpanded, archivedTabs.size) {
-                        if (!archiveExpanded || archivedTabs.size <= 8) {
-                            showAllArchivedTabs = false
-                        }
-                    }
-                    LaunchedEffect(confirmingClearAllTidied) {
-                        if (confirmingClearAllTidied) {
-                            delay(3_000L)
-                            confirmingClearAllTidied = false
                         }
                     }
 
-                    AnimatedVisibility(
+                    TidiedTabsTray(
                         visible = !isPrivateAperture && !isDraggingNow && archiveExpanded && archivedTabs.isNotEmpty(),
-                        enter = fadeIn(animationSpec = tween(150)) +
-                            expandVertically(
-                                animationSpec = FocalMotion.menuSubtabSpring(),
-                            ),
-                        exit = fadeOut(animationSpec = tween(115)) +
-                            shrinkVertically(
-                                animationSpec = FocalMotion.menuSubtabSpring(),
-                            ),
-                    ) {
-                        Box(modifier = Modifier.padding(horizontal = 18.dp)) {
-                            FocalGroupedCard {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "Tidied after 24h · Kept for 30 days",
-                                            style = typography.captionMetadata,
-                                            color = colors.inkFaint,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (confirmingClearAllTidied) {
-                                                        colors.surfacePillActive
-                                                    } else {
-                                                        colors.surfacePillSubtle
-                                                    },
-                                                )
-                                                .testTag("tab_switcher_clear_all_tidied")
-                                                .clickable(
-                                                    enabled = !isDraggingNow,
-                                                    role = androidx.compose.ui.semantics.Role.Button,
-                                                ) {
-                                                    if (confirmingClearAllTidied) {
-                                                        confirmingClearAllTidied = false
-                                                        archiveExpanded = false
-                                                        showAllArchivedTabs = false
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        onClearAllArchivedTabs()
-                                                    } else {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        confirmingClearAllTidied = true
-                                                    }
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                                        ) {
-                                            Text(
-                                                text = if (confirmingClearAllTidied) "Confirm clear" else "Clear all",
-                                                style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
-                                                color = if (confirmingClearAllTidied) {
-                                                    colors.inkOnPillActive
-                                                } else {
-                                                    colors.inkPrimary
-                                                },
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                    val visibleArchivedTabs = if (showAllArchivedTabs) {
-                                        archivedTabs
-                                    } else {
-                                        archivedTabs.take(8)
-                                    }
-                                    val tidiedListScrollState = rememberScrollState()
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .then(
-                                                if (showAllArchivedTabs) {
-                                                    Modifier
-                                                        .heightIn(max = 260.dp)
-                                                        .verticalScroll(tidiedListScrollState)
-                                                } else {
-                                                    Modifier
-                                                },
-                                            ),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        visibleArchivedTabs.forEach { archived ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .clickable { onRestoreArchivedTab(archived.id) }
-                                                        .padding(vertical = 4.dp, horizontal = 4.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    SiteFavicon(
-                                                        urlOrDomain = archived.url.ifBlank { archived.domain },
-                                                        allowNetworkFetch = true,
-                                                        size = 16.dp,
-                                                        cornerRadius = 4.dp,
-                                                    )
-                                                    Text(
-                                                        text = "${archived.domain.ifBlank { archived.url }} — ${archived.title}",
-                                                        style = typography.captionMetadata,
-                                                        color = colors.inkSecondary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f),
-                                                    )
-                                                    Text(
-                                                        text = "Restore",
-                                                        style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
-                                                        color = colors.inkPrimary,
-                                                    )
-                                                }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(28.dp)
-                                                        .clip(CircleShape)
-                                                        .testTag("tab_switcher_delete_tidied_${archived.id}")
-                                                        .clickable(
-                                                            role = androidx.compose.ui.semantics.Role.Button,
-                                                        ) {
-                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            onDeleteArchivedTab(archived.id)
-                                                        },
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Icon(
-                                                        imageVector = FocalGlyphs.Close,
-                                                        contentDescription = "Remove tidied tab",
-                                                        tint = colors.inkFaint,
-                                                        modifier = Modifier.size(12.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if (archivedTabs.size > 8) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .testTag("tab_switcher_toggle_all_tidied")
-                                                .clickable(
-                                                    role = androidx.compose.ui.semantics.Role.Button,
-                                                ) {
-                                                    showAllArchivedTabs = !showAllArchivedTabs
-                                                }
-                                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                                        ) {
-                                            Text(
-                                                text = if (showAllArchivedTabs) {
-                                                    "Show less"
-                                                } else {
-                                                    "Show all (${archivedTabs.size})"
-                                                },
-                                                style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
-                                                color = colors.inkSecondary,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                        archivedTabs = archivedTabs,
+                        isDraggingNow = isDraggingNow,
+                        onCollapseTray = { archiveExpanded = false },
+                        onRestoreArchivedTab = onRestoreArchivedTab,
+                        onDeleteArchivedTab = onDeleteArchivedTab,
+                        onClearAllArchivedTabs = onClearAllArchivedTabs,
+                    )
                 }
             }
 
@@ -1591,670 +1231,16 @@ fun TabSwitcherSheet(
         val currentDrag = activeTabDrag
         val rootBounds = sheetRootCoords?.takeIf { it.isAttached }?.boundsInRoot()
         if (currentDrag != null && rootBounds != null) {
-            val ghostWidthDp = 128.dp
-            val ghostHeightDp = 168.dp
-            val ghostWidthPx = with(density) { ghostWidthDp.toPx() }
-            val ghostHeightPx = with(density) { ghostHeightDp.toPx() }
-            val ghostScaleState = animateFloatAsState(
-                targetValue = if (currentDrag.hoveredSpaceId != null) 0.78f else 0.96f,
-                animationSpec = FocalMotion.smartPillSpring(),
-                label = "FocalDragGhostScale",
-            )
-            val ghostBitmap = tabPreviews[currentDrag.tab.id]
-            val ghostShape = RoundedCornerShape(20.dp)
-            val ghostBorderColor = hoveredDropSpace?.let {
-                SpaceAmbientPalette.fromKeyOrHex(it.id, it.ambientHex).dotColor.copy(alpha = 0.85f)
-            } ?: colors.inkPrimary.copy(alpha = 0.35f)
-
-            val minXPx = with(density) { 12.dp.toPx() }
-            val maxXPx = (rootBounds.width - ghostWidthPx - minXPx).coerceAtLeast(minXPx)
-            val stripBottomLocalY = spaceDropTargets.values
-                .maxOfOrNull { it.bottom - rootBounds.top }
-                ?: with(density) { 88.dp.toPx() }
-            val minYPx = stripBottomLocalY + with(density) { 44.dp.toPx() }
-            val maxYPx = (rootBounds.height - ghostHeightPx - with(density) { 24.dp.toPx() }).coerceAtLeast(minYPx)
-
-            Box(
-                modifier = Modifier
-                    .zIndex(300f)
-                    .offset {
-                        val pointer = dragPointerInRootState.value
-                        val localX = pointer.x - rootBounds.left
-                        val localY = pointer.y - rootBounds.top
-                        IntOffset(
-                            x = (localX - ghostWidthPx * 0.5f).coerceIn(minXPx, maxXPx).roundToInt(),
-                            y = (localY - ghostHeightPx * 0.5f).coerceIn(minYPx, maxYPx).roundToInt(),
-                        )
-                    }
-                    .size(width = ghostWidthDp, height = ghostHeightDp)
-                    .graphicsLayer {
-                        val scale = ghostScaleState.value
-                        scaleX = scale
-                        scaleY = scale
-                        alpha = 0.96f
-                    }
-                    .testTag("drag_ghost_card")
-                    .shadow(
-                        elevation = 26.dp,
-                        shape = ghostShape,
-                        ambientColor = Color.Black.copy(alpha = 0.5f),
-                        spotColor = Color.Black.copy(alpha = 0.6f),
-                    )
-                    .clip(ghostShape)
-                    .background(cardGlassTint.value)
-                    .border(
-                        width = if (currentDrag.hoveredSpaceId != null) 1.5.dp else 1.dp,
-                        color = ghostBorderColor,
-                        shape = ghostShape,
-                    ),
-            ) {
-                if (ghostBitmap != null && !ghostBitmap.isRecycled) {
-                    val imageBitmap = remember(ghostBitmap) { ghostBitmap.asImageBitmap() }
-                    Image(
-                        bitmap = imageBitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.TopCenter,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        SiteFavicon(
-                            urlOrDomain = currentDrag.tab.url.ifBlank { currentDrag.tab.domain },
-                            allowNetworkFetch = !isPrivateAperture,
-                            size = 32.dp,
-                            cornerRadius = 8.dp,
-                            isPrivate = isPrivateAperture,
-                        )
-                    }
-                }
-
-                // Compact bottom label pill on the lifted ghost card
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
-                            ),
-                        )
-                        .padding(horizontal = 8.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    SiteFavicon(
-                        urlOrDomain = currentDrag.tab.url.ifBlank { currentDrag.tab.domain },
-                        allowNetworkFetch = !isPrivateAperture,
-                        size = 13.dp,
-                        cornerRadius = 4.dp,
-                        isPrivate = isPrivateAperture,
-                    )
-                    Text(
-                        text = currentDrag.tab.title.ifBlank { currentDrag.tab.domain.ifBlank { currentDrag.tab.url } },
-                        style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TabDeckCard(
-    tab: TabMetadataEntity,
-    pageIndex: Int,
-    isFrontCard: Boolean,
-    isSelectedTab: Boolean,
-    isPrivateAperture: Boolean,
-    autoTidyEnabled: Boolean = true,
-    canDragBetweenGroups: Boolean,
-    isThisTabBeingDragged: Boolean,
-    previewBitmap: Bitmap?,
-    cardGlassTint: State<Color>,
-    effectiveNowEpochMs: Long,
-    dismissThresholdPx: Float,
-    focusProvider: () -> Float,
-    swipeUpLiftProvider: (String) -> Float,
-    onTapCard: () -> Unit,
-    onCloseTab: () -> Unit,
-    onLongPressDragStart: (rootPos: Offset) -> Unit,
-    onLongPressDrag: (rootPos: Offset) -> Unit,
-    onLongPressDragEnd: (rootPos: Offset?) -> Unit,
-    onLongPressDragCancel: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = FocalTheme.colors
-    val typography = FocalTheme.typography
-    var cardCoords by remember(tab.id) { mutableStateOf<LayoutCoordinates?>(null) }
-    val latestOnLongPressDragStart = rememberUpdatedState(onLongPressDragStart)
-    val latestOnLongPressDrag = rememberUpdatedState(onLongPressDrag)
-    val latestOnLongPressDragEnd = rememberUpdatedState(onLongPressDragEnd)
-    val latestOnLongPressDragCancel = rememberUpdatedState(onLongPressDragCancel)
-    val cardShape = remember { RoundedCornerShape(26.dp) }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                val depth = focusProvider() - pageIndex
-                val visuals = TabDeckPhysics.computeCardVisuals(
-                    depth = depth,
-                    cardWidthPx = size.width,
-                    density = density,
-                )
-                val liftY = swipeUpLiftProvider(tab.id)
-                val dragDismissFraction = (-liftY / dismissThresholdPx).coerceIn(0f, 1.4f)
-                val effectiveScale = visuals.scale * (1f - dragDismissFraction * 0.05f)
-
-                translationX = visuals.translationX
-                translationY = visuals.translationY + liftY
-                scaleX = effectiveScale
-                scaleY = effectiveScale
-                rotationY = visuals.rotationY
-                cameraDistance = 14f * density
-                val baseAlpha = visuals.alpha * (1f - dragDismissFraction * 0.55f).coerceIn(0.15f, 1f)
-                alpha = if (isThisTabBeingDragged) baseAlpha * 0.24f else baseAlpha
-            },
-    ) {
-        // Floating Favicon + Title Header right above the card's top edge (YAB style)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfaceGlassSheet)
-                    .border(0.5.dp, colors.borderSpecular, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                SiteFavicon(
-                    urlOrDomain = tab.url.ifBlank { tab.domain },
-                    allowNetworkFetch = !isPrivateAperture,
-                    size = 16.dp,
-                    cornerRadius = 8.dp,
-                    isPrivate = isPrivateAperture,
-                )
-            }
-
-            Text(
-                text = tab.title.ifBlank { tab.domain.ifBlank { tab.url } },
-                style = typography.bodyCompact.copy(
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 13.5.sp,
-                ),
-                color = colors.inkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .graphicsLayer {
-                        alpha = TabDeckPhysics.titleAlphaForDepth(focusProvider() - pageIndex)
-                    },
-            )
-
-            if (isFrontCard) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .graphicsLayer {
-                            alpha = TabDeckPhysics.titleAlphaForDepth(focusProvider() - pageIndex)
-                        }
-                        .clip(CircleShape)
-                        .background(colors.surfacePillSubtle)
-                        .clickable(onClick = onCloseTab),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = FocalGlyphs.Close,
-                        contentDescription = "Close tab",
-                        tint = colors.inkSecondary,
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
-            }
-        }
-
-        // Tall Portrait Live Preview Card (Tap = open/focus, Press-and-Hold = drag to Space group)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .then(if (isFrontCard) Modifier.testTag("front_tab_card") else Modifier)
-                .onGloballyPositioned { coords -> cardCoords = coords }
-                .shadow(
-                    elevation = if (isFrontCard) 22.dp else 10.dp,
-                    shape = cardShape,
-                    ambientColor = Color.Black.copy(alpha = 0.45f),
-                    spotColor = Color.Black.copy(alpha = 0.55f),
-                )
-                .clip(cardShape)
-                .background(cardGlassTint.value)
-                .border(
-                    width = if (isSelectedTab && isFrontCard) 1.dp else 0.75.dp,
-                    color = if (isSelectedTab && isFrontCard) {
-                        colors.inkPrimary.copy(alpha = 0.28f)
-                    } else {
-                        colors.borderSpecular
-                    },
-                    shape = cardShape,
-                )
-                .drawWithContent {
-                    drawContent()
-                    val veilAlpha = TabDeckPhysics.computeCardVisuals(
-                        depth = focusProvider() - pageIndex,
-                        cardWidthPx = size.width,
-                        density = density,
-                    ).veilAlpha
-                    if (veilAlpha > 0.005f) {
-                        drawRect(color = Color.Black.copy(alpha = veilAlpha))
-                    }
-                }
-                .clickable(onClick = onTapCard)
-                .pointerInput(tab.id, isFrontCard, canDragBetweenGroups) {
-                    if (!isFrontCard || !canDragBetweenGroups) return@pointerInput
-                    detectTabLongPressDrag(
-                        longPressTimeoutMs = 260L,
-                        onDragStart = { localPos ->
-                            val coords = cardCoords?.takeIf { it.isAttached } ?: return@detectTabLongPressDrag
-                            latestOnLongPressDragStart.value(coords.localToRoot(localPos))
-                        },
-                        onDrag = { localPos ->
-                            val coords = cardCoords?.takeIf { it.isAttached } ?: return@detectTabLongPressDrag
-                            latestOnLongPressDrag.value(coords.localToRoot(localPos))
-                        },
-                        onDragEnd = { localPos ->
-                            val coords = cardCoords?.takeIf { it.isAttached }
-                            latestOnLongPressDragEnd.value(coords?.localToRoot(localPos))
-                        },
-                        onDragCancel = {
-                            latestOnLongPressDragCancel.value()
-                        },
-                    )
-                },
-        ) {
-            if (previewBitmap != null && !previewBitmap.isRecycled) {
-                val imageBitmap = remember(previewBitmap) { previewBitmap.asImageBitmap() }
-                Image(
-                    bitmap = imageBitmap,
-                    contentDescription = tab.title.ifBlank { tab.domain },
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                OpticalFallbackTabCard(
-                    tab = tab,
-                    nowEpochMs = effectiveNowEpochMs,
-                    isPrivate = isPrivateAperture,
-                    autoTidyEnabled = autoTidyEnabled,
-                )
-            }
-        }
-    }
-}
-
-internal fun resolveHoveredDropSpaceId(
-    pointerInRoot: Offset,
-    dropTargets: Map<String, Rect>,
-    validTargetIds: Set<String>,
-    slopHorizontalPx: Float,
-    slopVerticalPx: Float,
-): String? {
-    var bestId: String? = null
-    var bestDistX = Float.MAX_VALUE
-    for (spaceId in validTargetIds) {
-        val rect = dropTargets[spaceId] ?: continue
-        val left = rect.left - slopHorizontalPx
-        val right = rect.right + slopHorizontalPx
-        // Extend upward to top of screen so dragging near status bar over a group still hits cleanly
-        val top = (rect.top - slopVerticalPx).coerceAtMost(0f)
-        val bottom = rect.bottom + slopVerticalPx
-        if (pointerInRoot.x in left..right && pointerInRoot.y in top..bottom) {
-            val centerDistX = (pointerInRoot.x - rect.center.x).absoluteValue
-            if (centerDistX < bestDistX) {
-                bestDistX = centerDistX
-                bestId = spaceId
-            }
-        }
-    }
-    return bestId
-}
-
-private suspend fun PointerInputScope.detectTabLongPressDrag(
-    longPressTimeoutMs: Long = 260L,
-    onDragStart: (downLocalOffset: Offset) -> Unit,
-    onDrag: (currentLocalOffset: Offset) -> Unit,
-    onDragEnd: (finalLocalOffset: Offset) -> Unit,
-    onDragCancel: () -> Unit,
-) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        val touchSlop = viewConfiguration.touchSlop
-        var lastPosition = down.position
-
-        val cancelledBeforeLongPress = withTimeoutOrNull(longPressTimeoutMs) {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
-                val change = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
-                if (!change.pressed || change.isConsumed) {
-                    return@withTimeoutOrNull true
-                }
-                if ((change.position - down.position).getDistance() > touchSlop) {
-                    return@withTimeoutOrNull true
-                }
-                lastPosition = change.position
-            }
-        }
-        if (cancelledBeforeLongPress != null) return@awaitEachGesture
-
-        onDragStart(lastPosition)
-        try {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
-                val change = event.changes.firstOrNull { it.id == down.id }
-                    ?: event.changes.firstOrNull()
-                    ?: break
-                lastPosition = change.position
-                change.consume()
-                if (!change.pressed) {
-                    onDragEnd(lastPosition)
-                    return@awaitEachGesture
-                }
-                onDrag(lastPosition)
-            }
-            onDragCancel()
-        } catch (t: Throwable) {
-            onDragCancel()
-            throw t
-        }
-    }
-}
-
-@Composable
-private fun TopTabGroupsStrip(
-    spaces: ImmutableList<SpaceEntity>,
-    activeSpaceId: String,
-    tabCountBySpace: ImmutableMap<String, Int>,
-    isPrivateAperture: Boolean,
-    privateTabCount: Int,
-    isDraggingTab: Boolean = false,
-    hoveredDropSpaceId: String? = null,
-    onSpacePillBoundsChanged: (spaceId: String, rectInRoot: Rect) -> Unit = { _, _ -> },
-    onSelectSpace: (String) -> Unit,
-    onSelectPrivate: () -> Unit,
-) {
-    val colors = FocalTheme.colors
-    val typography = FocalTheme.typography
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        spaces.forEach { space ->
-            val selected = !isPrivateAperture && space.id == activeSpaceId
-            val isDropCandidate = isDraggingTab && !selected
-            val isDropHovered = isDraggingTab && hoveredDropSpaceId == space.id
-            val isSourceReceded = isDraggingTab && selected && hoveredDropSpaceId != null
-            val dotColor = SpaceAmbientPalette.fromKeyOrHex(space.id, space.ambientHex).dotColor
-            val count = tabCountBySpace[space.id] ?: 0
-            val pillScale by animateFloatAsState(
-                targetValue = if (isDropHovered) 1.09f else 1f,
-                animationSpec = FocalMotion.smartPillSpring(),
-                label = "FocalSpacePillDropScale",
-            )
-            val pillBg = when {
-                isDropHovered -> colors.surfacePillActive
-                selected && !isSourceReceded -> colors.surfacePillActive
-                else -> colors.surfacePillSubtle
-            }
-            val pillInk = if ((selected && !isSourceReceded) || isDropHovered) {
-                colors.inkOnPillActive
-            } else {
-                colors.inkPrimary
-            }
-            val countInk = if ((selected && !isSourceReceded) || isDropHovered) {
-                colors.inkOnPillActive.copy(alpha = 0.72f)
-            } else {
-                colors.inkSecondary
-            }
-
-            Row(
-                modifier = Modifier
-                    .onGloballyPositioned { coords ->
-                        onSpacePillBoundsChanged(space.id, coords.boundsInRoot())
-                    }
-                    .graphicsLayer {
-                        scaleX = pillScale
-                        scaleY = pillScale
-                        alpha = if (isSourceReceded) 0.58f else 1f
-                    }
-                    .clip(CircleShape)
-                    .background(pillBg)
-                    .then(
-                        when {
-                            isDropHovered -> Modifier.border(1.5.dp, dotColor.copy(alpha = 0.9f), CircleShape)
-                            isDropCandidate -> Modifier.border(1.dp, dotColor.copy(alpha = 0.50f), CircleShape)
-                            else -> Modifier
-                        },
-                    )
-                    .clickable(enabled = !isDraggingTab) { onSelectSpace(space.id) }
-                    .padding(horizontal = 13.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-                Text(
-                    text = space.name,
-                    style = typography.controlPillLabel,
-                    color = pillInk,
-                    maxLines = 1,
-                )
-                if (count > 0) {
-                    Text(
-                        text = count.toString(),
-                        style = typography.captionMetadata,
-                        color = countInk,
-                    )
-                }
-            }
-        }
-
-        // Private Aperture ◎ group chip (dimmed & non-droppable while moving a normal tab)
-        Row(
-            modifier = Modifier
-                .graphicsLayer {
-                    alpha = if (isDraggingTab) 0.35f else 1f
-                }
-                .clip(CircleShape)
-                .background(if (isPrivateAperture) colors.surfacePillActive else colors.surfacePillSubtle)
-                .clickable(enabled = !isDraggingTab, onClick = onSelectPrivate)
-                .padding(horizontal = 13.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = FocalGlyphs.Aperture,
-                contentDescription = null,
-                tint = if (isPrivateAperture) colors.inkOnPillActive else colors.inkSecondary,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = "Private",
-                style = typography.controlPillLabel,
-                color = if (isPrivateAperture) colors.inkOnPillActive else colors.inkPrimary,
-                maxLines = 1,
-            )
-            if (privateTabCount > 0) {
-                Text(
-                    text = privateTabCount.toString(),
-                    style = typography.captionMetadata,
-                    color = if (isPrivateAperture) {
-                        colors.inkOnPillActive.copy(alpha = 0.72f)
-                    } else {
-                        colors.inkSecondary
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun OpticalFallbackTabCard(
-    tab: TabMetadataEntity,
-    nowEpochMs: Long,
-    isPrivate: Boolean,
-    autoTidyEnabled: Boolean = true,
-) {
-    val colors = FocalTheme.colors
-    val typography = FocalTheme.typography
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Spacer(Modifier.height(12.dp))
-
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.surfacePillSubtle),
-                contentAlignment = Alignment.Center,
-            ) {
-                SiteFavicon(
-                    urlOrDomain = tab.url.ifBlank { tab.domain },
-                    allowNetworkFetch = !isPrivate,
-                    size = 30.dp,
-                    cornerRadius = 8.dp,
-                )
-            }
-            Text(
-                text = tab.title.ifBlank { tab.domain.ifBlank { tab.url } },
-                style = typography.sheetTitle,
-                color = colors.inkPrimary,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = tab.domain.ifBlank { tab.url },
-                style = typography.captionMetadata,
-                color = colors.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            TabDragGhostOverlay(
+                currentDrag = currentDrag,
+                rootBounds = rootBounds,
+                hoveredDropSpace = hoveredDropSpace,
+                tabPreviews = tabPreviews,
+                spaceDropTargets = spaceDropTargets,
+                dragPointerInRootState = dragPointerInRootState,
+                cardGlassTint = cardGlassTint,
+                isPrivateAperture = isPrivateAperture,
             )
         }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (tab.blockedTrackersCount > 0) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        imageVector = FocalGlyphs.Shield,
-                        contentDescription = null,
-                        tint = colors.inkSecondary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = "${tab.blockedTrackersCount} blocked",
-                        style = typography.captionMetadata,
-                        color = colors.inkSecondary,
-                    )
-                }
-            } else {
-                Spacer(Modifier.size(1.dp))
-            }
-
-            TabTtlOrDraftBadge(
-                tab = tab,
-                nowEpochMs = nowEpochMs,
-                isPrivate = isPrivate,
-                autoTidyEnabled = autoTidyEnabled,
-            )
-        }
-    }
-}
-
-@Composable
-private fun TabTtlOrDraftBadge(
-    tab: TabMetadataEntity,
-    nowEpochMs: Long,
-    isPrivate: Boolean = false,
-    autoTidyEnabled: Boolean = true,
-) {
-    val colors = FocalTheme.colors
-    val typography = FocalTheme.typography
-
-    val icon = when {
-        isPrivate -> FocalGlyphs.Aperture
-        tab.hasUnsentFormDraft -> FocalGlyphs.Lock
-        !autoTidyEnabled -> FocalGlyphs.Pin
-        else -> FocalGlyphs.Clock
-    }
-    val label = when {
-        isPrivate -> "Ephemeral"
-        tab.hasUnsentFormDraft -> "Draft"
-        !autoTidyEnabled -> "Kept"
-        else -> {
-            val remHours = (tab.remainingTtlMs(nowEpochMs) / (60L * 60L * 1000L)).coerceIn(1L, 24L)
-            "${remHours}h"
-        }
-    }
-
-    Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(colors.surfacePillSubtle)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = colors.inkSecondary,
-            modifier = Modifier.size(11.dp),
-        )
-        Text(
-            text = label,
-            style = typography.captionMetadata,
-            color = colors.inkSecondary,
-        )
     }
 }

@@ -238,6 +238,13 @@ interface BrowserEngine {
     /** Creates an isolated session; when [isPrivate] is `true`, binds to ephemeral storage (`◎`). */
     fun createSession(isPrivate: Boolean = false, spaceId: String? = null): EngineSession
 
+    /**
+     * Creates a live Link Peek preview session that can be promoted instantaneously into a full
+     * browser tab with zero network reload when the user taps Open or pulls up on the peek card.
+     */
+    fun createLinkPeekSession(isPrivate: Boolean = false, spaceId: String? = null): EngineSession =
+        createSession(isPrivate = isPrivate, spaceId = spaceId)
+
     /** Hints the engine to speculatively prefetch [url] for faster navigation. */
     fun prefetchUrl(url: String) {}
 
@@ -284,6 +291,19 @@ interface EngineSession {
         onResult(null)
     }
 
+    /**
+     * Captures a high-resolution scrolling full-page screenshot stitched off the UI thread.
+     * Falls back cleanly to a single viewport capture when the page fits within one screen.
+     */
+    fun captureFullPageScreenshot(maxHeightPx: Int = 12_000, onResult: (Bitmap?) -> Unit) {
+        capturePreviewBitmap(maxWidthPx = 1080, onResult = onResult)
+    }
+
+    /**
+     * Creates a native Android [android.print.PrintDocumentAdapter] for one-tap Print / Save as PDF.
+     */
+    fun createPrintAdapter(documentName: String): android.print.PrintDocumentAdapter? = null
+
     fun setPlaybackRate(rate: Float)
     fun setMediaPlaying(playing: Boolean)
     fun requestElementFullscreenOrPip()
@@ -292,6 +312,8 @@ interface EngineSession {
     fun clearFindInPage()
 
     fun setGlobalPrivacyControl(enabled: Boolean) {}
+    fun setDeAmpEnabled(enabled: Boolean) {}
+    fun setPasskeysEnabled(enabled: Boolean) {}
     fun setBottomChromeInsetPx(insetPx: Int) {}
     fun setPullToRefreshEnabled(enabled: Boolean) {}
     fun setExternalAppNavigationInterceptor(interceptor: ((ExternalAppNavigationRequest) -> Boolean)?) {}

@@ -665,4 +665,51 @@ object FocalGlyphs {
             lineTo(17.5f, 11f)
         }
     }
+
+    val Print: ImageVector by lazy {
+        strokeIcon("FocalPrint", strokeWidth = 1.85f) {
+            // Top paper tray
+            moveTo(7.4f, 8.8f)
+            lineTo(7.4f, 4.8f)
+            lineTo(16.6f, 4.8f)
+            lineTo(16.6f, 8.8f)
+            // Printer body
+            moveTo(6.2f, 8.8f)
+            lineTo(17.8f, 8.8f)
+            arcTo(1.6f, 1.6f, 0f, isMoreThanHalf = false, isPositiveArc = true, 19.4f, 10.4f)
+            lineTo(19.4f, 14.8f)
+            arcTo(1.4f, 1.4f, 0f, isMoreThanHalf = false, isPositiveArc = true, 18.0f, 16.2f)
+            lineTo(16.6f, 16.2f)
+            moveTo(7.4f, 16.2f)
+            lineTo(6.0f, 16.2f)
+            arcTo(1.4f, 1.4f, 0f, isMoreThanHalf = false, isPositiveArc = true, 4.6f, 14.8f)
+            lineTo(4.6f, 10.4f)
+            arcTo(1.6f, 1.6f, 0f, isMoreThanHalf = false, isPositiveArc = true, 6.2f, 8.8f)
+            // Bottom output page
+            moveTo(7.4f, 13.6f)
+            lineTo(16.6f, 13.6f)
+            lineTo(16.6f, 19.2f)
+            lineTo(7.4f, 19.2f)
+            close()
+        }
+    }
+
+    val Sidebar: ImageVector by lazy {
+        strokeIcon("FocalSidebar", strokeWidth = 1.85f) {
+            // Rounded outer viewport frame
+            moveTo(5.6f, 5.0f)
+            lineTo(18.4f, 5.0f)
+            arcTo(1.6f, 1.6f, 0f, isMoreThanHalf = false, isPositiveArc = true, 20.0f, 6.6f)
+            lineTo(20.0f, 17.4f)
+            arcTo(1.6f, 1.6f, 0f, isMoreThanHalf = false, isPositiveArc = true, 18.4f, 19.0f)
+            lineTo(5.6f, 19.0f)
+            arcTo(1.6f, 1.6f, 0f, isMoreThanHalf = false, isPositiveArc = true, 4.0f, 17.4f)
+            lineTo(4.0f, 6.6f)
+            arcTo(1.6f, 1.6f, 0f, isMoreThanHalf = false, isPositiveArc = true, 5.6f, 5.0f)
+            close()
+            // Sidebar divider
+            moveTo(9.4f, 5.2f)
+            lineTo(9.4f, 18.8f)
+        }
+    }
 }

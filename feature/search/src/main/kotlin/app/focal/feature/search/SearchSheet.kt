@@ -151,6 +151,7 @@ fun SearchSheet(
     onSwitchToTab: (tabId: String) -> Unit = {},
     onSelectSearchEngine: ((SearchEnginePreset) -> Unit)? = null,
     onOpenGlobalSettings: (() -> Unit)? = null,
+    onPrefetchUrl: (String) -> Unit = {},
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
@@ -203,6 +204,33 @@ fun SearchSheet(
             )
         }
     }
+
+    // Speculative URL prefetch for the highest-confidence HTTPS match (strictly disabled in Private Aperture ◎)
+    val speculativePrefetchUrl = remember(
+        isPrivateAperture,
+        activeSite,
+        inlineAnswer,
+        localSuggestionResult,
+    ) {
+        resolveSpeculativePrefetchCandidate(
+            isPrivateAperture = isPrivateAperture,
+            hasActiveSiteFilter = activeSite != null,
+            hasInlineAnswer = inlineAnswer != null,
+            result = localSuggestionResult,
+        )
+    }
+    val latestOnPrefetchUrl = rememberUpdatedState(onPrefetchUrl)
+    var lastPrefetchedUrl by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(speculativePrefetchUrl, isPrivateAperture) {
+        if (isPrivateAperture || speculativePrefetchUrl == null) return@LaunchedEffect
+        if (speculativePrefetchUrl.equals(lastPrefetchedUrl, ignoreCase = true)) return@LaunchedEffect
+        delay(SPECULATIVE_PREFETCH_DEBOUNCE_MS)
+        if (!isPrivateAperture) {
+            lastPrefetchedUrl = speculativePrefetchUrl
+            latestOnPrefetchUrl.value(speculativePrefetchUrl)
+        }
+    }
+
     val hasLiveSuggestions =
         localSuggestionResult.suggestions.isNotEmpty() || localSuggestionResult.inlineAutocomplete != null
     val lastNonEmptySuggestions = remember { SuggestionSnapshotHolder() }
@@ -1137,5 +1165,36 @@ private fun LocalSuggestionRow(
             }
         }
     }
+}
+
+private const val SPECULATIVE_PREFETCH_DEBOUNCE_MS = 220L
+
+/**
+ * Selects the single highest-confidence `https://` URL candidate for speculative prefetch while
+ * strictly returning `null` in Private Aperture (`◎`), site-search chip mode, inline-answer mode,
+ * or when the top suggestion is already an open tab.
+ */
+internal fun resolveSpeculativePrefetchCandidate(
+    isPrivateAperture: Boolean,
+    hasActiveSiteFilter: Boolean,
+    hasInlineAnswer: Boolean,
+    result: LocalSuggestionResult,
+): String? {
+    if (isPrivateAperture || hasActiveSiteFilter || hasInlineAnswer) return null
+    val autocompleteUrl = result.inlineAutocomplete?.targetUrl?.trim()
+    if (!autocompleteUrl.isNullOrBlank() && autocompleteUrl.startsWith("https://", ignoreCase = true)) {
+        return autocompleteUrl
+    }
+    val topNonTabUrl = result.suggestions
+        .firstOrNull { it !is LocalSearchSuggestion.SwitchToTab }
+        ?.let { suggestion ->
+            when (suggestion) {
+                is LocalSearchSuggestion.BookmarkMatch -> suggestion.url
+                is LocalSearchSuggestion.HistoryMatch -> suggestion.url
+                is LocalSearchSuggestion.SwitchToTab -> null
+            }
+        }
+        ?.trim()
+    return topNonTabUrl?.takeIf { it.startsWith("https://", ignoreCase = true) }
 }
 

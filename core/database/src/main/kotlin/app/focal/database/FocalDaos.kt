@@ -26,11 +26,33 @@ interface SpaceDao {
     @Upsert
     suspend fun upsertAll(spaces: List<SpaceEntity>)
 
+    @Query("SELECT * FROM spaces WHERE id = :spaceId LIMIT 1")
+    suspend fun getSpaceByIdOnce(spaceId: String): SpaceEntity?
+
     @Query("UPDATE spaces SET autoTidyEnabled = :enabled, updatedAtEpochMs = :nowEpochMs WHERE id = :spaceId")
     suspend fun updateAutoTidyEnabled(spaceId: String, enabled: Boolean, nowEpochMs: Long)
 
+    @Query("UPDATE spaces SET name = :name, ambientHex = :ambientHex, autoTidyEnabled = :autoTidyEnabled, updatedAtEpochMs = :nowEpochMs WHERE id = :spaceId")
+    suspend fun updateSpaceDetails(
+        spaceId: String,
+        name: String,
+        ambientHex: String,
+        autoTidyEnabled: Boolean,
+        nowEpochMs: Long,
+    )
+
+    @Query("UPDATE spaces SET sortOrder = :sortOrder, updatedAtEpochMs = :nowEpochMs WHERE id = :spaceId")
+    suspend fun updateSortOrder(spaceId: String, sortOrder: Int, nowEpochMs: Long)
+
     @Query("DELETE FROM spaces WHERE id = :spaceId")
     suspend fun deleteSpace(spaceId: String)
+
+    @Transaction
+    suspend fun reorderSpaces(orderedIds: List<String>, nowEpochMs: Long) {
+        orderedIds.forEachIndexed { index, spaceId ->
+            updateSortOrder(spaceId = spaceId, sortOrder = index, nowEpochMs = nowEpochMs)
+        }
+    }
 }
 
 @Dao
@@ -74,6 +96,9 @@ interface BookmarkDao {
 
     @Upsert
     suspend fun upsertAll(bookmarks: List<BookmarkEntity>)
+
+    @Query("UPDATE bookmarks SET spaceId = :targetSpaceId, updatedAtEpochMs = :nowEpochMs WHERE spaceId = :fromSpaceId")
+    suspend fun reassignSpace(fromSpaceId: String, targetSpaceId: String, nowEpochMs: Long)
 
     @Query("DELETE FROM bookmarks WHERE id = :bookmarkId OR parentFolderId = :bookmarkId")
     suspend fun deleteBookmark(bookmarkId: String)
@@ -200,6 +225,15 @@ interface TabMetadataDao {
     )
     suspend fun moveTabToSpace(tabId: String, targetSpaceId: String, nowEpochMs: Long)
 
+    @Query(
+        """
+        UPDATE tab_metadata
+        SET spaceId = :targetSpaceId
+        WHERE spaceId = :fromSpaceId
+        """,
+    )
+    suspend fun reassignSpace(fromSpaceId: String, targetSpaceId: String)
+
     @Query("SELECT id FROM tab_metadata WHERE isArchived = 1")
     suspend fun getArchivedTabIdsOnce(): List<String>
 
@@ -308,6 +342,74 @@ interface HistoryDao {
 interface DownloadRecordDao {
     @Query("SELECT * FROM download_records ORDER BY createdAtEpochMs DESC LIMIT :limit")
     fun observeRecentDownloads(limit: Int = 100): Flow<List<DownloadRecordEntity>>
+
+    @Query("SELECT * FROM download_records WHERE id = :id LIMIT 1")
+    suspend fun getByIdOnce(id: String): DownloadRecordEntity?
+
+    @Query(
+        """
+        SELECT * FROM download_records
+        WHERE downloadManagerId >= 0
+          AND status IN ('PENDING', 'RUNNING', 'PAUSED')
+        ORDER BY createdAtEpochMs DESC
+        """,
+    )
+    suspend fun getActiveDownloadManagerRecordsOnce(): List<DownloadRecordEntity>
+
+    @Query(
+        """
+        UPDATE download_records
+        SET status = :status,
+            bytesDownloaded = :bytesDownloaded,
+            totalBytes = :totalBytes,
+            localUri = COALESCE(:localUri, localUri),
+            failureReason = :failureReason
+        WHERE id = :id
+        """,
+    )
+    suspend fun updateProgressAndStatus(
+        id: String,
+        status: String,
+        bytesDownloaded: Long,
+        totalBytes: Long,
+        localUri: String? = null,
+        failureReason: String? = null,
+    )
+
+    @Query(
+        """
+        UPDATE download_records
+        SET bytesDownloaded = :bytesDownloaded,
+            totalBytes = :totalBytes
+        WHERE id = :id
+          AND status IN ('PENDING', 'RUNNING', 'PAUSED')
+        """,
+    )
+    suspend fun updateRunningProgress(
+        id: String,
+        bytesDownloaded: Long,
+        totalBytes: Long,
+    )
+
+    @Query(
+        """
+        UPDATE download_records
+        SET status = :status,
+            bytesDownloaded = :bytesDownloaded,
+            totalBytes = :totalBytes,
+            localUri = COALESCE(:localUri, localUri),
+            failureReason = :failureReason
+        WHERE downloadManagerId = :downloadManagerId
+        """,
+    )
+    suspend fun updateByDownloadManagerId(
+        downloadManagerId: Long,
+        status: String,
+        bytesDownloaded: Long,
+        totalBytes: Long,
+        localUri: String? = null,
+        failureReason: String? = null,
+    )
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(record: DownloadRecordEntity)

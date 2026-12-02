@@ -627,8 +627,19 @@ class SyncRelaySessionManager(
             val wsBase = relayBaseUrl.trimEnd('/')
                 .replaceFirst("^https://".toRegex(RegexOption.IGNORE_CASE), "wss://")
                 .replaceFirst("^http://".toRegex(RegexOption.IGNORE_CASE), "ws://")
+            val authToken = FocalSyncCrypto.createV2WebSocketAuthToken(keys)
+            val keyProof = FocalSyncCrypto.bytesToBase64Url(keys.roomAuthKey)
+            val protocolsHeader = FocalSyncCrypto.buildV2WebSocketProtocols(
+                keys = keys,
+                authTokenOverride = authToken,
+                includeKeyProof = true,
+            ).joinToString(", ")
             val request = Request.Builder()
-                .url("$wsBase/v1/rooms/${keys.roomId}")
+                .url("$wsBase/v2/rooms/${keys.roomIdV2}")
+                .header("Sec-WebSocket-Protocol", protocolsHeader)
+                .header("X-Focal-Auth", authToken)
+                .header("X-Focal-Room-Key", keyProof)
+                .header("X-Focal-Device-Tag", _deviceId)
                 .build()
 
             webSocket = okHttpClient.newWebSocket(

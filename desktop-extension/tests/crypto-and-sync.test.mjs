@@ -20,15 +20,22 @@ import {
   HKDF_SALT,
   ReplayTracker,
   SAS_WORDS,
+  V2_WS_SUBPROTOCOL,
   base64UrlToBytes,
+  buildV2WebSocketProtocols,
   bytesToBase64Url,
+  createV2WakeupAuthToken,
+  createV2WebSocketAuthToken,
   deriveFocalKeys,
+  deriveV2RoomIdFromAuthKey,
   encryptEnvelope,
   decryptEnvelope,
   formatPairingUri,
   formatSasBytes,
   generatePairingSecret,
+  hmacSha256Sync,
   parsePairingUri,
+  sha256Sync,
 } from "../dist/crypto.js";
 import {
   FocalSyncClient,
@@ -421,6 +428,7 @@ describe("FocalSyncClient Offline Queue, Backoff & Encrypted Dispatch", () => {
       }
     }
 
+    const createdProtocols = [];
     const client = new FocalSyncClient({
       keys,
       senderId: "desktop-ext-1",
@@ -428,9 +436,10 @@ describe("FocalSyncClient Offline Queue, Backoff & Encrypted Dispatch", () => {
       baseBackoffMs: 50,
       maxBackoffMs: 200,
       jitterRatio: 0,
-      wsFactory: (url) => {
+      wsFactory: (url, protocols) => {
         const sock = new MockSocket(url);
         createdSockets.push(sock);
+        createdProtocols.push(protocols);
         return sock;
       },
       onEnvelope: (env) => {
@@ -456,8 +465,42 @@ describe("FocalSyncClient Offline Queue, Backoff & Encrypted Dispatch", () => {
     assert.equal(createdSockets.length, 1);
     assert.equal(
       createdSockets[0].url,
-      buildRoomWebSocketUrl("wss://relay.focal.example", keys.roomId)
+      buildRoomWebSocketUrl("wss://relay.focal.example", keys.roomIdV2, 2)
     );
+    assert.equal(createdProtocols[0][0], V2_WS_SUBPROTOCOL);
+    assert.ok(createdProtocols[0][1].startsWith("focal-auth."));
+    assert.equal(
+      createdProtocols[0][2],
+      `focal-key.${bytesToBase64Url(keys.roomAuthKeyBytes)}`
+    );
+
+    // Verify pure sync SHA-256 & HMAC-SHA256 match Node's OpenSSL oracle byte-for-byte
+    const sampleMsg = new TextEncoder().encode("focal-relay-v2\nWS\ntest-vector");
+    assert.deepEqual(
+      Buffer.from(sha256Sync(sampleMsg)),
+      nodeCrypto.createHash("sha256").update(sampleMsg).digest()
+    );
+    assert.deepEqual(
+      Buffer.from(hmacSha256Sync(keys.roomAuthKeyBytes, sampleMsg)),
+      nodeCrypto.createHmac("sha256", keys.roomAuthKeyBytes).update(sampleMsg).digest()
+    );
+    assert.equal(
+      keys.roomIdV2,
+      deriveV2RoomIdFromAuthKey(keys.roomAuthKeyBytes)
+    );
+    const detWsToken = createV2WebSocketAuthToken(keys, 1_760_000_000, "fixedNonce123456");
+    const detProtocols = buildV2WebSocketProtocols(keys, {
+      timestampSec: 1_760_000_000,
+      nonceOverride: "fixedNonce123456",
+    });
+    assert.equal(detProtocols[1], `focal-auth.${detWsToken}`);
+    const detWakeup = createV2WakeupAuthToken(
+      keys,
+      new TextEncoder().encode('{"wireFrame":"abc"}'),
+      1_760_000_000,
+      "wakeupNonce98765"
+    );
+    assert.ok(detWakeup.startsWith("1760000000.wakeupNonce98765."));
 
     // Open socket -> queued frames flush immediately in FIFO seq order
     createdSockets[0].simulateOpen();

@@ -100,6 +100,8 @@ data class FocalBrowserSettings(
     val fullHideBottomBarOnScroll: Boolean = true,
     val autoCheckUpdatesEnabled: Boolean = true,
     val externalAppLinksMode: ExternalAppLinksMode = ExternalAppLinksMode.ASK,
+    val deAmpEnabled: Boolean = true,
+    val passkeysEnabled: Boolean = true,
 ) {
     /**
      * Resolves the effective `%s` search URL template, falling back cleanly to
@@ -178,6 +180,14 @@ class FocalSettingsStore internal constructor(
             externalAppLinksMode = ExternalAppLinksMode.fromId(
                 prefs.getString(KEY_EXTERNAL_APP_LINKS_MODE, defaults.externalAppLinksMode.id),
             ),
+            deAmpEnabled = prefs.getBoolean(
+                KEY_DE_AMP_ENABLED,
+                defaults.deAmpEnabled,
+            ),
+            passkeysEnabled = prefs.getBoolean(
+                KEY_PASSKEYS_ENABLED,
+                defaults.passkeysEnabled,
+            ),
         )
     }
 
@@ -190,6 +200,8 @@ class FocalSettingsStore internal constructor(
             .putBoolean(KEY_FULL_HIDE_BOTTOM_BAR_ON_SCROLL, settings.fullHideBottomBarOnScroll)
             .putBoolean(KEY_AUTO_CHECK_UPDATES, settings.autoCheckUpdatesEnabled)
             .putString(KEY_EXTERNAL_APP_LINKS_MODE, settings.externalAppLinksMode.id)
+            .putBoolean(KEY_DE_AMP_ENABLED, settings.deAmpEnabled)
+            .putBoolean(KEY_PASSKEYS_ENABLED, settings.passkeysEnabled)
             .apply()
     }
 
@@ -202,5 +214,7 @@ class FocalSettingsStore internal constructor(
         private const val KEY_FULL_HIDE_BOTTOM_BAR_ON_SCROLL = "full_hide_bottom_bar_on_scroll"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates_enabled"
         private const val KEY_EXTERNAL_APP_LINKS_MODE = "external_app_links_mode"
+        private const val KEY_DE_AMP_ENABLED = "de_amp_enabled"
+        private const val KEY_PASSKEYS_ENABLED = "passkeys_enabled"
     }
 }

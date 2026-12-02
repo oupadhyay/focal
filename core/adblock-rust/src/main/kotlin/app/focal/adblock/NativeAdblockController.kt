@@ -36,6 +36,9 @@ class NativeAdblockController(
     private val _totalBlockedCount = MutableStateFlow(0L)
     override val totalBlockedCount: StateFlow<Long> = _totalBlockedCount.asStateFlow()
 
+    private val _filterRulesGeneration = MutableStateFlow(0L)
+    override val filterRulesGeneration: StateFlow<Long> = _filterRulesGeneration.asStateFlow()
+
     /** `true` when backed by the live native Rust engine (`libfocal_adblock.so`). */
     val isNativeEngineActive: Boolean
         get() = engineHandle.get() > 0L && !closed.get()
@@ -269,7 +272,11 @@ class NativeAdblockController(
         if (datBytes.isEmpty()) return false
         val handle = engineHandle.get()
         if (handle <= 0L || closed.get()) return false
-        return RustAdblockBridge.nativeLoadSerializedDat(handle, datBytes)
+        val loaded = RustAdblockBridge.nativeLoadSerializedDat(handle, datBytes)
+        if (loaded) {
+            _filterRulesGeneration.update { it + 1L }
+        }
+        return loaded
     }
 
     /**
@@ -287,7 +294,48 @@ class NativeAdblockController(
     fun loadCustomRules(rulesText: String, includeStarterRules: Boolean = true): Boolean {
         val handle = engineHandle.get()
         if (handle <= 0L || closed.get()) return false
-        return RustAdblockBridge.nativeLoadCustomRules(handle, rulesText, includeStarterRules)
+        val loaded = RustAdblockBridge.nativeLoadCustomRules(handle, rulesText, includeStarterRules)
+        if (loaded) {
+            _filterRulesGeneration.update { it + 1L }
+        }
+        return loaded
+    }
+
+    /**
+     * Compiles community/custom filter rules on [Dispatchers.IO] into the live native Rust engine,
+     * atomically persists the refreshed `.dat` binary cache for fast cold launches, and increments
+     * [filterRulesGeneration] so active WebViews flush stale cosmetic CSS caches immediately.
+     */
+    suspend fun reloadAndPersistCustomRules(
+        rulesText: String,
+        cacheFile: File,
+        includeStarterRules: Boolean = true,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (closed.get()) return@withContext false
+        cacheBootstrapMutex.withLock {
+            if (closed.get() || !RustAdblockBridge.ensureLibraryLoaded()) return@withLock false
+            var handle = engineHandle.get()
+            if (handle <= 0L) {
+                val created = RustAdblockBridge.nativeCreateEngine()
+                if (created <= 0L) return@withLock false
+                if (closed.get() || !engineHandle.compareAndSet(0L, created)) {
+                    RustAdblockBridge.nativeDestroyEngine(created)
+                    return@withLock false
+                }
+                handle = created
+            }
+            val loaded = RustAdblockBridge.nativeLoadCustomRules(handle, rulesText, includeStarterRules)
+            if (!loaded) return@withLock false
+
+            val serialized = RustAdblockBridge.nativeSerializeDat(handle)
+            if (serialized != null && serialized.isNotEmpty()) {
+                val targetFile = resolveVersionedCacheFile(cacheFile)
+                writeBytesAtomically(targetFile, serialized)
+                cleanupLegacyCacheFiles(cacheFile, targetFile)
+            }
+            _filterRulesGeneration.update { it + 1L }
+            true
+        }
     }
 
     private fun recordBlockedSubresource() {

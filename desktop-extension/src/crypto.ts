@@ -24,6 +24,11 @@ export const HKDF_SALT = "focal-sync-v1-salt";
 export const HKDF_INFO_ROOM_ID = "focal-room-id-v1";
 export const HKDF_INFO_AEAD_KEY = "focal-aead-key-v1";
 export const HKDF_INFO_SAS = "focal-sas-v1";
+export const HKDF_INFO_ROOM_AUTH_V2 = "focal-room-auth-v2";
+export const ROOM_AUTH_KEY_BYTE_LENGTH = 32;
+export const V2_ROOM_ID_DOMAIN_PREFIX = "focal-room-v2:";
+export const V2_WS_SUBPROTOCOL = "focal-sync-v2";
+export const V2_AUTH_NONCE_BYTE_LENGTH = 12;
 
 export const SAS_WORDS: readonly string[] = [
   "amber",
@@ -92,7 +97,7 @@ export const SAS_WORDS: readonly string[] = [
   "obsidian",
 ] as const;
 
-export type SpaceId = "personal" | "work" | "reading";
+export type SpaceId = string;
 
 export interface TabHandoffEvent {
   type: "tab_handoff";
@@ -131,6 +136,7 @@ export interface SpaceModel {
   id: SpaceId;
   label: string;
   bookmarks: SpaceBookmarkItem[];
+  ambientHex?: string;
 }
 
 export interface SpacesSnapshotEvent {
@@ -158,6 +164,8 @@ export interface DerivedFocalKeys {
   symKeyBytes: Uint8Array<ArrayBuffer>;
   sas: string;
   sasBytes: Uint8Array<ArrayBuffer>;
+  roomAuthKeyBytes: Uint8Array<ArrayBuffer>;
+  roomIdV2: string;
 }
 
 export interface ParsedPairingUri {
@@ -522,9 +530,196 @@ async function hkdfExpandBytes(
   return new Uint8Array(bits);
 }
 
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
 /**
- * Derives `roomId`, `symKey` (AES-256-GCM), and `sas` from a 32-byte secret
- * via RFC 5869 `HKDF-SHA256` with salt `"focal-sync-v1-salt"`.
+ * Pure FIPS 180-4 SHA-256 (synchronous so WebSocket v2 HMAC handshake requires zero async delay).
+ */
+export function sha256Sync(data: Uint8Array): Uint8Array<ArrayBuffer> {
+  const bitLenHi = Math.floor((data.byteLength * 8) / 0x100000000);
+  const bitLenLo = (data.byteLength * 8) >>> 0;
+  const paddedLen = Math.ceil((data.byteLength + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(data, 0);
+  buf[data.byteLength] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, bitLenHi, false);
+  view.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 =
+        ((w[i - 15]! >>> 7) | (w[i - 15]! << 25)) ^
+        ((w[i - 15]! >>> 18) | (w[i - 15]! << 14)) ^
+        (w[i - 15]! >>> 3);
+      const s1 =
+        ((w[i - 2]! >>> 17) | (w[i - 2]! << 15)) ^
+        ((w[i - 2]! >>> 19) | (w[i - 2]! << 13)) ^
+        (w[i - 2]! >>> 10);
+      w[i] = (w[i - 16]! + s0 + w[i - 7]! + s1) >>> 0;
+    }
+
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i]! + w[i]!) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+
+  const out = new Uint8Array(new ArrayBuffer(32));
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, h0, false); outView.setUint32(4, h1, false);
+  outView.setUint32(8, h2, false); outView.setUint32(12, h3, false);
+  outView.setUint32(16, h4, false); outView.setUint32(20, h5, false);
+  outView.setUint32(24, h6, false); outView.setUint32(28, h7, false);
+  return out;
+}
+
+/** Pure RFC 2104 HMAC-SHA256 matching Android `HmacSHA256` and Cloudflare WebCrypto byte-for-byte. */
+export function hmacSha256Sync(
+  key: Uint8Array,
+  message: Uint8Array
+): Uint8Array<ArrayBuffer> {
+  const blockSize = 64;
+  const k = key.byteLength > blockSize ? sha256Sync(key) : key;
+  const ipad = new Uint8Array(blockSize + message.byteLength);
+  const opad = new Uint8Array(blockSize + 32);
+  for (let i = 0; i < blockSize; i++) {
+    const kb = i < k.byteLength ? k[i]! : 0;
+    ipad[i] = kb ^ 0x36;
+    opad[i] = kb ^ 0x5c;
+  }
+  ipad.set(message, blockSize);
+  opad.set(sha256Sync(ipad), blockSize);
+  return sha256Sync(opad);
+}
+
+/**
+ * Self-certifying Sync Relay v2 room ID commitment:
+ * `hex(SHA-256("focal-room-v2:" || roomAuthKey))`.
+ */
+export function deriveV2RoomIdFromAuthKey(roomAuthKey: Uint8Array): string {
+  if (roomAuthKey.byteLength !== ROOM_AUTH_KEY_BYTE_LENGTH) {
+    throw new FocalCryptoError(
+      `roomAuthKey must be ${ROOM_AUTH_KEY_BYTE_LENGTH} bytes`
+    );
+  }
+  const prefix = encodeUtf8(V2_ROOM_ID_DOMAIN_PREFIX);
+  const combined = new Uint8Array(prefix.byteLength + roomAuthKey.byteLength);
+  combined.set(prefix, 0);
+  combined.set(roomAuthKey, prefix.byteLength);
+  return bytesToHex(sha256Sync(combined));
+}
+
+export function buildV2AuthCanonicalMessage(
+  kind: "WS" | "WAKEUP",
+  roomIdV2: string,
+  timestampSec: number,
+  nonce: string,
+  bodySha256Hex?: string
+): string {
+  if (kind === "WAKEUP") {
+    return `focal-relay-v2\nWAKEUP\n${roomIdV2}\n${timestampSec}\n${nonce}\n${bodySha256Hex ?? ""}`;
+  }
+  return `focal-relay-v2\nWS\n${roomIdV2}\n${timestampSec}\n${nonce}`;
+}
+
+export function createV2WebSocketAuthToken(
+  keys: DerivedFocalKeys,
+  timestampSec: number = Math.floor(Date.now() / 1000),
+  nonceOverride?: string
+): string {
+  let nonce = nonceOverride;
+  if (!nonce) {
+    const randomBytes = new Uint8Array(V2_AUTH_NONCE_BYTE_LENGTH);
+    globalThis.crypto.getRandomValues(randomBytes);
+    nonce = bytesToBase64Url(randomBytes);
+  }
+  const canonical = buildV2AuthCanonicalMessage(
+    "WS",
+    keys.roomIdV2,
+    timestampSec,
+    nonce
+  );
+  const mac = hmacSha256Sync(keys.roomAuthKeyBytes, encodeUtf8(canonical));
+  return `${timestampSec}.${nonce}.${bytesToBase64Url(mac)}`;
+}
+
+export function buildV2WebSocketProtocols(
+  keys: DerivedFocalKeys,
+  options?: { timestampSec?: number; nonceOverride?: string; includeKeyProof?: boolean }
+): string[] {
+  const token = createV2WebSocketAuthToken(
+    keys,
+    options?.timestampSec,
+    options?.nonceOverride
+  );
+  const protocols = [V2_WS_SUBPROTOCOL, `focal-auth.${token}`];
+  if (options?.includeKeyProof !== false && keys.roomAuthKeyBytes.byteLength === ROOM_AUTH_KEY_BYTE_LENGTH) {
+    protocols.push(`focal-key.${bytesToBase64Url(keys.roomAuthKeyBytes)}`);
+  }
+  return protocols;
+}
+
+export function createV2WakeupAuthToken(
+  keys: DerivedFocalKeys,
+  bodyBytes: Uint8Array,
+  timestampSec: number = Math.floor(Date.now() / 1000),
+  nonceOverride?: string
+): string {
+  let nonce = nonceOverride;
+  if (!nonce) {
+    const randomBytes = new Uint8Array(V2_AUTH_NONCE_BYTE_LENGTH);
+    globalThis.crypto.getRandomValues(randomBytes);
+    nonce = bytesToBase64Url(randomBytes);
+  }
+  const bodyHash = bytesToHex(sha256Sync(bodyBytes));
+  const canonical = buildV2AuthCanonicalMessage(
+    "WAKEUP",
+    keys.roomIdV2,
+    timestampSec,
+    nonce,
+    bodyHash
+  );
+  const mac = hmacSha256Sync(keys.roomAuthKeyBytes, encodeUtf8(canonical));
+  return `${timestampSec}.${nonce}.${bytesToBase64Url(mac)}`;
+}
+
+/**
+ * Derives `roomId`, `symKey` (AES-256-GCM), `sas`, `roomAuthKeyBytes`, and
+ * self-certifying `roomIdV2` from a 32-byte secret via RFC 5869 `HKDF-SHA256`
+ * with salt `"focal-sync-v1-salt"`.
  */
 export async function deriveFocalKeys(
   secret: Uint8Array
@@ -546,10 +741,11 @@ export async function deriveFocalKeys(
     ["deriveBits"]
   );
 
-  const [roomIdBytes, symKeyBytes, sasBytes] = await Promise.all([
+  const [roomIdBytes, symKeyBytes, sasBytes, roomAuthKeyBytes] = await Promise.all([
     hkdfExpandBytes(hkdfBaseKey, saltBytes, HKDF_INFO_ROOM_ID, ROOM_ID_BYTE_LENGTH),
     hkdfExpandBytes(hkdfBaseKey, saltBytes, HKDF_INFO_AEAD_KEY, SYM_KEY_BYTE_LENGTH),
     hkdfExpandBytes(hkdfBaseKey, saltBytes, HKDF_INFO_SAS, SAS_BYTE_LENGTH),
+    hkdfExpandBytes(hkdfBaseKey, saltBytes, HKDF_INFO_ROOM_AUTH_V2, ROOM_AUTH_KEY_BYTE_LENGTH),
   ]);
 
   const symKey = await globalThis.crypto.subtle.importKey(
@@ -567,6 +763,8 @@ export async function deriveFocalKeys(
     symKeyBytes,
     sas: formatSasBytes(sasBytes),
     sasBytes,
+    roomAuthKeyBytes,
+    roomIdV2: deriveV2RoomIdFromAuthKey(roomAuthKeyBytes),
   };
 }
 

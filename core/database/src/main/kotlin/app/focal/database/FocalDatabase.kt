@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         HistoryEntryEntity::class,
         DownloadRecordEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class FocalDatabase : RoomDatabase() {
@@ -134,6 +134,30 @@ abstract class FocalDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration adding live download progress/status tracking columns to
+         * `download_records` without losing existing download history.
+         */
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE download_records ADD COLUMN status TEXT NOT NULL DEFAULT 'COMPLETED'",
+                )
+                db.execSQL(
+                    "ALTER TABLE download_records ADD COLUMN bytesDownloaded INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE download_records ADD COLUMN totalBytes INTEGER NOT NULL DEFAULT -1",
+                )
+                db.execSQL(
+                    "ALTER TABLE download_records ADD COLUMN localUri TEXT",
+                )
+                db.execSQL(
+                    "ALTER TABLE download_records ADD COLUMN failureReason TEXT",
+                )
+            }
+        }
+
         @Volatile
         private var instance: FocalDatabase? = null
 
@@ -144,7 +168,13 @@ abstract class FocalDatabase : RoomDatabase() {
                     FocalDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                    )
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

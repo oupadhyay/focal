@@ -9,8 +9,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Rational
+import android.view.KeyEvent
 import android.view.WindowManager
+import android.widget.EditText
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.PredictiveBackHandler
@@ -19,23 +22,29 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -52,33 +61,39 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.focal.adblock.AdblockController
+import app.focal.adblock.AdblockFilterListManager
 import app.focal.ai.LocalSummarizer
 import app.focal.ai.cloud.CloudAiConnectionManager
 import app.focal.ai.cloud.CloudAiSettingsStore
 import app.focal.ai.cloud.CloudPageAssistant
-import app.focal.database.BookmarkEntity
+import app.focal.database.DownloadRecordEntity
+import app.focal.database.DownloadRecordStatus
 import app.focal.database.FocalDatabase
 import app.focal.database.OriginOverrideEntity
 import app.focal.database.TabMetadataEntity
-import app.focal.database.escapeSqlLikePattern
 import app.focal.design.AdaptiveGlassController
 import app.focal.design.ExternalAppLinksMode
 import app.focal.design.FocalAppearanceStore
 import app.focal.design.FocalBrowserSettings
+import app.focal.design.FocalGlyphs
 import app.focal.design.FocalMotion
 import app.focal.design.FocalSettingsStore
 import app.focal.design.FocalTheme
@@ -86,52 +101,45 @@ import app.focal.design.GestureLeaseController
 import app.focal.design.GestureLeaseOwner
 import app.focal.design.LocalGestureLeaseController
 import app.focal.design.ReaderPaperPalette
-import app.focal.design.shaders.LocalFocalBackdropLayer
 import app.focal.design.shaders.SmokedGlassBox
 import app.focal.engine.api.EngineSession
 import app.focal.engine.api.EngineSessionEvent
 import app.focal.engine.api.OriginOverrides
 import app.focal.engine.api.PageTranslationPhase
-import app.focal.engine.api.PageTranslationStatus
 import app.focal.engine.webview.OAuthUrlDetector
+import app.focal.engine.webview.PasskeySupportHelper
 import app.focal.feature.browser.BrowserViewportScreen
-import app.focal.feature.browser.LinkPeekSheet
 import app.focal.feature.browser.NetworkErrorRecoveryUi
-import app.focal.feature.browser.PageAssistantSheet
 import app.focal.feature.browser.PullToRefreshPhysics
 import app.focal.feature.browser.ScrollVelocityBarController
 import app.focal.feature.media.FocalMediaBridge
-import app.focal.feature.reader.GlobalSettingsSheet
-import app.focal.feature.reader.PageMenuAndSiteOverridesSheet
+import app.focal.feature.reader.AdblockFilterListUiItem
+import app.focal.feature.reader.AdblockFiltersUiState
 import app.focal.feature.reader.PageMenuTab
+import app.focal.feature.reader.PasskeyStatusUiInfo
 import app.focal.feature.reader.ReaderDefaultsStore
-import app.focal.feature.reader.ReaderModeView
 import app.focal.feature.reader.ReaderSitePreferencesResolver
 import app.focal.feature.reader.SettingsSubPage
-import app.focal.feature.reader.UpdateBannerState
 import app.focal.feature.search.DefaultSearchSquirclePins
 import app.focal.feature.search.QuickSquirclePin
-import app.focal.feature.search.SearchSheet
-import app.focal.feature.spaces.BookmarksSheet
-import app.focal.feature.spaces.BookmarksSheetUiState
-import app.focal.feature.spaces.DownloadsSheet
-import app.focal.feature.spaces.HistorySheet
-import app.focal.feature.tabs.TabSwitcherSheet
 import app.focal.sync.SyncRelaySessionManager
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class MainActivity : ComponentActivity() {
 
@@ -145,6 +153,12 @@ class MainActivity : ComponentActivity() {
 
     @Volatile
     internal var latestRegularTabsForStop: List<TabMetadataEntity> = emptyList()
+
+    @Volatile
+    private var hardwareKeyboardHandler: ((FocalKeyboardAction) -> Boolean)? = null
+
+    @Volatile
+    private var textInputSheetOpenForKeyboard: Boolean = false
 
     private val sessionVm: BrowserSessionViewModel by viewModels {
         BrowserSessionViewModel.factory(application as FocalApplication)
@@ -180,6 +194,7 @@ class MainActivity : ComponentActivity() {
                 activity = this,
                 sessionVm = sessionVm,
                 adblockController = focalApp.adblockController,
+                adblockFilterListManager = focalApp.adblockFilterListManager,
                 database = focalApp.database,
                 localSummarizer = focalApp.localSummarizer,
                 cloudAiStore = focalApp.cloudAiStore,
@@ -193,12 +208,34 @@ class MainActivity : ComponentActivity() {
                 pendingLaunchMode = pendingLaunchMode,
                 onLaunchModeConsumed = { pendingLaunchMode = null },
                 onEnterSystemPip = ::enterBrowserPipMode,
+                onRegisterHardwareKeyboardHandler = { handler ->
+                    hardwareKeyboardHandler = handler
+                },
+                onSyncKeyboardTextInputFocus = { isTextInputOpen ->
+                    textInputSheetOpenForKeyboard = isTextInputOpen
+                },
                 onSyncStopSecurityState = { biometricEnabled, regularTabs ->
                     biometricLockEnabledForStop = biometricEnabled
                     latestRegularTabsForStop = regularTabs
                 },
             )
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val focused = currentFocus
+        // WebView.onCheckIsTextEditor() always returns true even when reading an article, which
+        // would break Alt+Left/Right navigation, while Compose BasicTextField lives inside
+        // AndroidComposeView (onCheckIsTextEditor() == false). Track Compose text-entry surfaces explicitly.
+        val hasTextInputFocus = focused is EditText || textInputSheetOpenForKeyboard
+        val action = FocalKeyboardShortcuts.resolve(
+            event = event,
+            hasTextInputFocus = hasTextInputFocus,
+        )
+        if (action != null && hardwareKeyboardHandler?.invoke(action) == true) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onStart() {
@@ -264,6 +301,7 @@ private fun FocalRootCoordinator(
     activity: ComponentActivity,
     sessionVm: BrowserSessionViewModel,
     adblockController: AdblockController,
+    adblockFilterListManager: AdblockFilterListManager,
     database: FocalDatabase,
     localSummarizer: LocalSummarizer,
     cloudAiStore: CloudAiSettingsStore,
@@ -277,6 +315,8 @@ private fun FocalRootCoordinator(
     pendingLaunchMode: String?,
     onLaunchModeConsumed: () -> Unit,
     onEnterSystemPip: () -> Unit,
+    onRegisterHardwareKeyboardHandler: (((FocalKeyboardAction) -> Boolean)?) -> Unit,
+    onSyncKeyboardTextInputFocus: (Boolean) -> Unit,
     onSyncStopSecurityState: (biometricEnabled: Boolean, regularTabs: List<TabMetadataEntity>) -> Unit,
 ) {
     val context = LocalContext.current
@@ -303,18 +343,6 @@ private fun FocalRootCoordinator(
     val pendingPairingRequest by sessionVm.pendingPairingRequest.collectAsStateWithLifecycle()
     val lastClosedTab by sessionVm.lastClosedTab.collectAsStateWithLifecycle()
     val activeAutoReloadUiState by sessionVm.activeAutoReloadUiState.collectAsStateWithLifecycle()
-
-    // Protect Private Aperture from Android Recents snapshots & screen recording (Security P1-4)
-    DisposableEffect(activity, isPrivateAperture) {
-        if (isPrivateAperture) {
-            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
-            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-        onDispose {
-            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-    }
 
     // Room reactive streams wrapped in remember { ... } so recompositions never re-query SQLite
     val spaces by remember(database) {
@@ -372,6 +400,18 @@ private fun FocalRootCoordinator(
     }
 
     val activeSession: EngineSession? = selectedTabId?.let { liveSessions[it] }
+    // Protect Private Aperture from Android Recents snapshots & screen recording (Security P1-4 / P0 #4)
+    val shouldSecureWindow = isPrivateAperture || activeSession?.isPrivate == true
+    DisposableEffect(activity, shouldSecureWindow) {
+        if (shouldSecureWindow) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
     // Key state collection by sessionId so switching tabs never leaks the prior tab's state for 1 frame (P0-2)
     val activeSessionState = key(activeSession?.sessionId) {
         activeSession?.state?.collectAsStateWithLifecycle()?.value
@@ -391,6 +431,82 @@ private fun FocalRootCoordinator(
     }
     LaunchedEffect(browserSettings.globalPrivacyControlEnabled) {
         sessionVm.setGlobalPrivacyControl(browserSettings.globalPrivacyControlEnabled)
+    }
+    LaunchedEffect(browserSettings.deAmpEnabled) {
+        sessionVm.setDeAmpEnabled(browserSettings.deAmpEnabled)
+    }
+    LaunchedEffect(browserSettings.passkeysEnabled) {
+        sessionVm.setPasskeysEnabled(browserSettings.passkeysEnabled)
+    }
+
+    // Live system DownloadManager progress & completion monitor (zero idle battery drain)
+    val downloadProgressMonitor = remember(context, database, scope) {
+        DownloadProgressMonitor(
+            context = context,
+            downloadRecordDao = database.downloadRecordDao(),
+            scope = scope,
+        )
+    }
+    val activeHttpDownloadJobs = remember { ConcurrentHashMap<String, Job>() }
+    DisposableEffect(downloadProgressMonitor) {
+        downloadProgressMonitor.start()
+        onDispose {
+            downloadProgressMonitor.stop()
+            for ((_, job) in activeHttpDownloadJobs) {
+                job.cancel()
+            }
+            activeHttpDownloadJobs.clear()
+        }
+    }
+
+    // Community & custom Adblock Filter Lists state + Passkeys/WebAuthn diagnostics
+    val adblockFilterListsState by adblockFilterListManager.state.collectAsStateWithLifecycle()
+    var filterListStatusMessage by remember { mutableStateOf<String?>(null) }
+    val adblockFiltersUiState = remember(adblockFilterListsState, filterListStatusMessage) {
+        AdblockFiltersUiState(
+            lists = adblockFilterListsState.lists.map { entry ->
+                AdblockFilterListUiItem(
+                    id = entry.id,
+                    name = entry.name,
+                    url = entry.url,
+                    isBuiltIn = entry.isBuiltIn,
+                    enabled = entry.isEnabled,
+                    ruleCount = entry.ruleCount,
+                    lastUpdatedEpochMs = entry.lastUpdatedEpochMs,
+                    lastError = entry.lastError,
+                )
+            },
+            totalActiveRules = adblockFilterListsState.totalCustomRuleCount,
+            isRefreshing = adblockFilterListsState.isUpdating,
+            statusMessage = filterListStatusMessage ?: adblockFilterListsState.lastError,
+        )
+    }
+    val passkeyStatusUiInfo = remember(
+        context,
+        browserSettings.passkeysEnabled,
+        overlaySheet == ActiveOverlaySheet.GlobalSettings,
+    ) {
+        val snap = PasskeySupportHelper.inspectDiagnostics(
+            context = context,
+            passkeysEnabled = browserSettings.passkeysEnabled,
+        )
+        val detail = buildString {
+            append(if (snap.webViewSupportsWebAuthentication) "WebView WebAuthn supported" else "Update Android System WebView for WebAuthn")
+            append(" · ")
+            append(if (snap.supportsThirdPartyCredentialProviders) "Android 14+ providers enabled" else "API ${snap.apiLevel} Credential Manager")
+            append(" · ")
+            append(if (snap.autofillServiceEnabled) "Autofill active" else "No autofill provider selected")
+        }
+        PasskeyStatusUiInfo(
+            androidApiLevel = snap.apiLevel,
+            isAndroid14OrHigher = snap.supportsThirdPartyCredentialProviders,
+            webViewWebAuthnSupported = snap.webViewSupportsWebAuthentication,
+            isActiveForRegularTabs = browserSettings.passkeysEnabled && snap.webViewSupportsWebAuthentication,
+            hasSetOriginPermission = snap.supportsThirdPartyCredentialProviders,
+            autofillEnabled = snap.autofillServiceEnabled,
+            summaryLabel = snap.effectiveWebAuthnModeLabel,
+            detailLabel = detail,
+        )
     }
 
     // ViewModel-hosted in-app updater state (survives Activity recreation & unknown-sources permission flow, P1-5)
@@ -1328,49 +1444,118 @@ private fun FocalRootCoordinator(
                             isInProgress = true,
                         )
                     }
-                    scope.launch(Dispatchers.IO) {
-                        val outcome = BrowserDownloadManager.handleDownloadRequest(
-                            context = context,
-                            event = event,
-                            cookieProvider = { targetUrl -> session.getCookieHeader(targetUrl) },
-                            isPrivateSession = isPriv,
-                        )
-                        when (outcome) {
-                            is BrowserDownloadOutcome.Started -> {
-                                if (!isPriv) {
-                                    database.downloadRecordDao().upsert(outcome.record)
+                    val recordId = "dl-${UUID.randomUUID()}"
+                    val originDomain = runCatching {
+                        Uri.parse(event.url.trim()).host?.removePrefix("www.").orEmpty()
+                    }.getOrDefault("")
+                    val job = scope.launch(Dispatchers.IO) {
+                        try {
+                            val hasSessionCookies = !isInlineData && !session.getCookieHeader(event.url.trim()).isNullOrBlank()
+                            if (!isPriv && !isInlineData && hasSessionCookies) {
+                                database.downloadRecordDao().upsert(
+                                    DownloadRecordEntity(
+                                        id = recordId,
+                                        url = event.url.trim(),
+                                        fileName = initialName,
+                                        mimeType = event.mimeType,
+                                        originDomain = originDomain,
+                                        downloadManagerId = -1L,
+                                        createdAtEpochMs = System.currentTimeMillis(),
+                                        status = DownloadRecordStatus.RUNNING,
+                                        bytesDownloaded = 0L,
+                                        totalBytes = event.contentLength,
+                                    ),
+                                )
+                            }
+                            val outcome = BrowserDownloadManager.handleDownloadRequest(
+                                context = context,
+                                event = event,
+                                cookieProvider = { targetUrl -> session.getCookieHeader(targetUrl) },
+                                isPrivateSession = isPriv,
+                                recordId = recordId,
+                                onProgress = if (!isPriv && !isInlineData) {
+                                    { bytesDown, totalBytes ->
+                                        scope.launch(Dispatchers.IO) {
+                                            database.downloadRecordDao().updateRunningProgress(
+                                                id = recordId,
+                                                bytesDownloaded = bytesDown,
+                                                totalBytes = totalBytes,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                                isCancelled = { !coroutineContext.isActive },
+                            )
+                            when (outcome) {
+                                is BrowserDownloadOutcome.Started -> {
+                                    if (!isPriv) {
+                                        database.downloadRecordDao().upsert(outcome.record)
+                                        downloadProgressMonitor.notifyDownloadEnqueued()
+                                    }
+                                    withContext(Dispatchers.Main.immediate) {
+                                        downloadBannerNotice = DownloadBannerNotice(
+                                            fileName = outcome.record.fileName,
+                                            isCompleted = false,
+                                            isInProgress = false,
+                                        )
+                                    }
                                 }
-                                withContext(Dispatchers.Main.immediate) {
-                                    downloadBannerNotice = DownloadBannerNotice(
-                                        fileName = outcome.record.fileName,
-                                        isCompleted = false,
-                                        isInProgress = false,
+                                is BrowserDownloadOutcome.Completed -> {
+                                    if (!isPriv) {
+                                        database.downloadRecordDao().upsert(outcome.record)
+                                    }
+                                    withContext(Dispatchers.Main.immediate) {
+                                        downloadBannerNotice = DownloadBannerNotice(
+                                            fileName = outcome.record.fileName,
+                                            isCompleted = true,
+                                            isInProgress = false,
+                                            savedRecord = outcome.record,
+                                        )
+                                    }
+                                }
+                                is BrowserDownloadOutcome.Failed -> {
+                                    if (!isPriv && !isInlineData) {
+                                        database.downloadRecordDao().upsert(
+                                            DownloadRecordEntity(
+                                                id = recordId,
+                                                url = event.url.trim(),
+                                                fileName = outcome.fileName.orEmpty().ifBlank { initialName },
+                                                mimeType = event.mimeType,
+                                                originDomain = originDomain,
+                                                downloadManagerId = -1L,
+                                                createdAtEpochMs = System.currentTimeMillis(),
+                                                status = DownloadRecordStatus.FAILED,
+                                                failureReason = outcome.reason,
+                                            ),
+                                        )
+                                    }
+                                    withContext(Dispatchers.Main.immediate) {
+                                        downloadBannerNotice = DownloadBannerNotice(
+                                            fileName = outcome.fileName.orEmpty().ifBlank { initialName },
+                                            errorMessage = outcome.reason,
+                                        )
+                                    }
+                                }
+                            }
+                        } catch (ce: CancellationException) {
+                            if (!isPriv) {
+                                withContext(NonCancellable + Dispatchers.IO) {
+                                    database.downloadRecordDao().updateProgressAndStatus(
+                                        id = recordId,
+                                        status = DownloadRecordStatus.CANCELLED,
+                                        bytesDownloaded = 0L,
+                                        totalBytes = -1L,
                                     )
                                 }
                             }
-                            is BrowserDownloadOutcome.Completed -> {
-                                if (!isPriv) {
-                                    database.downloadRecordDao().upsert(outcome.record)
-                                }
-                                withContext(Dispatchers.Main.immediate) {
-                                    downloadBannerNotice = DownloadBannerNotice(
-                                        fileName = outcome.record.fileName,
-                                        isCompleted = true,
-                                        isInProgress = false,
-                                        savedRecord = outcome.record,
-                                    )
-                                }
-                            }
-                            is BrowserDownloadOutcome.Failed -> {
-                                withContext(Dispatchers.Main.immediate) {
-                                    downloadBannerNotice = DownloadBannerNotice(
-                                        fileName = outcome.fileName.orEmpty().ifBlank { initialName },
-                                        errorMessage = outcome.reason,
-                                    )
-                                }
-                            }
+                            throw ce
+                        } finally {
+                            activeHttpDownloadJobs.remove(recordId)
                         }
                     }
+                    activeHttpDownloadJobs[recordId] = job
                 }
                 is EngineSessionEvent.InlineDownloadReady -> {
                     val isPriv = session.isPrivate || latestIsPrivateAperture
@@ -1583,6 +1768,7 @@ private fun FocalRootCoordinator(
                 is BrowserDownloadOutcome.Started -> {
                     if (!isPriv) {
                         database.downloadRecordDao().upsert(outcome.record)
+                        downloadProgressMonitor.notifyDownloadEnqueued()
                     }
                     withContext(Dispatchers.Main.immediate) {
                         downloadBannerNotice = DownloadBannerNotice(
@@ -1615,802 +1801,544 @@ private fun FocalRootCoordinator(
         }
     }
 
+    val cancelDownloadRecord: (DownloadRecordEntity) -> Unit = { record ->
+        activeHttpDownloadJobs.remove(record.id)?.cancel()
+        if (record.downloadManagerId >= 0L) {
+            BrowserDownloadManager.cancelSystemDownload(context, record.downloadManagerId)
+        }
+        scope.launch(Dispatchers.IO) {
+            database.downloadRecordDao().updateProgressAndStatus(
+                id = record.id,
+                status = DownloadRecordStatus.CANCELLED,
+                bytesDownloaded = record.bytesDownloaded,
+                totalBytes = record.totalBytes,
+            )
+        }
+    }
+
+    val retryDownloadRecord: (DownloadRecordEntity) -> Unit = { record ->
+        val rawUrl = record.url.trim()
+        if (rawUrl.startsWith("https://", ignoreCase = true) || rawUrl.startsWith("http://", ignoreCase = true)) {
+            val recordId = record.id
+            downloadBannerNotice = DownloadBannerNotice(
+                fileName = record.fileName.ifBlank { "file" },
+                isInProgress = true,
+            )
+            val job = scope.launch(Dispatchers.IO) {
+                try {
+                    database.downloadRecordDao().upsert(
+                        record.copy(
+                            status = DownloadRecordStatus.RUNNING,
+                            bytesDownloaded = 0L,
+                            totalBytes = -1L,
+                            failureReason = "",
+                            createdAtEpochMs = System.currentTimeMillis(),
+                        ),
+                    )
+                    // Privacy P0 #5: Room download records are strictly non-private; NEVER read
+                    // cookies from an active Private Aperture EngineSession when retrying them.
+                    val regularCookieProvider: (String) -> String? = { targetUrl ->
+                        runCatching {
+                            android.webkit.CookieManager.getInstance().getCookie(targetUrl)
+                        }.getOrNull()?.takeIf { it.isNotBlank() }
+                    }
+                    val outcome = BrowserDownloadManager.handleDownloadRequest(
+                        context = context,
+                        event = EngineSessionEvent.DownloadRequested(
+                            url = rawUrl,
+                            mimeType = record.mimeType,
+                            suggestedFileName = record.fileName.takeIf { it.isNotBlank() },
+                            contentLength = -1L,
+                        ),
+                        cookieProvider = regularCookieProvider,
+                        isPrivateSession = false,
+                        recordId = recordId,
+                        onProgress = { bytesDown, totalBytes ->
+                            scope.launch(Dispatchers.IO) {
+                                database.downloadRecordDao().updateRunningProgress(
+                                    id = recordId,
+                                    bytesDownloaded = bytesDown,
+                                    totalBytes = totalBytes,
+                                )
+                            }
+                        },
+                        isCancelled = { !coroutineContext.isActive },
+                    )
+                    when (outcome) {
+                        is BrowserDownloadOutcome.Started -> {
+                            database.downloadRecordDao().upsert(outcome.record)
+                            downloadProgressMonitor.notifyDownloadEnqueued()
+                            withContext(Dispatchers.Main.immediate) {
+                                downloadBannerNotice = DownloadBannerNotice(
+                                    fileName = outcome.record.fileName,
+                                    isCompleted = false,
+                                )
+                            }
+                        }
+                        is BrowserDownloadOutcome.Completed -> {
+                            database.downloadRecordDao().upsert(outcome.record)
+                            withContext(Dispatchers.Main.immediate) {
+                                downloadBannerNotice = DownloadBannerNotice(
+                                    fileName = outcome.record.fileName,
+                                    isCompleted = true,
+                                    savedRecord = outcome.record,
+                                )
+                            }
+                        }
+                        is BrowserDownloadOutcome.Failed -> {
+                            database.downloadRecordDao().upsert(
+                                record.copy(
+                                    status = DownloadRecordStatus.FAILED,
+                                    failureReason = outcome.reason,
+                                ),
+                            )
+                            withContext(Dispatchers.Main.immediate) {
+                                downloadBannerNotice = DownloadBannerNotice(
+                                    fileName = outcome.fileName.orEmpty().ifBlank { record.fileName },
+                                    errorMessage = outcome.reason,
+                                )
+                            }
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        database.downloadRecordDao().updateProgressAndStatus(
+                            id = recordId,
+                            status = DownloadRecordStatus.CANCELLED,
+                            bytesDownloaded = 0L,
+                            totalBytes = -1L,
+                        )
+                    }
+                    throw ce
+                } finally {
+                    activeHttpDownloadJobs.remove(recordId)
+                }
+            }
+            activeHttpDownloadJobs[recordId] = job
+        }
+    }
+
+    val printOrSavePdfActivePage: () -> Unit = {
+        val session = activeSession
+        if (session != null) {
+            val title = session.state.value.title.ifBlank { session.state.value.domain }
+            val started = BrowserPageExportManager.printOrSavePdf(
+                activity = activity,
+                session = session,
+                pageTitle = title,
+            )
+            if (!started) {
+                downloadBannerNotice = DownloadBannerNotice(
+                    fileName = "Save as PDF",
+                    errorMessage = "Print service unavailable on this device",
+                )
+            }
+        }
+    }
+
+    val captureFullPageScreenshotActivePage: () -> Unit = {
+        val session = activeSession
+        if (session != null) {
+            val title = session.state.value.title.ifBlank { session.state.value.domain }
+            val originDomain = session.state.value.domain
+            val isPriv = session.isPrivate || isPrivateAperture
+            downloadBannerNotice = DownloadBannerNotice(
+                fileName = "Full-page screenshot",
+                isInProgress = true,
+            )
+            session.captureFullPageScreenshot { stitchedBitmap ->
+                if (stitchedBitmap == null) {
+                    downloadBannerNotice = DownloadBannerNotice(
+                        fileName = "Full-page screenshot",
+                        errorMessage = "Could not capture full page",
+                    )
+                } else if (!scope.isActive) {
+                    runCatching { if (!stitchedBitmap.isRecycled) stitchedBitmap.recycle() }
+                } else {
+                    scope.launch {
+                        val saved = BrowserPageExportManager.saveFullPageScreenshot(
+                            context = context,
+                            bitmap = stitchedBitmap,
+                            pageTitle = title,
+                        )
+                        if (saved == null) {
+                            downloadBannerNotice = DownloadBannerNotice(
+                                fileName = "Full-page screenshot",
+                                errorMessage = "Could not save screenshot to Pictures/Focal",
+                            )
+                        } else {
+                            val record = DownloadRecordEntity(
+                                id = "shot-${UUID.randomUUID()}",
+                                url = saved.contentUri,
+                                fileName = saved.displayName,
+                                mimeType = "image/png",
+                                originDomain = originDomain,
+                                downloadManagerId = -1L,
+                                createdAtEpochMs = System.currentTimeMillis(),
+                                status = DownloadRecordStatus.COMPLETED,
+                                bytesDownloaded = saved.byteCount,
+                                totalBytes = saved.byteCount,
+                                localUri = saved.contentUri,
+                            )
+                            if (!isPriv) {
+                                withContext(Dispatchers.IO) {
+                                    database.downloadRecordDao().upsert(record)
+                                }
+                            }
+                            downloadBannerNotice = DownloadBannerNotice(
+                                fileName = saved.displayName,
+                                isCompleted = true,
+                                savedRecord = record,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val openPasskeySystemSettings: () -> Unit = {
+        val opened = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching {
+                activity.startActivity(Intent(Settings.ACTION_CREDENTIAL_PROVIDER))
+                true
+            }.getOrDefault(false) || runCatching {
+                activity.startActivity(
+                    Intent(Settings.ACTION_CREDENTIAL_PROVIDER).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                    },
+                )
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!opened) {
+            runCatching {
+                activity.startActivity(Intent(Settings.ACTION_SYNC_SETTINGS))
+            }.onFailure {
+                runCatching { activity.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            }
+        }
+    }
+
+    var sidebarCollapsed by remember { mutableStateOf(false) }
+
+    // Register hardware keyboard shortcut dispatcher for physical/foldable/tablet keyboards
+    val latestKeyboardHandler = rememberUpdatedState<(FocalKeyboardAction) -> Boolean> { action ->
+        when (action) {
+            FocalKeyboardAction.FocusSearch -> {
+                sessionVm.openSearchSheet(forNewTab = false)
+                true
+            }
+            FocalKeyboardAction.NewTab -> {
+                sessionVm.openSearchSheet(forNewTab = true, privateMode = false)
+                true
+            }
+            FocalKeyboardAction.NewPrivateTab -> {
+                requestPrivateAperture(true) {
+                    sessionVm.openSearchSheet(forNewTab = true, privateMode = true)
+                }
+                true
+            }
+            FocalKeyboardAction.CloseCurrentTab -> {
+                val closingId = selectedTabId
+                if (closingId != null) {
+                    sessionVm.closeTab(closingId, immutableActiveTabs)
+                    true
+                } else {
+                    false
+                }
+            }
+            FocalKeyboardAction.UndoCloseTab -> {
+                val closed = lastClosedTab
+                if (closed != null) {
+                    if (closed.isPrivate) {
+                        requestPrivateAperture(true) { sessionVm.undoCloseTab() }
+                    } else {
+                        sessionVm.undoCloseTab()
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            FocalKeyboardAction.FindInPage -> {
+                if (activeSession != null) {
+                    sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                    isFindInPageOpen = true
+                    true
+                } else {
+                    false
+                }
+            }
+            FocalKeyboardAction.Reload -> {
+                if (activeSession != null) {
+                    sessionVm.reloadActiveTab()
+                    true
+                } else {
+                    false
+                }
+            }
+            FocalKeyboardAction.NextTab -> {
+                sessionVm.stepToAdjacentTab(+1, immutableActiveTabs)
+                true
+            }
+            FocalKeyboardAction.PreviousTab -> {
+                sessionVm.stepToAdjacentTab(-1, immutableActiveTabs)
+                true
+            }
+            FocalKeyboardAction.NavigateBack -> {
+                if (activeSessionState?.canGoBack == true) {
+                    activeSession?.goBack()
+                    true
+                } else {
+                    false
+                }
+            }
+            FocalKeyboardAction.NavigateForward -> {
+                if (activeSessionState?.canGoForward == true) {
+                    activeSession?.goForward()
+                    true
+                } else {
+                    false
+                }
+            }
+            is FocalKeyboardAction.SelectTabAtIndex -> {
+                val tabs = if (isPrivateAperture) privateTabs else immutableActiveTabs
+                val target = if (action.index < 0) {
+                    tabs.lastOrNull()
+                } else {
+                    tabs.getOrNull(action.index)
+                }
+                if (target != null) {
+                    sessionVm.selectTab(target.id, immutableActiveTabs)
+                    true
+                } else {
+                    false
+                }
+            }
+            FocalKeyboardAction.OpenBookmarks -> {
+                bookmarksOpenedFromSwitcher = false
+                sessionVm.setOverlaySheet(ActiveOverlaySheet.Bookmarks)
+                true
+            }
+            FocalKeyboardAction.OpenHistory -> {
+                sessionVm.setOverlaySheet(ActiveOverlaySheet.History)
+                true
+            }
+            FocalKeyboardAction.OpenDownloads -> {
+                sessionVm.setOverlaySheet(ActiveOverlaySheet.Downloads)
+                true
+            }
+            FocalKeyboardAction.PrintOrSavePdf -> {
+                if (activeSession != null) {
+                    printOrSavePdfActivePage()
+                    true
+                } else {
+                    false
+                }
+            }
+            FocalKeyboardAction.OpenSettings -> {
+                openGlobalSettings(SettingsSubPage.Root)
+                true
+            }
+            FocalKeyboardAction.ToggleSidebar -> {
+                sidebarCollapsed = !sidebarCollapsed
+                true
+            }
+            FocalKeyboardAction.DismissOrStop -> {
+                when {
+                    pendingPairingRequest != null -> {
+                        sessionVm.dismissPendingPairing()
+                        true
+                    }
+                    pendingSitePermission != null -> {
+                        resolvePendingSitePermission(false)
+                        true
+                    }
+                    pendingExternalAppPrompt != null -> {
+                        pendingExternalAppPrompt = null
+                        true
+                    }
+                    isFindInPageOpen -> {
+                        isFindInPageOpen = false
+                        activeSession?.clearFindInPage()
+                        true
+                    }
+                    overlaySheet == ActiveOverlaySheet.GlobalSettings && settingsSubPage.parent != null -> {
+                        settingsSubPage = settingsSubPage.parent ?: SettingsSubPage.Root
+                        true
+                    }
+                    overlaySheet == ActiveOverlaySheet.PageMenu && pageMenuTab != PageMenuTab.MENU -> {
+                        pageMenuTab = PageMenuTab.MENU
+                        true
+                    }
+                    overlaySheet == ActiveOverlaySheet.PinchSummary && assistantUiState.isCollapsedForCitation -> {
+                        assistantController.restoreFromCitation()
+                        true
+                    }
+                    overlaySheet == ActiveOverlaySheet.TabSwitcher -> {
+                        sessionVm.dismissTabSwitcher(immutableActiveTabs)
+                        true
+                    }
+                    overlaySheet != ActiveOverlaySheet.None -> {
+                        if (overlaySheet == ActiveOverlaySheet.PinchSummary) {
+                            cancelActiveSummarization()
+                            pinchProgressState.floatValue = 0f
+                        }
+                        if (overlaySheet is ActiveOverlaySheet.Reader) {
+                            activeSessionState?.url?.takeIf { it.isNotBlank() }?.let { url ->
+                                dismissedAutoReaderUrls = dismissedAutoReaderUrls + url
+                            }
+                        }
+                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                        true
+                    }
+                    activeSessionState?.isElementZapperActive == true -> {
+                        activeSession?.setElementZapperActive(false)
+                        true
+                    }
+                    activeSessionState?.isLoading == true -> {
+                        activeSession?.stopLoading()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+    }
+    LaunchedEffect(overlaySheet, isFindInPageOpen) {
+        val textEntryActive = isFindInPageOpen ||
+            overlaySheet == ActiveOverlaySheet.Search ||
+            overlaySheet == ActiveOverlaySheet.GlobalSettings ||
+            overlaySheet == ActiveOverlaySheet.History ||
+            overlaySheet == ActiveOverlaySheet.Bookmarks ||
+            overlaySheet == ActiveOverlaySheet.PinchSummary
+        onSyncKeyboardTextInputFocus(textEntryActive)
+    }
+    DisposableEffect(Unit) {
+        onRegisterHardwareKeyboardHandler { action -> latestKeyboardHandler.value(action) }
+        onDispose {
+            onRegisterHardwareKeyboardHandler(null)
+            onSyncKeyboardTextInputFocus(false)
+        }
+    }
+
     FocalTheme(
         darkGlass = appDarkUi,
         isPrivateAperture = isPrivateAperture,
     ) {
         CompositionLocalProvider(LocalGestureLeaseController provides gestureLeaseController) {
-            Box(modifier = Modifier.fillMaxSize()) {
-            BrowserViewportScreen(
-                activeSession = activeSession,
-                tabCount = displayedTabCount,
-                isPrivateAperture = isPrivateAperture,
-                adaptiveBottomBarDarkGlass = glassState.isDarkGlass,
-                isOverlaySheetOpen = overlaySheet != ActiveOverlaySheet.None,
-                isInPictureInPictureMode = isInPictureInPictureMode,
-                backdropGraphicsLayer = viewportBackdropLayer,
-                continuityHandoff = syncUiState.incomingHandoff,
-                mediaMiniPlayerInfo = dockMediaState?.media,
-                isMediaMiniPlayerSuppressed = mediaBridgeState != null && dockMediaState == null,
-                isMediaFromBackgroundTab = dockMediaState != null && dockMediaState?.sessionTabId != selectedTabId,
-                pinchProgressState = pinchProgressState,
-                pinchCenterYState = pinchCenterYState,
-                predictiveBackProgressState = predictiveBackProgressState,
-                bottomBarScrollHideFraction = bottomBarScrollHideState,
-                onOpenSearchSheet = {
-                    sessionVm.openSearchSheet(forNewTab = false)
-                },
-                onOpenTabSwitcher = {
-                    sessionVm.openTabSwitcher()
-                },
-                onCloseCurrentTab = {
-                    val closingId = selectedTabId
-                    if (closingId != null) {
-                        sessionVm.closeTab(closingId, immutableActiveTabs)
-                    }
-                },
-                onOpenNewPrivateTab = {
-                    requestPrivateAperture(true) {
-                        sessionVm.openSearchSheet(forNewTab = true, privateMode = true)
-                    }
-                },
-                onStepToAdjacentTab = { delta ->
-                    sessionVm.stepToAdjacentTab(delta, immutableActiveTabs)
-                },
-                onOpenPageMenu = {
-                    sessionVm.setOverlaySheet(ActiveOverlaySheet.PageMenu)
-                },
-                onOpenReaderMode = {
-                    activeSession?.extractReadableArticle { doc ->
-                        sessionVm.setOverlaySheet(ActiveOverlaySheet.Reader(doc))
-                    }
-                },
-                onTranslatePage = translateActivePage,
-                onPinchSnapSummarize = {
-                    triggerSummarizeActivePage(true)
-                },
-                onPinchSnapCancelled = {
-                    scope.launch {
-                        Animatable(pinchProgressState.floatValue).animateTo(
-                            targetValue = 0f,
-                            animationSpec = FocalMotion.pinchSnapSpring(),
-                        ) {
-                            pinchProgressState.floatValue = value
-                        }
-                    }
-                },
-                onOpenContinuityHandoff = { handoff ->
-                    syncManager.dismissIncomingHandoff()
-                    sessionVm.openUrlInTab(
-                        url = handoff.url,
-                        privateMode = isPrivateAperture,
-                        openInBackground = false,
-                        forceNewTab = false,
-                    )
-                },
-                onToggleMediaPlayPause = { play ->
-                    FocalMediaBridge.dispatchTogglePlayPause(
-                        play = play,
-                        targetTabId = dockMediaState?.sessionTabId,
-                    )
-                },
-                onCycleMediaPlaybackRate = { rate ->
-                    FocalMediaBridge.dispatchPlaybackRate(
-                        rate = rate,
-                        targetTabId = dockMediaState?.sessionTabId,
-                    )
-                },
-                onEnterPictureInPicture = {
-                    FocalMediaBridge.dispatchRequestPip(targetTabId = dockMediaState?.sessionTabId)
-                    onEnterSystemPip()
-                },
-                onFocusMediaTab = dockMediaState
-                    ?.takeIf { it.sessionTabId != selectedTabId }
-                    ?.let { mediaTarget ->
-                        {
-                            if (mediaTarget.isPrivate) {
-                                requestPrivateAperture(true) {
-                                    sessionVm.selectTab(mediaTarget.sessionTabId, allActiveTabs)
-                                }
-                            } else {
-                                sessionVm.selectTab(mediaTarget.sessionTabId, allActiveTabs)
-                            }
-                        }
-                    },
-                onDismissMediaMiniPlayer = {
-                    FocalMediaBridge.dismissMiniPlayer(dockMediaState?.sessionTabId)
-                },
-                fullHideBottomBarOnScroll = browserSettings.fullHideBottomBarOnScroll,
-                isBottomBarHidden = bottomBarHiddenTarget,
-                adaptiveSurfaceColor = glassState.sampledSurfaceArgb?.let(::Color),
-                isFindInPageOpen = isFindInPageOpen,
-                onFindQueryChange = { query ->
-                    activeSession?.findInPage(query)
-                },
-                onFindNext = { forward ->
-                    activeSession?.findNext(forward)
-                },
-                onCloseFindInPage = {
-                    isFindInPageOpen = false
-                    activeSession?.clearFindInPage()
-                },
-                onExitElementZapper = {
-                    activeSession?.setElementZapperActive(false)
-                },
-                onBottomChromeInsetChanged = { insetPx ->
-                    activeSession?.setBottomChromeInsetPx(insetPx)
-                },
-                historyBackPreview = historyBackPreview,
-                predictiveBackSwipeEdgeState = predictiveBackSwipeEdgeState,
-                pullToRefreshProgressState = pullToRefreshProgressState,
-                isPullRefreshing = isPullRefreshing,
-                openInAppLabel = currentPageExternalApp?.pillLabel,
-                onOpenInApp = {
-                    currentPageExternalApp?.let(openResolvedAppFromUserAction)
-                },
-                errorRecovery = activeErrorRecovery,
-                onRetryFailedLoad = { sessionVm.reloadActiveTab() },
-                onCancelAutoReload = { sessionVm.cancelActiveAutoReload() },
-                onErrorGoBack = { activeSession?.goBack() },
-            )
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val windowPosture = rememberFocalWindowPosture(
+                    activity = activity,
+                    windowWidthDp = maxWidth.value,
+                    windowHeightDp = maxHeight.value,
+                )
+                val showSidebar = windowPosture.showAdaptiveSidebar && !isInPictureInPictureMode
+                val displayedSidebarTabs = if (isPrivateAperture) privateTabs else immutableActiveTabs
 
-            // Active Floating Sheet Layer (suppressed during PiP; coupled 1:1 with Predictive Back)
-            if (!isInPictureInPictureMode) {
-                // Scrim-backed modal sheets sit over a 52% dimmed backdrop where smokedGlassSurface
-                // matches visually without forcing an offscreen 28.dp full-viewport blur pass on cold start.
-                CompositionLocalProvider(LocalFocalBackdropLayer provides null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val backP = predictiveBackProgressState.floatValue
-                                if (backP > 0f) {
-                                    val edgeSign = if (predictiveBackSwipeEdgeState.intValue == 0) 1f else -1f
-                                    scaleX = 1f - backP * 0.08f
-                                    scaleY = 1f - backP * 0.08f
-                                    translationX = edgeSign * backP * 24.dp.toPx()
-                                    translationY = backP * 12.dp.toPx()
-                                    alpha = 1f - backP * 0.25f
-                                } else {
-                                    scaleX = 1f
-                                    scaleY = 1f
-                                    translationX = 0f
-                                    translationY = 0f
-                                    alpha = 1f
-                                }
-                            },
-                    ) {
-                        var hasLeftInitialSearch by remember { mutableStateOf(overlaySheet != ActiveOverlaySheet.Search) }
-                        LaunchedEffect(overlaySheet) {
-                            if (overlaySheet != ActiveOverlaySheet.Search) {
-                                hasLeftInitialSearch = true
-                            }
-                        }
-                        AnimatedContent(
-                            targetState = overlaySheet,
-                            contentKey = { sheet ->
-                                when (sheet) {
-                                    is ActiveOverlaySheet.Reader -> "reader:${sheet.document.url}"
-                                    is ActiveOverlaySheet.LinkPeek -> "link:${sheet.rawUrl}:${sheet.imageUrl.orEmpty()}"
-                                    else -> sheet::class.simpleName.orEmpty()
-                                }
-                            },
-                            transitionSpec = {
-                                val enteringFullScreen = targetState == ActiveOverlaySheet.TabSwitcher ||
-                                    targetState is ActiveOverlaySheet.Reader
-                                val exitingFullScreen = initialState == ActiveOverlaySheet.TabSwitcher ||
-                                    initialState is ActiveOverlaySheet.Reader
-                                val enter = when {
-                                    targetState == ActiveOverlaySheet.None -> fadeIn(animationSpec = tween(1))
-                                    enteringFullScreen && initialState == ActiveOverlaySheet.None -> {
-                                        fadeIn(
-                                            animationSpec = tween(165, easing = FastOutSlowInEasing),
-                                        ) + scaleIn(
-                                            initialScale = 0.98f,
-                                            animationSpec = FocalMotion.spacesSheetSpring(),
-                                        )
-                                    }
-                                    else -> fadeIn(animationSpec = tween(155, easing = FastOutSlowInEasing))
-                                }
-                                val exit = when {
-                                    initialState == ActiveOverlaySheet.None -> fadeOut(animationSpec = tween(1))
-                                    exitingFullScreen && targetState == ActiveOverlaySheet.None -> {
-                                        fadeOut(
-                                            animationSpec = tween(130, easing = FastOutSlowInEasing),
-                                        ) + scaleOut(
-                                            targetScale = 0.985f,
-                                            animationSpec = tween(130, easing = FastOutSlowInEasing),
-                                        )
-                                    }
-                                    else -> fadeOut(animationSpec = tween(120, easing = FastOutSlowInEasing))
-                                }
-                                (enter togetherWith exit).using(SizeTransform(clip = false))
-                            },
-                            label = "FocalActiveOverlaySheet",
-                        ) { currentOverlay ->
-                        when (currentOverlay) {
-                            ActiveOverlaySheet.None -> Unit
-
-                            ActiveOverlaySheet.Search -> {
-                                val searchHistory by remember(database, isPrivateAperture) {
-                                    if (isPrivateAperture) {
-                                        flowOf(emptyList())
-                                    } else {
-                                        database.historyDao().observeRecentHistory(limit = 200)
-                                    }
-                                }.collectAsStateWithLifecycle(initialValue = emptyList())
-                                val immutableSearchHistory = remember(searchHistory) {
-                                    searchHistory.toImmutableList()
-                                }
-                                val prefillQuery = if (
-                                    pendingNewTabInSearch ||
-                                    activeSession?.isPrivate != isPrivateAperture
-                                ) {
-                                    ""
-                                } else {
-                                    activeSessionState?.url?.takeIf { it != "about:blank" }.orEmpty()
-                                }
-                                SearchSheet(
-                                    initialQuery = prefillQuery,
-                                    isPrivateAperture = isPrivateAperture,
-                                    pins = searchPins,
-                                    continuityHandoff = syncUiState.incomingHandoff,
-                                    onTogglePrivateAperture = { priv ->
-                                        requestPrivateAperture(priv) {
-                                            sessionVm.setPrivateAperture(priv)
-                                        }
-                                    },
-                                    onNavigateToUrl = { targetUrl, priv ->
-                                        sessionVm.openUrlInTab(
-                                            url = targetUrl,
-                                            privateMode = priv,
-                                            openInBackground = false,
-                                        )
-                                    },
-                                    onDismiss = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                    animateEntrance = hasLeftInitialSearch,
-                                    openTabs = if (isPrivateAperture) privateTabs else immutableAllActiveTabs,
-                                    bookmarks = immutableAllBookmarks,
-                                    historyEntries = immutableSearchHistory,
-                                    spaces = immutableSpaces,
-                                    browserSettings = browserSettings,
-                                    onSwitchToTab = { tabId ->
-                                        sessionVm.selectTab(tabId, allActiveTabs)
-                                    },
-                                    onSelectSearchEngine = { preset ->
-                                        updateBrowserSettings(browserSettings.copy(searchEngine = preset))
-                                    },
-                                    onOpenGlobalSettings = {
-                                        openGlobalSettings(SettingsSubPage.Root)
-                                    },
-                                )
-                            }
-
-                            ActiveOverlaySheet.Bookmarks -> {
-                                val bookmarksUiState = remember(
-                                    immutableSpaces,
-                                    activeSpaceId,
-                                    immutableAllBookmarks,
-                                    syncUiState,
-                                ) {
-                                    BookmarksSheetUiState(
-                                        spaces = immutableSpaces,
-                                        activeSpaceId = activeSpaceId,
-                                        allBookmarks = immutableAllBookmarks,
-                                        syncState = syncUiState,
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        if (showSidebar) {
+                            FocalAdaptiveSidebar(
+                                spaces = immutableSpaces,
+                                activeSpaceId = activeSpaceId,
+                                tabCountBySpace = tabCountBySpace,
+                                displayedTabs = displayedSidebarTabs,
+                                selectedTabId = selectedTabId,
+                                isPrivateAperture = isPrivateAperture,
+                                privateTabCount = privateTabs.size,
+                                collapsed = sidebarCollapsed,
+                                expandedWidthDp = windowPosture.expandedSidebarWidthDp.dp,
+                                collapsedWidthDp = windowPosture.collapsedSidebarWidthDp.dp,
+                                onToggleCollapsed = { sidebarCollapsed = !sidebarCollapsed },
+                                onOpenSearch = { sessionVm.openSearchSheet(forNewTab = false) },
+                                onNewTab = {
+                                    sessionVm.openSearchSheet(
+                                        forNewTab = true,
+                                        privateMode = isPrivateAperture,
                                     )
-                                }
-                                BookmarksSheet(
-                                    uiState = bookmarksUiState,
-                                    onOpenUrl = { url ->
-                                        val openInNewTab = bookmarksOpenedFromSwitcher
-                                        bookmarksOpenedFromSwitcher = false
-                                        sessionVm.openUrlInTab(
-                                            url = url,
-                                            privateMode = isPrivateAperture,
-                                            openInBackground = false,
-                                            forceNewTab = openInNewTab,
-                                        )
-                                    },
-                                    onDeleteBookmark = { bookmarkId ->
-                                        scope.launch(Dispatchers.IO) {
-                                            database.bookmarkDao().deleteBookmark(bookmarkId)
-                                        }
-                                    },
-                                    onCreateFolder = { spaceId, folderName ->
-                                        val now = System.currentTimeMillis()
-                                        scope.launch(Dispatchers.IO) {
-                                            database.bookmarkDao().upsertBookmark(
-                                                BookmarkEntity(
-                                                    id = "folder-${UUID.randomUUID()}",
-                                                    spaceId = spaceId,
-                                                    isFolder = true,
-                                                    title = folderName,
-                                                    subtitle = "Empty folder",
-                                                    createdAtEpochMs = now,
-                                                    updatedAtEpochMs = now,
-                                                ),
-                                            )
-                                        }
-                                    },
-                                    onStartE2eePairing = {
-                                        sessionVm.startBootstrapPairing()
-                                    },
-                                    onDismiss = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                )
-                            }
-
-                            ActiveOverlaySheet.TabSwitcher -> {
-                                // Collect tabPreviews strictly inside TabSwitcher so thumbnail captures never recompose root (Perf P1-10)
-                                val tabPreviews by sessionVm.tabPreviews.collectAsStateWithLifecycle()
-                                val immutableTabPreviews = remember(tabPreviews) { tabPreviews.toImmutableMap() }
-                                val archivedTabs by remember(database) {
-                                    val retentionStart = System.currentTimeMillis() - TabMetadataEntity.ARCHIVE_RETENTION_MS
-                                    database.tabMetadataDao().observeArchivedTabs(retentionStart)
-                                }.collectAsStateWithLifecycle(initialValue = emptyList())
-                                val immutableArchivedTabs = remember(archivedTabs) {
-                                    archivedTabs.toImmutableList()
-                                }
-                                // Strict aperture isolation on Undo Close Tab pill (Security P1-2 / Logic P1-3)
-                                val undoClosedRecord = lastClosedTab?.takeIf { it.isPrivate == isPrivateAperture }
-                                val undoClosedTitle = undoClosedRecord?.let { rec ->
-                                    rec.meta.title.ifBlank { rec.meta.domain.ifBlank { rec.meta.url } }
-                                }
-                                TabSwitcherSheet(
-                                    activeTabs = immutableActiveTabs,
-                                    archivedTabs = immutableArchivedTabs,
-                                    selectedTabId = selectedTabId,
-                                    spaces = immutableSpaces,
-                                    activeSpaceId = activeSpaceId,
-                                    tabCountBySpace = tabCountBySpace,
-                                    tabPreviews = immutableTabPreviews,
-                                    isPrivateAperture = isPrivateAperture,
-                                    privateTabs = privateTabs,
-                                    onSelectSpace = { nextSpaceId ->
-                                        sessionVm.selectSpace(nextSpaceId)
-                                    },
-                                    onTogglePrivateMode = { priv ->
-                                        requestPrivateAperture(priv) {
-                                            sessionVm.setPrivateAperture(priv)
-                                        }
-                                    },
-                                    onToggleSpaceAutoTidy = { spaceId, enabled ->
-                                        sessionVm.setSpaceAutoTidyEnabled(spaceId, enabled)
-                                    },
-                                    onSelectTab = { tabId ->
-                                        sessionVm.selectTab(tabId, immutableActiveTabs)
-                                    },
-                                    onCloseTab = { tabId ->
-                                        sessionVm.closeTab(tabId, immutableActiveTabs)
-                                    },
-                                    onMoveTabToSpace = { tabId, targetSpaceId ->
-                                        sessionVm.moveTabToSpace(tabId, targetSpaceId, immutableActiveTabs)
-                                    },
-                                    onCloseAllPrivateTabs = {
-                                        sessionVm.closeAllPrivateTabs(immutableActiveTabs)
-                                    },
-                                    onRestoreArchivedTab = { archivedId ->
-                                        sessionVm.restoreArchivedTab(archivedId)
-                                    },
-                                    onDeleteArchivedTab = { archivedId ->
-                                        sessionVm.deleteArchivedTab(archivedId)
-                                    },
-                                    onClearAllArchivedTabs = {
-                                        sessionVm.clearAllArchivedTabs()
-                                    },
-                                    onOpenBookmarks = {
-                                        bookmarksOpenedFromSwitcher = true
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.Bookmarks)
-                                    },
-                                    onNewSearch = { priv ->
-                                        requestPrivateAperture(priv) {
-                                            sessionVm.openSearchSheet(forNewTab = true, privateMode = priv)
-                                        }
-                                    },
-                                    onDone = {
-                                        sessionVm.dismissTabSwitcher(immutableActiveTabs)
-                                    },
-                                    lastClosedTabTitle = undoClosedTitle,
-                                    onUndoCloseTab = {
-                                        if (undoClosedRecord?.isPrivate == true) {
-                                            requestPrivateAperture(true) {
-                                                sessionVm.undoCloseTab()
-                                            }
-                                        } else {
-                                            sessionVm.undoCloseTab()
-                                        }
-                                    },
-                                    onDismissUndoCloseTab = {
-                                        sessionVm.dismissUndoCloseTab()
-                                    },
-                                )
-                            }
-
-                            ActiveOverlaySheet.PageMenu -> {
-                                val rawUrl = activeSessionState?.url.orEmpty()
-                                val cleanedCurrentUrl = remember(rawUrl) {
-                                    if (rawUrl.isBlank() || rawUrl == "about:blank") {
-                                        ""
-                                    } else {
-                                        adblockController.cleanTrackingUrl(rawUrl).cleanUrl
+                                },
+                                onSelectSpace = { spaceId ->
+                                    sessionVm.selectSpaceAndSyncTab(spaceId, allActiveTabs)
+                                },
+                                onSelectPrivate = {
+                                    requestPrivateAperture(true) {
+                                        sessionVm.enterPrivateApertureAndSyncTab(allActiveTabs)
                                     }
-                                }
-                                val existingBookmark = remember(immutableAllBookmarks, cleanedCurrentUrl) {
-                                    val normalized = cleanedCurrentUrl.trim().trimEnd('/').lowercase()
-                                    if (normalized.isBlank()) {
-                                        null
-                                    } else {
-                                        immutableAllBookmarks.firstOrNull { bm ->
-                                            !bm.isFolder &&
-                                                bm.url.orEmpty().trim().trimEnd('/').lowercase() == normalized
-                                        }
+                                },
+                                onManageSpaces = { openGlobalSettings(SettingsSubPage.SpacesManager) },
+                                onSelectTab = { tabId -> sessionVm.selectTab(tabId, immutableActiveTabs) },
+                                onCloseTab = { tabId -> sessionVm.closeTab(tabId, immutableActiveTabs) },
+                                onOpenBookmarks = {
+                                    bookmarksOpenedFromSwitcher = false
+                                    sessionVm.setOverlaySheet(ActiveOverlaySheet.Bookmarks)
+                                },
+                                onOpenHistory = { sessionVm.setOverlaySheet(ActiveOverlaySheet.History) },
+                                onOpenDownloads = { sessionVm.setOverlaySheet(ActiveOverlaySheet.Downloads) },
+                                onOpenSettings = { openGlobalSettings(SettingsSubPage.Root) },
+                            )
+                            if (windowPosture.hingeGapDp > 0f && !sidebarCollapsed) {
+                                Spacer(Modifier.width(windowPosture.hingeGapDp.dp))
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        ) {
+                            BrowserViewportScreen(
+                                activeSession = activeSession,
+                                tabCount = displayedTabCount,
+                                isPrivateAperture = isPrivateAperture,
+                                adaptiveBottomBarDarkGlass = glassState.isDarkGlass,
+                                isOverlaySheetOpen = overlaySheet != ActiveOverlaySheet.None,
+                                isInPictureInPictureMode = isInPictureInPictureMode,
+                                backdropGraphicsLayer = viewportBackdropLayer,
+                                continuityHandoff = syncUiState.incomingHandoff,
+                                mediaMiniPlayerInfo = dockMediaState?.media,
+                                isMediaMiniPlayerSuppressed = mediaBridgeState != null && dockMediaState == null,
+                                isMediaFromBackgroundTab = dockMediaState != null && dockMediaState?.sessionTabId != selectedTabId,
+                                pinchProgressState = pinchProgressState,
+                                pinchCenterYState = pinchCenterYState,
+                                predictiveBackProgressState = predictiveBackProgressState,
+                                bottomBarScrollHideFraction = bottomBarScrollHideState,
+                                onOpenSearchSheet = {
+                                    sessionVm.openSearchSheet(forNewTab = false)
+                                },
+                                onOpenTabSwitcher = {
+                                    sessionVm.openTabSwitcher()
+                                },
+                                onCloseCurrentTab = {
+                                    val closingId = selectedTabId
+                                    if (closingId != null) {
+                                        sessionVm.closeTab(closingId, immutableActiveTabs)
                                     }
-                                }
-                                val sessionTelemetry = key(activeSession?.sessionId) {
-                                    activeSession?.telemetry?.collectAsStateWithLifecycle()?.value
-                                }
-                                PageMenuAndSiteOverridesSheet(
-                                    domain = activeSessionState?.domain.orEmpty(),
-                                    fullUrl = rawUrl,
-                                    favicon = activeSessionState?.favicon,
-                                    isPrivateAperture = isPrivateAperture,
-                                    canGoBack = activeSessionState?.canGoBack == true,
-                                    canGoForward = activeSessionState?.canGoForward == true,
-                                    blockedCountInTab = sessionTelemetry?.blockedTrackersInSession ?: 0L,
-                                    overrides = effectiveOverrides,
-                                    appTheme = appChromeTheme,
-                                    translationStatus = activeSessionState?.translationStatus ?: PageTranslationStatus(),
-                                    isCurrentPageBookmarked = existingBookmark != null,
-                                    currentTab = pageMenuTab,
-                                    onTabChange = { pageMenuTab = it },
-                                    onGoBack = {
-                                        activeSession?.goBack()
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                    onGoForward = {
-                                        activeSession?.goForward()
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                    onReload = {
-                                        sessionVm.reloadActiveTab()
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                    onCopyCleanLink = {
-                                        val cleaned = adblockController.cleanTrackingUrl(rawUrl).cleanUrl
-                                        copyTextToClipboard(
-                                            context = context,
-                                            label = "Clean URL",
-                                            text = cleaned,
-                                            isSensitive = isPrivateAperture || activeSession?.isPrivate == true,
-                                        )
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                    onShareCleanLink = {
-                                        val cleaned = adblockController.cleanTrackingUrl(rawUrl).cleanUrl
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, cleaned)
-                                        }
-                                        context.startActivity(Intent.createChooser(shareIntent, null))
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                    onSaveBookmark = {
-                                        if (cleanedCurrentUrl.isNotBlank()) {
-                                            val currentSaved = existingBookmark
-                                            if (currentSaved != null) {
-                                                scope.launch(Dispatchers.IO) {
-                                                    database.bookmarkDao().deleteBookmark(currentSaved.id)
-                                                }
-                                            } else {
-                                                val now = System.currentTimeMillis()
-                                                scope.launch(Dispatchers.IO) {
-                                                    database.bookmarkDao().upsertBookmark(
-                                                        BookmarkEntity(
-                                                            id = "bm-${UUID.randomUUID()}",
-                                                            spaceId = activeSpaceId,
-                                                            title = activeSessionState?.title?.ifBlank { cleanedCurrentUrl }
-                                                                ?: cleanedCurrentUrl,
-                                                            url = cleanedCurrentUrl,
-                                                            createdAtEpochMs = now,
-                                                            updatedAtEpochMs = now,
-                                                        ),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                    onOpenBookmarks = {
-                                        bookmarksOpenedFromSwitcher = false
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.Bookmarks)
-                                    },
-                                    onOpenReaderMode = {
-                                        activeSession?.extractReadableArticle { doc ->
-                                            sessionVm.setOverlaySheet(ActiveOverlaySheet.Reader(doc))
-                                        }
-                                    },
-                                    onSummarizePage = {
-                                        triggerSummarizeActivePage(false)
-                                    },
-                                    onTranslatePage = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                        translateActivePage()
-                                    },
-                                    onFindInPage = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                        isFindInPageOpen = true
-                                    },
-                                    onToggleElementZapper = {
-                                        val nextActive = activeSessionState?.isElementZapperActive != true
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                        activeSession?.setElementZapperActive(nextActive)
-                                    },
-                                    onOpenHistory = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.History)
-                                    },
-                                    onOpenDownloads = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.Downloads)
-                                    },
-                                    onOpenGlobalSettings = {
-                                        openGlobalSettings(SettingsSubPage.Root)
-                                    },
-                                    openInAppLabel = currentPageExternalApp?.actionLabel,
-                                    onOpenInApp = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                        currentPageExternalApp?.let(openResolvedAppFromUserAction)
-                                    },
-                                    onResetHiddenElements = {
-                                        persistSiteOverrides(
-                                            effectiveOverrides.copy(hiddenCssSelectors = emptyList()),
-                                        )
-                                    },
-                                    onUpdateSiteOverrides = { updated ->
-                                        if (updated.autoReaderMode && rawUrl.isNotBlank()) {
-                                            dismissedAutoReaderUrls = dismissedAutoReaderUrls - rawUrl
-                                        }
-                                        persistSiteOverrides(updated)
-                                    },
-                                    onUpdateAppTheme = { nextTheme ->
-                                        appChromeTheme = nextTheme
-                                        appearanceStore.writeTheme(nextTheme)
-                                    },
-                                    onDismiss = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                )
-                            }
-
-                            ActiveOverlaySheet.History -> {
-                                var historySearchQuery by remember { mutableStateOf("") }
-                                val trimmedHistoryQuery = historySearchQuery.trim()
-                                val recentHistory by remember(database) {
-                                    database.historyDao().observeRecentHistory(limit = 200)
-                                }.collectAsStateWithLifecycle(initialValue = emptyList())
-                                val searchedHistory by remember(database, trimmedHistoryQuery) {
-                                    if (trimmedHistoryQuery.isEmpty()) {
-                                        flowOf(emptyList())
-                                    } else {
-                                        database.historyDao().observeMatchingHistory(
-                                            escapedQuery = escapeSqlLikePattern(trimmedHistoryQuery),
-                                            limit = 200,
-                                        )
+                                },
+                                onOpenNewPrivateTab = {
+                                    requestPrivateAperture(true) {
+                                        sessionVm.openSearchSheet(forNewTab = true, privateMode = true)
                                     }
-                                }.collectAsStateWithLifecycle(initialValue = emptyList())
-                                val displayedHistory = if (trimmedHistoryQuery.isEmpty()) {
-                                    recentHistory
-                                } else {
-                                    searchedHistory
-                                }
-                                val immutableHistory = remember(displayedHistory) {
-                                    displayedHistory.toImmutableList()
-                                }
-                                HistorySheet(
-                                    entries = immutableHistory,
-                                    searchQuery = historySearchQuery,
-                                    onSearchQueryChange = { historySearchQuery = it },
-                                    hasAnyHistory = recentHistory.isNotEmpty(),
-                                    onOpenUrl = { url ->
-                                        sessionVm.openUrlInTab(
-                                            url = url,
-                                            privateMode = isPrivateAperture,
-                                            openInBackground = false,
-                                            forceNewTab = false,
-                                        )
-                                    },
-                                    onDeleteEntry = { entryId ->
-                                        scope.launch(Dispatchers.IO) {
-                                            database.historyDao().deleteById(entryId)
-                                        }
-                                    },
-                                    onClearAllHistory = {
-                                        scope.launch(Dispatchers.IO) {
-                                            database.historyDao().clearAll()
-                                        }
-                                    },
-                                    onDismiss = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                )
-                            }
-
-                            ActiveOverlaySheet.Downloads -> {
-                                val recentDownloads by remember(database) {
-                                    database.downloadRecordDao().observeRecentDownloads(limit = 100)
-                                }.collectAsStateWithLifecycle(initialValue = emptyList())
-                                val immutableDownloads = remember(recentDownloads) {
-                                    recentDownloads.toImmutableList()
-                                }
-                                DownloadsSheet(
-                                    downloads = immutableDownloads,
-                                    onOpenDownload = { record ->
-                                        val openedLocally = BrowserDownloadManager.openDownloadedFileOrFallback(
-                                            context = context,
-                                            record = record,
-                                        )
-                                        val isHttpUrl = record.url.startsWith("https://", ignoreCase = true) ||
-                                            record.url.startsWith("http://", ignoreCase = true)
-                                        if (!openedLocally && isHttpUrl) {
-                                            sessionVm.openUrlInTab(
-                                                url = record.url,
-                                                privateMode = isPrivateAperture,
-                                                openInBackground = false,
-                                                forceNewTab = true,
-                                            )
-                                        }
-                                    },
-                                    onShareDownload = { record ->
-                                        BrowserDownloadManager.shareDownloadedFileOrUrl(
-                                            context = context,
-                                            record = record,
-                                        )
-                                    },
-                                    onDeleteDownload = { downloadId ->
-                                        scope.launch(Dispatchers.IO) {
-                                            database.downloadRecordDao().deleteById(downloadId)
-                                        }
-                                    },
-                                    onClearAll = {
-                                        scope.launch(Dispatchers.IO) {
-                                            database.downloadRecordDao().clearAll()
-                                        }
-                                    },
-                                    onDismiss = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                )
-                            }
-
-                            ActiveOverlaySheet.GlobalSettings -> {
-                                val biometricAvailable = remember(context) {
-                                    FocalBiometricLock.isDeviceAuthenticationAvailable(context)
-                                }
-                                val appVersionName = remember(context) {
-                                    FocalReleaseUpdater.currentAppVersionName(context)
-                                }
-                                GlobalSettingsSheet(
-                                    settings = browserSettings,
-                                    appTheme = appChromeTheme,
-                                    currentVersionName = appVersionName,
-                                    totalBlockedTrackers = totalBlockedTrackers,
-                                    biometricAvailable = biometricAvailable,
-                                    updateState = updateBannerState,
-                                    spaces = immutableSpaces,
-                                    aiSettingsState = aiSettingsUiState,
-                                    currentSubPage = settingsSubPage,
-                                    onSubPageChange = { settingsSubPage = it },
-                                    onUpdateSettings = { updated ->
-                                        // Security P1-2: require biometric auth before disabling Private Aperture lock
-                                        if (browserSettings.biometricPrivateLockEnabled && !updated.biometricPrivateLockEnabled) {
-                                            FocalBiometricLock.authenticatePrivateAperture(
-                                                activity = activity,
-                                                onAuthenticated = { updateBrowserSettings(updated) },
-                                                onCancelledOrFailed = {},
-                                            )
-                                        } else {
-                                            updateBrowserSettings(updated)
-                                        }
-                                    },
-                                    onUpdateAppTheme = { nextTheme ->
-                                        appChromeTheme = nextTheme
-                                        appearanceStore.writeTheme(nextTheme)
-                                    },
-                                    onToggleSpaceAutoTidy = { spaceId, enabled ->
-                                        sessionVm.setSpaceAutoTidyEnabled(spaceId, enabled)
-                                    },
-                                    onSetAiEngineModeCloud = { assistantController.setEngineModeCloud(it) },
-                                    onSetActiveAiProvider = { assistantController.setActiveProvider(it) },
-                                    onSetReserveGeminiForDeepAnalysis = { assistantController.setReserveGeminiForDeepAnalysis(it) },
-                                    onConnectGeminiKey = { assistantController.connectGeminiKey(it) },
-                                    onDisconnectGemini = { assistantController.disconnectGemini() },
-                                    onOpenGeminiKeyPage = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                        sessionVm.openUrlInTab(
-                                            url = CloudAiConnectionManager.GEMINI_GET_KEY_URL,
-                                            privateMode = false,
-                                            forceNewTab = true,
-                                        )
-                                    },
-                                    onStartOpenRouterOAuth = {
-                                        val authUrl = assistantController.startOpenRouterOAuth()
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                        sessionVm.openUrlInTab(
-                                            url = authUrl,
-                                            privateMode = false,
-                                            forceNewTab = true,
-                                        )
-                                        openRouterOAuthTabId = sessionVm.selectedTabId.value
-                                    },
-                                    onConnectOpenRouterKey = { assistantController.connectOpenRouterKey(it) },
-                                    onDisconnectOpenRouter = { assistantController.disconnectOpenRouter() },
-                                    onSelectOpenRouterModel = { assistantController.selectOpenRouterModel(it) },
-                                    onOpenOpenRouterPrivacyPage = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                        sessionVm.openUrlInTab(
-                                            url = CloudAiConnectionManager.OPENROUTER_PRIVACY_URL,
-                                            privateMode = false,
-                                            forceNewTab = true,
-                                        )
-                                    },
-                                    onClearBrowsingData = {
-                                        sessionVm.clearBrowsingData(context)
-                                    },
-                                    onCheckForUpdates = runManualUpdateCheck,
-                                    onInstallUpdate = startInAppUpdate,
-                                    onCancelUpdate = cancelInAppUpdate,
-                                    onGrantInstallPermission = requestInstallPermission,
-                                    onDismiss = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                )
-                            }
-
-                            is ActiveOverlaySheet.Reader -> {
-                                val readerPageUrl = activeSessionState?.url.orEmpty()
-                                ReaderModeView(
-                                    document = currentOverlay.document,
-                                    siteDomain = currentOrigin,
-                                    initialPreferences = effectiveReaderPrefs,
-                                    autoReaderEnabled = effectiveOverrides.autoReaderMode,
-                                    canPersistForDomain = !effectiveIsPrivateSession && currentOrigin.isNotBlank(),
-                                    onPreferencesChanged = { updatedPrefs ->
-                                        if (effectiveIsPrivateSession) {
-                                            privateReaderPrefsOverride = updatedPrefs
-                                        } else {
-                                            globalReaderDefaults = updatedPrefs
-                                            readerDefaultsStore.write(updatedPrefs)
-                                            persistSiteOverrides(
-                                                ReaderSitePreferencesResolver.applyToOverrides(
-                                                    baseOverrides = effectiveOverrides,
-                                                    preferences = updatedPrefs,
-                                                ),
-                                            )
-                                        }
-                                    },
-                                    onToggleAutoReader = { enabled ->
-                                        if (enabled && readerPageUrl.isNotBlank()) {
-                                            dismissedAutoReaderUrls = dismissedAutoReaderUrls - readerPageUrl
-                                        }
-                                        persistSiteOverrides(
-                                            effectiveOverrides.copy(autoReaderMode = enabled),
-                                        )
-                                    },
-                                    onCloseReader = {
-                                        if (readerPageUrl.isNotBlank()) {
-                                            dismissedAutoReaderUrls = dismissedAutoReaderUrls + readerPageUrl
-                                        }
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                )
-                            }
-
-                            ActiveOverlaySheet.PinchSummary -> {
-                                val unpinchAndClose: () -> Unit = {
-                                    cancelActiveSummarization()
-                                    sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                                },
+                                onStepToAdjacentTab = { delta ->
+                                    sessionVm.stepToAdjacentTab(delta, immutableActiveTabs)
+                                },
+                                onOpenPageMenu = {
+                                    sessionVm.setOverlaySheet(ActiveOverlaySheet.PageMenu)
+                                },
+                                onOpenReaderMode = {
+                                    activeSession?.extractReadableArticle { doc ->
+                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.Reader(doc))
+                                    }
+                                },
+                                onTranslatePage = translateActivePage,
+                                onPinchSnapSummarize = {
+                                    triggerSummarizeActivePage(true)
+                                },
+                                onPinchSnapCancelled = {
                                     scope.launch {
                                         Animatable(pinchProgressState.floatValue).animateTo(
                                             targetValue = 0f,
@@ -2419,219 +2347,290 @@ private fun FocalRootCoordinator(
                                             pinchProgressState.floatValue = value
                                         }
                                     }
-                                }
-
-                                PageAssistantSheet(
-                                    state = assistantUiState,
-                                    onJumpToParagraph = { paraId ->
-                                        assistantController.collapseForCitation(paraId)
-                                        scope.launch {
-                                            Animatable(pinchProgressState.floatValue).animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = FocalMotion.pinchSnapSpring(),
-                                            ) {
-                                                pinchProgressState.floatValue = value
+                                },
+                                onOpenContinuityHandoff = { handoff ->
+                                    syncManager.dismissIncomingHandoff()
+                                    sessionVm.openUrlInTab(
+                                        url = handoff.url,
+                                        privateMode = isPrivateAperture,
+                                        openInBackground = false,
+                                        forceNewTab = false,
+                                    )
+                                },
+                                onToggleMediaPlayPause = { play ->
+                                    FocalMediaBridge.dispatchTogglePlayPause(
+                                        play = play,
+                                        targetTabId = dockMediaState?.sessionTabId,
+                                    )
+                                },
+                                onCycleMediaPlaybackRate = { rate ->
+                                    FocalMediaBridge.dispatchPlaybackRate(
+                                        rate = rate,
+                                        targetTabId = dockMediaState?.sessionTabId,
+                                    )
+                                },
+                                onEnterPictureInPicture = {
+                                    FocalMediaBridge.dispatchRequestPip(targetTabId = dockMediaState?.sessionTabId)
+                                    onEnterSystemPip()
+                                },
+                                onFocusMediaTab = dockMediaState
+                                    ?.takeIf { it.sessionTabId != selectedTabId }
+                                    ?.let { mediaTarget ->
+                                        {
+                                            if (mediaTarget.isPrivate) {
+                                                requestPrivateAperture(true) {
+                                                    sessionVm.selectTab(mediaTarget.sessionTabId, allActiveTabs)
+                                                }
+                                            } else {
+                                                sessionVm.selectTab(mediaTarget.sessionTabId, allActiveTabs)
                                             }
                                         }
-                                        activeSession?.scrollToGroundedParagraph(paraId)
                                     },
-                                    onRestoreFromCitation = {
-                                        assistantController.restoreFromCitation()
-                                    },
-                                    onAskFollowUp = { question ->
-                                        assistantController.askFollowUp(question)
-                                    },
-                                    onRetry = { assistantController.retrySummary() },
-                                    onRetryTurn = { turnId -> assistantController.retryTurn(turnId) },
-                                    onUseOnDevice = { assistantController.useOnDevice() },
-                                    onConsentPrivateCloudOnce = { assistantController.consentPrivateCloudOnce() },
-                                    onDeclinePrivateCloud = { assistantController.declinePrivateCloud() },
-                                    onOpenAiSettings = {
-                                        cancelActiveSummarization()
-                                        pinchProgressState.floatValue = 0f
-                                        openGlobalSettings(SettingsSubPage.Ai)
-                                    },
-                                    onOpenOpenRouterPrivacy = {
-                                        unpinchAndClose()
-                                        sessionVm.openUrlInTab(
-                                            url = CloudAiConnectionManager.OPENROUTER_PRIVACY_URL,
-                                            privateMode = false,
-                                            forceNewTab = true,
-                                        )
-                                    },
-                                    onDismissConnectPrompt = { assistantController.dismissConnectPrompt() },
-                                    onRunDeepAnalysis = { assistantController.runDeepAnalysis() },
-                                    onToggleOneOffHydrogenFollowUp = { assistantController.toggleOneOffHydrogenFollowUp() },
-                                    onDismiss = unpinchAndClose,
-                                )
-                            }
+                                onDismissMediaMiniPlayer = {
+                                    FocalMediaBridge.dismissMiniPlayer(dockMediaState?.sessionTabId)
+                                },
+                                fullHideBottomBarOnScroll = browserSettings.fullHideBottomBarOnScroll,
+                                isBottomBarHidden = bottomBarHiddenTarget,
+                                adaptiveSurfaceColor = glassState.sampledSurfaceArgb?.let(::Color),
+                                isFindInPageOpen = isFindInPageOpen,
+                                onFindQueryChange = { query ->
+                                    activeSession?.findInPage(query)
+                                },
+                                onFindNext = { forward ->
+                                    activeSession?.findNext(forward)
+                                },
+                                onCloseFindInPage = {
+                                    isFindInPageOpen = false
+                                    activeSession?.clearFindInPage()
+                                },
+                                onExitElementZapper = {
+                                    activeSession?.setElementZapperActive(false)
+                                },
+                                onBottomChromeInsetChanged = { insetPx ->
+                                    activeSession?.setBottomChromeInsetPx(insetPx)
+                                },
+                                historyBackPreview = historyBackPreview,
+                                predictiveBackSwipeEdgeState = predictiveBackSwipeEdgeState,
+                                pullToRefreshProgressState = pullToRefreshProgressState,
+                                isPullRefreshing = isPullRefreshing,
+                                openInAppLabel = currentPageExternalApp?.pillLabel,
+                                onOpenInApp = {
+                                    currentPageExternalApp?.let(openResolvedAppFromUserAction)
+                                },
+                                errorRecovery = activeErrorRecovery,
+                                onRetryFailedLoad = { sessionVm.reloadActiveTab() },
+                                onCancelAutoReload = { sessionVm.cancelActiveAutoReload() },
+                                onErrorGoBack = { activeSession?.goBack() },
+                            )
 
-                            is ActiveOverlaySheet.LinkPeek -> {
-                                val cleaned = remember(currentOverlay.rawUrl) {
-                                    adblockController.cleanTrackingUrl(currentOverlay.rawUrl)
-                                }
-                                var peekExternalApp by remember(cleaned.cleanUrl) {
-                                    mutableStateOf<ExternalAppResolution?>(null)
-                                }
-                                LaunchedEffect(cleaned.cleanUrl) {
-                                    peekExternalApp = if (OAuthUrlDetector.isAuthOrOAuthUrl(cleaned.cleanUrl)) {
-                                        null
-                                    } else {
-                                        withContext(Dispatchers.Default) {
-                                            ExternalAppLinkResolver.resolveForUrl(context, cleaned.cleanUrl)
-                                                ?.takeIf { it.hasMatchingApp }
+                            // Viewport-level Undo Close Tab pill (surfaces after Ctrl+W or bottom-bar close)
+                            val viewportUndoRecord = lastClosedTab?.takeIf {
+                                !isInPictureInPictureMode &&
+                                    overlaySheet == ActiveOverlaySheet.None &&
+                                    it.isPrivate == isPrivateAperture
+                            }
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = viewportUndoRecord != null,
+                                enter = fadeIn(tween(150)),
+                                exit = fadeOut(tween(150)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 20.dp, vertical = 78.dp),
+                            ) {
+                                if (viewportUndoRecord != null) {
+                                    val colors = FocalTheme.colors
+                                    val typography = FocalTheme.typography
+                                    val barGlass = rememberUpdatedState(colors.effectiveBarGlass)
+                                    val title = viewportUndoRecord.meta.title
+                                        .ifBlank { viewportUndoRecord.meta.domain.ifBlank { "Tab" } }
+                                    SmokedGlassBox(
+                                        shape = CircleShape,
+                                        glassTintState = barGlass,
+                                        borderSpecular = colors.borderSpecular,
+                                        modifier = Modifier
+                                            .testTag("viewport_undo_close_tab_pill")
+                                            .shadow(
+                                                elevation = 16.dp,
+                                                shape = CircleShape,
+                                                ambientColor = Color.Black.copy(alpha = 0.4f),
+                                                spotColor = Color.Black.copy(alpha = 0.5f),
+                                            ),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = FocalGlyphs.Undo,
+                                                contentDescription = null,
+                                                tint = colors.inkSecondary,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = "Closed · $title",
+                                                style = typography.controlPillLabel,
+                                                color = colors.inkPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(colors.surfacePillActive)
+                                                    .clickable { sessionVm.undoCloseTab() }
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Undo",
+                                                    style = typography.captionMetadata.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = colors.inkOnPillActive,
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                                LinkPeekSheet(
-                                    rawUrl = currentOverlay.rawUrl,
-                                    cleanedResult = cleaned,
-                                    adblockController = adblockController,
-                                    imageUrl = currentOverlay.imageUrl,
-                                    gpcEnabled = browserSettings.globalPrivacyControlEnabled,
-                                    onOpenInBackgroundTab = { cleanUrl ->
-                                        sessionVm.openUrlInTab(
-                                            url = cleanUrl,
-                                            privateMode = isPrivateAperture,
-                                            openInBackground = true,
-                                            forceNewTab = true,
-                                        )
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                    onExpandFullTab = { cleanUrl ->
-                                        sessionVm.openUrlInTab(
-                                            url = cleanUrl,
-                                            privateMode = isPrivateAperture,
-                                            openInBackground = false,
-                                            forceNewTab = false,
-                                        )
-                                    },
-                                    onOpenInPrivateTab = { cleanUrl ->
-                                        requestPrivateAperture(true) {
-                                            sessionVm.openUrlInTab(
-                                                url = cleanUrl,
-                                                privateMode = true,
-                                                openInBackground = false,
-                                                forceNewTab = true,
-                                            )
-                                        }
-                                    },
-                                    onCopyLink = { targetUrl ->
-                                        copyTextToClipboard(
-                                            context = context,
-                                            label = "Clean URL",
-                                            text = targetUrl,
-                                            isSensitive = isPrivateAperture || activeSession?.isPrivate == true,
-                                        )
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                    onShareLink = { targetUrl ->
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, targetUrl)
-                                        }
-                                        context.startActivity(Intent.createChooser(shareIntent, null))
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                    onSaveImage = { imgUrl ->
-                                        saveImageToDownloads(imgUrl)
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                    openInAppLabel = peekExternalApp?.actionLabel,
-                                    onOpenInApp = peekExternalApp?.let { resolvedApp ->
-                                        {
-                                            sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                            openResolvedAppFromUserAction(resolvedApp)
-                                        }
-                                    },
-                                    onDismiss = {
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
-                                    },
-                                )
                             }
                         }
-                        }
+                    }
 
-                        // Non-intrusive Smoked Glass Update Pill when a newer GitHub Release is ready
-                        val shouldShowUpdatePill = !isPrivateAperture &&
-                            !isInPictureInPictureMode &&
-                            overlaySheet == ActiveOverlaySheet.None &&
-                            when (val state = updateBannerState) {
-                                is UpdateBannerState.Available -> state.tagName != dismissedUpdatePillTag
-                                is UpdateBannerState.PermissionRequired -> state.tagName != dismissedUpdatePillTag
-                                is UpdateBannerState.Downloading,
-                                is UpdateBannerState.Verifying,
-                                is UpdateBannerState.Installing,
-                                -> true
-                                else -> false
-                            }
-                        if (shouldShowUpdatePill) {
-                            FocalUpdateAvailablePill(
-                                updateState = updateBannerState,
-                                onStartUpdate = startInAppUpdate,
-                                onCancelUpdate = cancelInAppUpdate,
-                                onGrantPermission = requestInstallPermission,
-                                onDismissPill = { tag ->
-                                    dismissedUpdatePillTag = tag
-                                    updateCheckStore.dismissTag(tag)
-                                    sessionVm.dismissUpdateBannerToAvailable()
-                                },
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .statusBarsPadding()
-                                    .padding(top = 10.dp, start = 16.dp, end = 16.dp),
-                            )
-                        } else if (
-                            !isInPictureInPictureMode &&
-                            overlaySheet == ActiveOverlaySheet.None &&
-                            downloadBannerNotice != null
-                        ) {
-                            val activeNotice = downloadBannerNotice!!
-                            FocalDownloadStartedPill(
-                                notice = activeNotice,
-                                showDownloadsButton = !isPrivateAperture,
-                                onOpenFile = { record ->
-                                    downloadBannerNotice = null
-                                    BrowserDownloadManager.openDownloadedFileOrFallback(context, record)
-                                },
-                                onOpenDownloads = {
-                                    downloadBannerNotice = null
-                                    sessionVm.setOverlaySheet(ActiveOverlaySheet.Downloads)
-                                },
-                                onDismiss = { downloadBannerNotice = null },
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .statusBarsPadding()
-                                    .padding(top = 10.dp, start = 16.dp, end = 16.dp),
-                            )
-                        }
-
-                        // Native Site Permission Confirmation Sheet (Camera, Mic, Location, Protected Media)
-                        val permissionReq = pendingSitePermission
-                        if (permissionReq != null) {
-                            SitePermissionPromptSheet(
-                                origin = permissionReq.origin,
-                                resources = permissionReq.resources,
-                                onAllow = { resolvePendingSitePermission(true) },
-                                onDeny = { resolvePendingSitePermission(false) },
-                            )
-                        }
-
-                        // Native External App Handoff Confirmation Sheet (Play Store, YouTube, Spotify, UPI, etc.)
-                        val externalAppPrompt = pendingExternalAppPrompt
-                        if (externalAppPrompt != null) {
-                            val promptResolution = externalAppPrompt.resolution
-                            ExternalAppPromptSheet(
-                                appName = promptResolution.promptAppName,
-                                displayUrl = ExternalAppLinkResolver.formatDisplayUrl(
-                                    rawUrl = promptResolution.url,
-                                    fallbackIntent = promptResolution.launchIntent,
-                                ),
-                                isPrivateAperture = isPrivateAperture,
-                                canRememberAlways = !isPrivateAperture &&
-                                    browserSettings.externalAppLinksMode != ExternalAppLinksMode.ALWAYS,
-                                onOpenApp = { rememberAlways ->
-                                    pendingExternalAppPrompt = null
+                    // Active Floating Sheet Layer (extracted to FocalOverlaySheetRouter)
+                    if (!isInPictureInPictureMode) {
+                        FocalOverlaySheetRouter(
+                            activity = activity,
+                            sessionVm = sessionVm,
+                            adblockController = adblockController,
+                            database = database,
+                            overlaySheet = overlaySheet,
+                            isPrivateAperture = isPrivateAperture,
+                            effectiveIsPrivateSession = effectiveIsPrivateSession,
+                            activeSpaceId = activeSpaceId,
+                            selectedTabId = selectedTabId,
+                            activeSession = activeSession,
+                            activeSessionState = activeSessionState,
+                            pendingNewTabInSearch = pendingNewTabInSearch,
+                            immutableSpaces = immutableSpaces,
+                            immutableAllBookmarks = immutableAllBookmarks,
+                            immutableAllActiveTabs = immutableAllActiveTabs,
+                            immutableActiveTabs = immutableActiveTabs,
+                            allActiveTabs = allActiveTabs,
+                            privateTabs = privateTabs,
+                            tabCountBySpace = tabCountBySpace,
+                            searchPins = searchPins,
+                            syncUiState = syncUiState,
+                            browserSettings = browserSettings,
+                            appChromeTheme = appChromeTheme,
+                            totalBlockedTrackers = totalBlockedTrackers,
+                            updateBannerState = updateBannerState,
+                            dismissedUpdatePillTag = dismissedUpdatePillTag,
+                            downloadBannerNotice = downloadBannerNotice,
+                            aiSettingsUiState = aiSettingsUiState,
+                            assistantUiState = assistantUiState,
+                            assistantController = assistantController,
+                            adblockFiltersUiState = adblockFiltersUiState,
+                            passkeyStatusUiInfo = passkeyStatusUiInfo,
+                            settingsSubPage = settingsSubPage,
+                            pageMenuTab = pageMenuTab,
+                            currentOrigin = currentOrigin,
+                            effectiveOverrides = effectiveOverrides,
+                            effectiveReaderPrefs = effectiveReaderPrefs,
+                            currentPageExternalApp = currentPageExternalApp,
+                            lastClosedTab = lastClosedTab,
+                            bookmarksOpenedFromSwitcher = bookmarksOpenedFromSwitcher,
+                            pendingSitePermission = pendingSitePermission,
+                            pendingExternalAppPrompt = pendingExternalAppPrompt,
+                            pendingPairingRequest = pendingPairingRequest,
+                            predictiveBackProgressState = predictiveBackProgressState,
+                            predictiveBackSwipeEdgeState = predictiveBackSwipeEdgeState,
+                            pinchProgressState = pinchProgressState,
+                            onSettingsSubPageChange = { settingsSubPage = it },
+                            onPageMenuTabChange = { pageMenuTab = it },
+                            onBookmarksOpenedFromSwitcherChange = { bookmarksOpenedFromSwitcher = it },
+                            onOpenGlobalSettings = openGlobalSettings,
+                            onUpdateBrowserSettings = updateBrowserSettings,
+                            onUpdateAppTheme = { nextTheme ->
+                                appChromeTheme = nextTheme
+                                appearanceStore.writeTheme(nextTheme)
+                            },
+                            onRequestPrivateAperture = requestPrivateAperture,
+                            onPersistSiteOverrides = persistSiteOverrides,
+                            onUpdateReaderPreferences = { updatedPrefs ->
+                                if (effectiveIsPrivateSession) {
+                                    privateReaderPrefsOverride = updatedPrefs
+                                } else {
+                                    globalReaderDefaults = updatedPrefs
+                                    readerDefaultsStore.write(updatedPrefs)
+                                }
+                            },
+                            onDismissAutoReaderForUrl = { url ->
+                                dismissedAutoReaderUrls = dismissedAutoReaderUrls + url
+                            },
+                            onClearAutoReaderDismissalForUrl = { url ->
+                                dismissedAutoReaderUrls = dismissedAutoReaderUrls - url
+                            },
+                            onOpenFindInPage = { isFindInPageOpen = true },
+                            onTranslateActivePage = translateActivePage,
+                            onSummarizeActivePage = triggerSummarizeActivePage,
+                            onCancelActiveSummarization = cancelActiveSummarization,
+                            onPrintOrSavePdf = printOrSavePdfActivePage,
+                            onCaptureFullPageScreenshot = captureFullPageScreenshotActivePage,
+                            onSaveImageToDownloads = saveImageToDownloads,
+                            onCancelDownload = cancelDownloadRecord,
+                            onRetryDownload = retryDownloadRecord,
+                            onToggleFilterList = { listId, enabled ->
+                                filterListStatusMessage = null
+                                scope.launch {
+                                    adblockFilterListManager.setListEnabled(listId, enabled)
+                                }
+                            },
+                            onAddCustomFilterList = { name, url ->
+                                scope.launch {
+                                    val added = adblockFilterListManager.addCustomList(name, url)
+                                    filterListStatusMessage = added.fold(
+                                        onSuccess = { "Added ${it.name} — tap Update Lists to download" },
+                                        onFailure = { it.message ?: "Could not add filter list" },
+                                    )
+                                }
+                            },
+                            onRemoveCustomFilterList = { listId ->
+                                filterListStatusMessage = null
+                                scope.launch {
+                                    adblockFilterListManager.removeCustomList(listId)
+                                }
+                            },
+                            onRefreshFilterLists = {
+                                filterListStatusMessage = null
+                                scope.launch {
+                                    val summary = adblockFilterListManager.refreshEnabledLists()
+                                    filterListStatusMessage = when {
+                                        summary.failedCount > 0 && summary.updatedCount == 0 ->
+                                            summary.firstError ?: "Failed to update filter lists"
+                                        summary.totalRulesCompiled > 0 ->
+                                            "Compiled ${String.format(Locale.getDefault(), "%,d", summary.totalRulesCompiled)} rules"
+                                        else -> "Core rules active"
+                                    }
+                                }
+                            },
+                            onOpenPasskeySystemSettings = openPasskeySystemSettings,
+                            onOpenResolvedAppFromUserAction = openResolvedAppFromUserAction,
+                            onOpenRouterOAuthTabStarted = { tabId -> openRouterOAuthTabId = tabId },
+                            onRunManualUpdateCheck = runManualUpdateCheck,
+                            onStartInAppUpdate = startInAppUpdate,
+                            onCancelInAppUpdate = cancelInAppUpdate,
+                            onRequestInstallPermission = requestInstallPermission,
+                            onDismissUpdatePill = { tag ->
+                                dismissedUpdatePillTag = tag
+                                updateCheckStore.dismissTag(tag)
+                                sessionVm.dismissUpdateBannerToAvailable()
+                            },
+                            onDismissDownloadBanner = { downloadBannerNotice = null },
+                            onResolvePendingSitePermission = resolvePendingSitePermission,
+                            onConfirmExternalAppPrompt = { rememberAlways ->
+                                val prompt = pendingExternalAppPrompt
+                                pendingExternalAppPrompt = null
+                                if (prompt != null) {
                                     if (rememberAlways && !isPrivateAperture) {
                                         bypassedExternalHosts.clear()
                                         latestUpdateBrowserSettings(
@@ -2640,34 +2639,24 @@ private fun FocalRootCoordinator(
                                             ),
                                         )
                                     }
-                                    val launched = ExternalAppLinkResolver.launch(context, promptResolution)
+                                    val launched = ExternalAppLinkResolver.launch(context, prompt.resolution)
                                     if (!launched) {
-                                        externalAppPrompt.onStayInBrowser()
+                                        prompt.onStayInBrowser()
                                     }
-                                },
-                                onStayInBrowser = {
-                                    pendingExternalAppPrompt = null
-                                    externalAppPrompt.onStayInBrowser()
-                                },
-                                onDismiss = {
-                                    pendingExternalAppPrompt = null
-                                },
-                            )
-                        }
-
-                        // Explicit SAS & Relay Host Confirmation Sheet for focal-pair:// intents (P0-6)
-                        val pairingRequest = pendingPairingRequest
-                        if (pairingRequest != null) {
-                            IncomingPairingConfirmationModal(
-                                request = pairingRequest,
-                                onConfirmAndPair = { sessionVm.confirmPendingPairing() },
-                                onCancel = { sessionVm.dismissPendingPairing() },
-                            )
-                        }
+                                }
+                            },
+                            onStayInBrowserExternalAppPrompt = {
+                                val prompt = pendingExternalAppPrompt
+                                pendingExternalAppPrompt = null
+                                prompt?.onStayInBrowser()
+                            },
+                            onDismissExternalAppPrompt = {
+                                pendingExternalAppPrompt = null
+                            },
+                        )
                     }
                 }
             }
-        }
         }
     }
 }

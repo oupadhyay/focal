@@ -26,6 +26,7 @@ fun WebEngineSurface(
     val webSession = session as? WebViewSession ?: return
     val hostContext = LocalContext.current
     key(webSession.sessionId) {
+        val ownParentRef = androidx.compose.runtime.remember { arrayOfNulls<android.view.ViewParent>(1) }
         AndroidView(
             modifier = modifier,
             factory = {
@@ -44,6 +45,7 @@ fun WebEngineSurface(
                 view
             },
             update = { view ->
+                ownParentRef[0] = view.parent
                 val unwrappedHost = (hostContext as? MutableContextWrapper)?.baseContext ?: hostContext
                 (view.context as? MutableContextWrapper)?.let { wrapper ->
                     if (wrapper.baseContext !== unwrappedHost) {
@@ -52,7 +54,14 @@ fun WebEngineSurface(
                 }
             },
             onRelease = { view ->
-                (view.context as? MutableContextWrapper)?.baseContext = view.context.applicationContext
+                val ownParent = ownParentRef[0]
+                ownParentRef[0] = null
+                // Only detach Activity baseContext when the WebView has NOT been reparented into
+                // a newly promoted live host (e.g. LinkPeekSheet -> BrowserViewportScreen).
+                val stillOwnedOrDetached = view.parent == null || view.parent === ownParent
+                if (stillOwnedOrDetached) {
+                    (view.context as? MutableContextWrapper)?.baseContext = view.context.applicationContext
+                }
             },
         )
     }
