@@ -77,6 +77,7 @@ import app.focal.design.LocalGestureLeaseController
 import app.focal.design.consumeClicks
 import app.focal.design.focalSheetEntrance
 import app.focal.design.shaders.SmokedGlassBox
+import app.focal.sync.SyncSessionUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -109,8 +110,9 @@ sealed interface UpdateBannerState {
 
 /**
  * Navigation destinations inside [GlobalSettingsSheet], keeping the root Settings hub compact
- * with dedicated sub-pages for Search Engine, Appearance (including Spaces Manager), AI
- * (Engine / Connections / Privacy), Privacy & Security (including Adblock Filter Lists), and About.
+ * with dedicated sub-pages for Search Engine, Appearance (including Spaces Manager), Sync &
+ * Devices, AI (Engine / Connections / Privacy), Privacy & Security (including Adblock Filter Lists),
+ * and About.
  */
 enum class SettingsSubPage(
     val title: String,
@@ -120,6 +122,7 @@ enum class SettingsSubPage(
     SearchEngine("Search Engine", parent = Root),
     Appearance("Appearance", parent = Root),
     SpacesManager("Spaces", parent = Appearance),
+    SyncAndDevices("Sync & Devices", parent = Root),
     Ai("AI", parent = Root),
     AiEngine("Engine", parent = Ai),
     AiConnections("Connections", parent = Ai),
@@ -140,8 +143,8 @@ enum class SettingsSubPage(
 /**
  * Global Browser Settings Smoked Glass Sheet.
  *
- * Displays a compact root hub (`Search Engine`, `Appearance`, `AI`, `Privacy & Security`, `About`)
- * that transitions smoothly into dedicated sub-pages.
+ * Displays a compact root hub (`Search Engine`, `Appearance`, `Sync & Devices`, `AI`,
+ * `Privacy & Security`, `About`) that transitions smoothly into dedicated sub-pages.
  */
 @Composable
 fun GlobalSettingsSheet(
@@ -155,6 +158,8 @@ fun GlobalSettingsSheet(
     aiSettingsState: AiSettingsUiState = AiSettingsUiState(),
     adblockFiltersState: AdblockFiltersUiState = AdblockFiltersUiState(),
     passkeyStatus: PasskeyStatusUiInfo? = null,
+    syncState: SyncSessionUiState = SyncSessionUiState(),
+    syncStatusMessage: String? = null,
     currentSubPage: SettingsSubPage? = null,
     onSubPageChange: ((SettingsSubPage) -> Unit)? = null,
     initialSubPage: SettingsSubPage = SettingsSubPage.Root,
@@ -165,6 +170,13 @@ fun GlobalSettingsSheet(
     onUpdateSpace: ((spaceId: String, name: String, ambientHex: String, autoTidyEnabled: Boolean) -> Unit)? = null,
     onReorderSpaces: ((orderedSpaceIds: List<String>) -> Unit)? = null,
     onDeleteSpace: ((spaceId: String) -> Unit)? = null,
+    onStartSyncPairing: () -> Unit = {},
+    onStageIncomingPairingUri: (String) -> Unit = {},
+    onSetSyncDeviceName: (String) -> Unit = {},
+    onSetSyncRelayUrl: (String) -> Unit = {},
+    onReconnectSync: () -> Unit = {},
+    onUnpairSync: () -> Unit = {},
+    onOpenPeerTab: ((String) -> Unit)? = null,
     onToggleFilterList: ((listId: String, enabled: Boolean) -> Unit)? = null,
     onAddCustomFilterList: ((name: String, url: String) -> Unit)? = null,
     onRemoveCustomFilterList: ((listId: String) -> Unit)? = null,
@@ -435,6 +447,7 @@ fun GlobalSettingsSheet(
                                     biometricAvailable = biometricAvailable,
                                     updateState = updateState,
                                     spaces = spaces,
+                                    syncState = syncState,
                                     aiSubtitle = aiSettingsState.summarySubtitle,
                                     onSelectPage = navigateSubPage,
                                 )
@@ -470,6 +483,20 @@ fun GlobalSettingsSheet(
                                     onUpdateSpace = onUpdateSpace ?: { _, _, _, _ -> },
                                     onReorderSpaces = onReorderSpaces ?: {},
                                     onDeleteSpace = onDeleteSpace ?: {},
+                                )
+                            }
+
+                            SettingsSubPage.SyncAndDevices -> {
+                                SyncSettingsSubPage(
+                                    syncState = syncState,
+                                    statusMessage = syncStatusMessage,
+                                    onStartOrRotatePairing = onStartSyncPairing,
+                                    onStageIncomingPairingUri = onStageIncomingPairingUri,
+                                    onSetDeviceName = onSetSyncDeviceName,
+                                    onSetRelayUrl = onSetSyncRelayUrl,
+                                    onReconnect = onReconnectSync,
+                                    onUnpair = onUnpairSync,
+                                    onOpenPeerTab = onOpenPeerTab,
                                 )
                             }
 
@@ -571,6 +598,7 @@ private fun SettingsRootHub(
     biometricAvailable: Boolean,
     updateState: UpdateBannerState,
     spaces: List<SpaceEntity>,
+    syncState: SyncSessionUiState,
     aiSubtitle: String,
     onSelectPage: (SettingsSubPage) -> Unit,
 ) {
@@ -590,6 +618,10 @@ private fun SettingsRootHub(
             }
             else -> "${appTheme.label} · ${settings.externalAppLinksMode.label} app links"
         }
+    }
+
+    val syncSubtitle = remember(syncState) {
+        formatSyncHubSubtitle(syncState)
     }
 
     val privacySummary = remember(
@@ -646,6 +678,17 @@ private fun SettingsRootHub(
             showChevron = true,
             onClick = { onSelectPage(SettingsSubPage.Appearance) },
             modifier = Modifier.testTag("settings_row_appearance"),
+        )
+
+        FocalHairlineDivider()
+
+        FocalMenuRow(
+            title = SettingsSubPage.SyncAndDevices.title,
+            subtitle = syncSubtitle,
+            icon = FocalGlyphs.Smartphone,
+            showChevron = true,
+            onClick = { onSelectPage(SettingsSubPage.SyncAndDevices) },
+            modifier = Modifier.testTag("settings_row_sync_devices"),
         )
 
         FocalHairlineDivider()

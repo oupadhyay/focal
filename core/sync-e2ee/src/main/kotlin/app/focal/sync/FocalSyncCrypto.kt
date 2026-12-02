@@ -387,41 +387,11 @@ object FocalSyncCrypto {
         }
 
         val relayParam = relays.firstOrNull()
-        val validatedRelay = relayParam?.takeIf { it.isNotEmpty() }?.also { candidate ->
-            if (candidate.any { it.isISOControl() || it.isWhitespace() }) {
-                throw FocalCryptoException("Relay URL in pairing URI contains invalid whitespace or control characters")
-            }
-            if (candidate.contains('?') || candidate.contains('#')) {
-                throw FocalCryptoException("Relay URL in pairing URI must not contain a query or fragment")
-            }
-            val parsed = try {
-                URI(candidate)
-            } catch (e: Exception) {
-                throw FocalCryptoException("Invalid relay URL in pairing URI", e)
-            }
-            if (!parsed.rawUserInfo.isNullOrEmpty() || !parsed.userInfo.isNullOrEmpty()) {
-                throw FocalCryptoException("Relay URL in pairing URI must not embed userInfo credentials")
-            }
-            if (parsed.rawQuery != null || parsed.rawFragment != null) {
-                throw FocalCryptoException("Relay URL in pairing URI must not contain a query or fragment")
-            }
-            val scheme = parsed.scheme?.lowercase()
-            val host = parsed.host?.lowercase()
-            if (host.isNullOrBlank()) {
-                throw FocalCryptoException("Relay URL in pairing URI must include a host")
-            }
-            if (parsed.port != -1 && parsed.port !in 1..65535) {
-                throw FocalCryptoException("Relay URL in pairing URI has an invalid port")
-            }
-            val isTlsScheme = scheme == "wss" || scheme == "https"
-            val isLocalLoopback = host in setOf("localhost", "127.0.0.1", "::1", "[::1]")
-            val isInsecureLocalAllowed =
-                allowInsecureLocalhost && isLocalLoopback && (scheme == "ws" || scheme == "http")
-            if (!isTlsScheme && !isInsecureLocalAllowed) {
-                throw FocalCryptoException(
-                    "Relay URL in pairing URI must use wss:// or https://",
-                )
-            }
+        val validatedRelay = relayParam?.takeIf { it.isNotEmpty() }?.let { candidate ->
+            validateRelayUrl(
+                rawUrl = candidate,
+                allowInsecureLocalhost = allowInsecureLocalhost,
+            )
         }
 
         return ParsedPairingUri(
@@ -429,6 +399,54 @@ object FocalSyncCrypto {
             secretBase64Url = secretBase64Url,
             relayUrl = validatedRelay,
         )
+    }
+
+    /**
+     * Validates a custom Focal Sync Relay base URL, strictly requiring `wss://` or `https://`
+     * (and disallowing credentials, query strings, fragments, whitespace, and control chars).
+     * Permits loopback `ws://`/`http://` ONLY when [allowInsecureLocalhost] is true (tests/dev).
+     */
+    fun validateRelayUrl(
+        rawUrl: String,
+        allowInsecureLocalhost: Boolean = false,
+    ): String {
+        val candidate = rawUrl.trim()
+        if (candidate.isEmpty()) {
+            throw FocalCryptoException("Relay URL must not be empty")
+        }
+        if (candidate.any { it.isISOControl() || it.isWhitespace() }) {
+            throw FocalCryptoException("Relay URL contains invalid whitespace or control characters")
+        }
+        if (candidate.contains('?') || candidate.contains('#')) {
+            throw FocalCryptoException("Relay URL must not contain a query or fragment")
+        }
+        val parsed = try {
+            URI(candidate)
+        } catch (e: Exception) {
+            throw FocalCryptoException("Invalid relay URL", e)
+        }
+        if (!parsed.rawUserInfo.isNullOrEmpty() || !parsed.userInfo.isNullOrEmpty()) {
+            throw FocalCryptoException("Relay URL must not embed userInfo credentials")
+        }
+        if (parsed.rawQuery != null || parsed.rawFragment != null) {
+            throw FocalCryptoException("Relay URL must not contain a query or fragment")
+        }
+        val scheme = parsed.scheme?.lowercase()
+        val host = parsed.host?.lowercase()
+        if (host.isNullOrBlank()) {
+            throw FocalCryptoException("Relay URL must include a host")
+        }
+        if (parsed.port != -1 && parsed.port !in 1..65535) {
+            throw FocalCryptoException("Relay URL has an invalid port")
+        }
+        val isTlsScheme = scheme == "wss" || scheme == "https"
+        val isLocalLoopback = host in setOf("localhost", "127.0.0.1", "::1", "[::1]")
+        val isInsecureLocalAllowed =
+            allowInsecureLocalhost && isLocalLoopback && (scheme == "ws" || scheme == "http")
+        if (!isTlsScheme && !isInsecureLocalAllowed) {
+            throw FocalCryptoException("Relay URL must use wss:// or https://")
+        }
+        return candidate.trimEnd('/')
     }
 
     /**

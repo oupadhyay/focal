@@ -46,16 +46,37 @@ enum class SyncConnectionStatus {
     DISCONNECTED,
 }
 
+data class PeerDevicePresence(
+    val senderId: String,
+    val deviceName: String,
+    val platform: String,
+    val tabs: List<PresenceTabItem>,
+    val lastUpdatedMs: Long,
+) {
+    val isDesktop: Boolean
+        get() = platform.equals("desktop", ignoreCase = true)
+}
+
 data class SyncSessionUiState(
     val status: SyncConnectionStatus = SyncConnectionStatus.UNPAIRED,
     val pairingUri: String? = null,
     val sasVerificationCode: String? = null,
     val roomIdShort: String? = null,
+    val deviceName: String = "",
+    val relayBaseUrl: String = SyncRelaySessionManager.DEFAULT_RELAY_BASE_URL,
+    val isCustomRelay: Boolean = false,
     val peerDeviceName: String? = null,
+    val peerDevices: List<PeerDevicePresence> = emptyList(),
     val incomingHandoff: SyncEvent.TabHandoffEvent? = null,
     val desktopPresenceTabs: List<PresenceTabItem> = emptyList(),
     val latestSpacesSnapshot: SyncEvent.SpacesSnapshotEvent? = null,
-)
+) {
+    val isPaired: Boolean
+        get() = status != SyncConnectionStatus.UNPAIRED
+
+    val totalPeerTabsCount: Int
+        get() = peerDevices.sumOf { it.tabs.size }
+}
 
 @Serializable
 data class PersistedSyncSessionState(
@@ -64,6 +85,8 @@ data class PersistedSyncSessionState(
     val relayBaseUrl: String? = null,
     val outboundSeq: Long = 1L,
     val replaySnapshot: Map<String, Long> = emptyMap(),
+    val customDeviceName: String? = null,
+    val preferredRelayBaseUrl: String? = null,
 )
 
 interface SyncStateStore {
@@ -187,7 +210,7 @@ class AndroidKeyStoreSyncStateStore(
  */
 class SyncRelaySessionManager(
     context: Context? = null,
-    private val defaultRelayBaseUrl: String = "wss://relay.focal.app",
+    private val defaultRelayBaseUrl: String = DEFAULT_RELAY_BASE_URL,
     deviceId: String? = null,
     private val stateStore: SyncStateStore = if (context != null) {
         AndroidKeyStoreSyncStateStore(context)
@@ -198,10 +221,14 @@ class SyncRelaySessionManager(
     private val allowInsecureLocalhost: Boolean = false,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
-    internal companion object {
-        const val PERSIST_DEBOUNCE_MS = 250L
-        const val BACKGROUND_DISCONNECT_GRACE_MS = 30_000L
-        const val MAX_INCOMING_WIRE_FRAME_BYTES = 64 * 1024
+    companion object {
+        const val DEFAULT_RELAY_BASE_URL = "wss://relay.focal.app"
+        const val MAX_DEVICE_NAME_LENGTH = 32
+        const val MAX_PEER_DEVICES = 16
+        const val MAX_TABS_PER_PEER = 24
+        internal const val PERSIST_DEBOUNCE_MS = 250L
+        internal const val BACKGROUND_DISCONNECT_GRACE_MS = 30_000L
+        internal const val MAX_INCOMING_WIRE_FRAME_BYTES = 64 * 1024
         private const val MAX_SYNC_URL_LENGTH = 8_192
 
         internal fun isSafeSyncHttpUrl(rawUrl: String): Boolean {
@@ -213,6 +240,13 @@ class SyncRelaySessionManager(
             if (scheme != "http" && scheme != "https") return false
             val host = uri.host?.trim()
             return !host.isNullOrBlank()
+        }
+
+        internal fun sanitizeDeviceName(raw: String?): String {
+            if (raw.isNullOrBlank()) return ""
+            return raw.filterNot { it.isISOControl() }
+                .trim()
+                .take(MAX_DEVICE_NAME_LENGTH)
         }
     }
 
@@ -227,6 +261,7 @@ class SyncRelaySessionManager(
     private val stateLock = Any()
     private val persistMutex = Mutex()
     private val replayTracker = ReplayTracker()
+    private val peerDevicesBySenderId = LinkedHashMap<String, PeerDevicePresence>()
     private val outboundSeq = AtomicLong(1L)
     private val connectionGeneration = AtomicLong(0L)
     private val reconnectAttempt = AtomicInteger(0)
@@ -247,6 +282,12 @@ class SyncRelaySessionManager(
 
     @Volatile
     private var activeRelayBaseUrl: String = defaultRelayBaseUrl
+
+    @Volatile
+    private var preferredRelayBaseUrl: String? = null
+
+    @Volatile
+    private var customDeviceName: String? = null
 
     @Volatile
     private var activeKeys: DerivedFocalKeys? = null
@@ -272,7 +313,13 @@ class SyncRelaySessionManager(
     @Volatile
     private var debouncedPersistJob: Job? = null
 
-    private val _state = MutableStateFlow(SyncSessionUiState())
+    private val _state = MutableStateFlow(
+        SyncSessionUiState(
+            deviceName = defaultAndroidDeviceName(),
+            relayBaseUrl = defaultRelayBaseUrl,
+            isCustomRelay = false,
+        ),
+    )
     val state: StateFlow<SyncSessionUiState> = _state.asStateFlow()
 
     private val _incomingSpacesSnapshots = MutableSharedFlow<SyncEvent.SpacesSnapshotEvent>(
@@ -341,22 +388,50 @@ class SyncRelaySessionManager(
     val currentOutboundSeq: Long
         get() = outboundSeq.get()
 
+    fun currentDeviceName(): String = synchronized(stateLock) { effectiveDeviceNameLocked() }
+
     /**
-     * Generates a fresh 32-byte secret + `focal-pair://v1?secret=...` QR payload and SAS words.
+     * Generates a fresh 32-byte secret + `focal-pair://v1?secret=...` pairing link and SAS words.
+     * Embeds `&relay=...` automatically whenever a custom relay URL is active so joining devices
+     * connect to the exact same Cloudflare Worker relay with zero extra configuration.
      */
-    fun bootstrapPairingSession(connectRelay: Boolean = false): DerivedFocalKeys {
+    fun bootstrapPairingSession(
+        connectRelay: Boolean = false,
+        customRelayUrl: String? = null,
+    ): DerivedFocalKeys {
+        val validatedOverride = customRelayUrl?.let { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) {
+                ""
+            } else {
+                FocalSyncCrypto.validateRelayUrl(
+                    rawUrl = trimmed,
+                    allowInsecureLocalhost = allowInsecureLocalhost,
+                )
+            }
+        }
         val secret = FocalSyncCrypto.generatePairingSecret()
         val secretB64 = FocalSyncCrypto.bytesToBase64Url(secret)
-        val uri = FocalSyncCrypto.formatPairingUri(secret)
         val keys = FocalSyncCrypto.deriveFocalKeys(secret)
+        val effectiveRelay: String
+        val customRelayParam: String?
+        val resolvedName: String
         synchronized(stateLock) {
             stateMutatedByUser = true
+            if (validatedOverride != null) {
+                preferredRelayBaseUrl = validatedOverride.takeIf { it.isNotEmpty() && isCustomRelayUrl(it) }
+            }
+            effectiveRelay = preferredRelayBaseUrl ?: defaultRelayBaseUrl
+            customRelayParam = effectiveRelay.takeIf { isCustomRelayUrl(it) }
             activeSecretBase64Url = secretB64
-            activeRelayBaseUrl = defaultRelayBaseUrl
+            activeRelayBaseUrl = effectiveRelay
             activeKeys = keys
             replayTracker.clear()
+            peerDevicesBySenderId.clear()
             outboundSeq.set(1L)
+            resolvedName = effectiveDeviceNameLocked()
         }
+        val uri = FocalSyncCrypto.formatPairingUri(secret, customRelayParam)
         persistCurrentState(immediate = true)
 
         _state.value = SyncSessionUiState(
@@ -364,10 +439,13 @@ class SyncRelaySessionManager(
             pairingUri = uri,
             sasVerificationCode = keys.sas,
             roomIdShort = keys.roomId.take(12),
+            deviceName = resolvedName,
+            relayBaseUrl = effectiveRelay,
+            isCustomRelay = customRelayParam != null,
         )
 
         if (connectRelay) {
-            connectWebSocket(defaultRelayBaseUrl, keys)
+            connectWebSocket(effectiveRelay, keys)
         }
         return keys
     }
@@ -382,29 +460,129 @@ class SyncRelaySessionManager(
         )
         val keys = FocalSyncCrypto.deriveFocalKeys(parsed.secret)
         val effectiveRelay = parsed.relayUrl ?: defaultRelayBaseUrl
+        val isCustom = isCustomRelayUrl(effectiveRelay)
+        val resolvedName: String
         synchronized(stateLock) {
             stateMutatedByUser = true
             activeSecretBase64Url = parsed.secretBase64Url
             activeRelayBaseUrl = effectiveRelay
+            preferredRelayBaseUrl = effectiveRelay.takeIf { isCustom }
             activeKeys = keys
             replayTracker.clear()
+            peerDevicesBySenderId.clear()
             outboundSeq.set(1L)
+            resolvedName = effectiveDeviceNameLocked()
         }
         persistCurrentState(immediate = true)
 
-        _state.update {
-            it.copy(
-                status = SyncConnectionStatus.PAIRING_READY,
-                pairingUri = FocalSyncCrypto.formatPairingUri(parsed.secret, parsed.relayUrl),
-                sasVerificationCode = keys.sas,
-                roomIdShort = keys.roomId.take(12),
-            )
-        }
+        _state.value = SyncSessionUiState(
+            status = SyncConnectionStatus.PAIRING_READY,
+            pairingUri = FocalSyncCrypto.formatPairingUri(
+                parsed.secret,
+                effectiveRelay.takeIf { isCustom },
+            ),
+            sasVerificationCode = keys.sas,
+            roomIdShort = keys.roomId.take(12),
+            deviceName = resolvedName,
+            relayBaseUrl = effectiveRelay,
+            isCustomRelay = isCustom,
+        )
 
         if (connectRelay) {
             connectWebSocket(effectiveRelay, keys)
         }
         return keys
+    }
+
+    /**
+     * Sets a custom display name for this device (persisted across restarts).
+     * Passing a blank string reverts to the Android device model name (`Build.MODEL`).
+     */
+    fun setDeviceName(rawName: String): String {
+        val cleaned = sanitizeDeviceName(rawName)
+        val resolved = synchronized(stateLock) {
+            stateMutatedByUser = true
+            customDeviceName = cleaned.ifBlank { null }
+            effectiveDeviceNameLocked()
+        }
+        persistCurrentState(immediate = true)
+        _state.update { it.copy(deviceName = resolved) }
+        return resolved
+    }
+
+    /**
+     * Configures a custom Cloudflare Worker `wss://` (or `https://`) relay URL.
+     * Passing null or blank resets to [defaultRelayBaseUrl].
+     * When already paired, updates the pairing link with `&relay=...` and reconnects live.
+     */
+    fun setCustomRelayBaseUrl(
+        rawUrl: String?,
+        reconnectIfPaired: Boolean = true,
+    ): Result<String> {
+        val trimmed = rawUrl?.trim().orEmpty()
+        val validated = if (trimmed.isEmpty()) {
+            defaultRelayBaseUrl
+        } else {
+            try {
+                FocalSyncCrypto.validateRelayUrl(
+                    rawUrl = trimmed,
+                    allowInsecureLocalhost = allowInsecureLocalhost,
+                )
+            } catch (e: FocalCryptoException) {
+                return Result.failure(e)
+            }
+        }
+        val isCustom = isCustomRelayUrl(validated)
+        val keysToReconnect: DerivedFocalKeys?
+        val updatedPairingUri: String?
+        synchronized(stateLock) {
+            stateMutatedByUser = true
+            preferredRelayBaseUrl = validated.takeIf { isCustom }
+            activeRelayBaseUrl = validated
+            peerDevicesBySenderId.clear()
+            val savedSecret = activeSecretBase64Url
+            updatedPairingUri = if (!savedSecret.isNullOrBlank()) {
+                runCatching {
+                    val secretBytes = FocalSyncCrypto.base64UrlToBytes(savedSecret)
+                    FocalSyncCrypto.formatPairingUri(secretBytes, validated.takeIf { isCustom })
+                }.getOrNull()
+            } else {
+                null
+            }
+            val wasLiveOrConnecting = webSocket != null ||
+                _state.value.status != SyncConnectionStatus.PAIRING_READY
+            keysToReconnect = activeKeys?.takeIf {
+                reconnectIfPaired && !manualDisconnect && !suspendedForBackground && wasLiveOrConnecting
+            }
+        }
+        persistCurrentState(immediate = true)
+        _state.update { current ->
+            current.copy(
+                relayBaseUrl = validated,
+                isCustomRelay = isCustom,
+                pairingUri = updatedPairingUri ?: current.pairingUri,
+                peerDeviceName = null,
+                peerDevices = emptyList(),
+                desktopPresenceTabs = emptyList(),
+            )
+        }
+        if (keysToReconnect != null) {
+            connectWebSocket(validated, keysToReconnect)
+        }
+        return Result.success(validated)
+    }
+
+    /**
+     * Reconnects the WebSocket relay for an already-paired session (e.g., after network drop
+     * or manual disconnect). Returns `false` if no pairing secret is active.
+     */
+    fun reconnect(): Boolean {
+        val (keys, relayUrl) = synchronized(stateLock) {
+            activeKeys to activeRelayBaseUrl
+        }
+        if (keys == null) return false
+        connectWebSocket(relayUrl, keys)
+        return true
     }
 
     fun sendEvent(event: SyncEvent): Boolean {
@@ -428,13 +606,41 @@ class SyncRelaySessionManager(
 
     fun publishPresenceTabs(
         tabs: List<PresenceTabItem>,
-        deviceName: String = defaultAndroidDeviceName(),
+        deviceName: String = currentDeviceName(),
     ): Boolean {
+        val safeTabs = tabs.asSequence()
+            .filter { isSafeSyncHttpUrl(it.url) }
+            .take(MAX_TABS_PER_PEER)
+            .toList()
         return sendEvent(
             SyncEvent.PresenceTabsEvent(
-                deviceName = deviceName,
+                deviceName = sanitizeDeviceName(deviceName).ifBlank { currentDeviceName() },
                 platform = "android",
-                tabs = tabs,
+                tabs = safeTabs,
+            ),
+        )
+    }
+
+    /**
+     * Sends a single non-private HTTP(S) tab to all paired devices (Android phones, tablets,
+     * and Desktop Focal Bridge) as a continuity handoff card.
+     */
+    fun publishTabHandoff(
+        url: String,
+        title: String,
+        spaceId: String? = null,
+        strippedParams: List<String>? = null,
+    ): Boolean {
+        if (!isSafeSyncHttpUrl(url)) return false
+        val cleanUrl = url.trim()
+        val cleanTitle = title.filterNot { it.isISOControl() }.trim().take(200).ifBlank { cleanUrl }
+        return sendEvent(
+            SyncEvent.TabHandoffEvent(
+                url = cleanUrl,
+                title = cleanTitle,
+                strippedParams = strippedParams?.takeIf { it.isNotEmpty() },
+                spaceId = spaceId?.takeIf { it.isNotBlank() },
+                sourceDeviceName = currentDeviceName(),
             ),
         )
     }
@@ -472,27 +678,64 @@ class SyncRelaySessionManager(
             when (val ev = envelope.event) {
                 is SyncEvent.TabHandoffEvent -> {
                     if (!isSafeSyncHttpUrl(ev.url)) return
-                    val sanitizedHandoff = ev.copy(url = ev.url.trim())
+                    val sanitizedSource = sanitizeDeviceName(ev.sourceDeviceName).ifBlank { null }
+                    val sanitizedHandoff = ev.copy(
+                        url = ev.url.trim(),
+                        title = ev.title.filterNot { it.isISOControl() }.trim().take(200),
+                        sourceDeviceName = sanitizedSource,
+                    )
                     _state.update {
                         it.copy(
                             incomingHandoff = sanitizedHandoff,
-                            peerDeviceName = sanitizedHandoff.sourceDeviceName ?: it.peerDeviceName,
+                            peerDeviceName = sanitizedSource ?: it.peerDeviceName,
                         )
                     }
                 }
                 is SyncEvent.PresenceTabsEvent -> {
-                    if (ev.platform == "desktop") {
-                        val safeTabs = ev.tabs.filter { isSafeSyncHttpUrl(it.url) }
-                        _state.update {
-                            it.copy(
-                                peerDeviceName = ev.deviceName,
-                                desktopPresenceTabs = safeTabs,
+                    val normalizedPlatform = ev.platform.trim().lowercase().ifBlank { "android" }
+                    val fallbackPeerName = if (normalizedPlatform == "desktop") {
+                        "Desktop"
+                    } else {
+                        "Android Device"
+                    }
+                    val sanitizedPeerName = sanitizeDeviceName(ev.deviceName).ifBlank { fallbackPeerName }
+                    val safeTabs = ev.tabs.asSequence()
+                        .filter { isSafeSyncHttpUrl(it.url) }
+                        .take(MAX_TABS_PER_PEER)
+                        .map { item ->
+                            val cleanUrl = item.url.trim()
+                            item.copy(
+                                url = cleanUrl,
+                                title = item.title.filterNot { it.isISOControl() }.trim().take(160)
+                                    .ifBlank { cleanUrl },
                             )
                         }
-                    } else {
-                        _state.update {
-                            it.copy(peerDeviceName = ev.deviceName)
+                        .toList()
+                    val peerSnapshot = PeerDevicePresence(
+                        senderId = envelope.senderId,
+                        deviceName = sanitizedPeerName,
+                        platform = normalizedPlatform,
+                        tabs = safeTabs,
+                        lastUpdatedMs = envelope.timestampMs,
+                    )
+                    val sortedPeers = synchronized(stateLock) {
+                        peerDevicesBySenderId[envelope.senderId] = peerSnapshot
+                        while (peerDevicesBySenderId.size > MAX_PEER_DEVICES) {
+                            val oldestSender = peerDevicesBySenderId.values
+                                .minByOrNull { it.lastUpdatedMs }
+                                ?.senderId
+                                ?: break
+                            peerDevicesBySenderId.remove(oldestSender)
                         }
+                        peerDevicesBySenderId.values.sortedByDescending { it.lastUpdatedMs }
+                    }
+                    val desktopTabs = sortedPeers.firstOrNull { it.isDesktop }?.tabs.orEmpty()
+                    _state.update {
+                        it.copy(
+                            peerDeviceName = sanitizedPeerName,
+                            peerDevices = sortedPeers,
+                            desktopPresenceTabs = desktopTabs,
+                        )
                     }
                 }
                 is SyncEvent.SpacesSnapshotEvent -> {
@@ -516,33 +759,71 @@ class SyncRelaySessionManager(
     ): Pair<String, DerivedFocalKeys>? {
         outboundSeq.set(restored.outboundSeq.coerceAtLeast(1L))
         replayTracker.restore(restored.replaySnapshot)
+        customDeviceName = sanitizeDeviceName(restored.customDeviceName).ifBlank { null }
+        val restoredPreferredRelay = restored.preferredRelayBaseUrl
+            ?.takeIf { it.isNotBlank() }
+            ?.let { candidate ->
+                runCatching {
+                    FocalSyncCrypto.validateRelayUrl(
+                        rawUrl = candidate,
+                        allowInsecureLocalhost = allowInsecureLocalhost,
+                    )
+                }.getOrNull()
+            }
+            ?.takeIf { isCustomRelayUrl(it) }
+        preferredRelayBaseUrl = restoredPreferredRelay
+        val resolvedName = effectiveDeviceNameLocked()
+
         val savedSecretB64 = restored.secretBase64Url
         if (!savedSecretB64.isNullOrBlank()) {
             try {
                 val secretBytes = FocalSyncCrypto.base64UrlToBytes(savedSecretB64)
                 if (secretBytes.size == FocalSyncCrypto.SECRET_BYTE_LENGTH) {
                     val keys = FocalSyncCrypto.deriveFocalKeys(secretBytes)
-                    val relayUrl = restored.relayBaseUrl?.takeIf { it.isNotBlank() } ?: defaultRelayBaseUrl
+                    val validatedSavedRelay = restored.relayBaseUrl
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { candidate ->
+                            runCatching {
+                                FocalSyncCrypto.validateRelayUrl(
+                                    rawUrl = candidate,
+                                    allowInsecureLocalhost = allowInsecureLocalhost,
+                                )
+                            }.getOrNull()
+                        }
+                    val relayUrl = validatedSavedRelay ?: restoredPreferredRelay ?: defaultRelayBaseUrl
+                    val customRelay = relayUrl.takeIf { isCustomRelayUrl(it) }
                     activeSecretBase64Url = savedSecretB64
                     activeRelayBaseUrl = relayUrl
-                    activeKeys = keys
-                    val customRelay = relayUrl.takeIf {
-                        !it.trimEnd('/').equals(defaultRelayBaseUrl.trimEnd('/'), ignoreCase = true)
+                    if (customRelay != null && preferredRelayBaseUrl == null) {
+                        preferredRelayBaseUrl = customRelay
                     }
+                    activeKeys = keys
                     _state.value = SyncSessionUiState(
                         status = SyncConnectionStatus.PAIRING_READY,
                         pairingUri = FocalSyncCrypto.formatPairingUri(secretBytes, customRelay),
                         sasVerificationCode = keys.sas,
                         roomIdShort = keys.roomId.take(12),
+                        deviceName = resolvedName,
+                        relayBaseUrl = relayUrl,
+                        isCustomRelay = customRelay != null,
                     )
                     if (autoConnectRestoredSession && !manualDisconnect) {
                         return relayUrl to keys
                     }
+                    return null
                 }
             } catch (_: Exception) {
                 // Ignore corrupted persisted secret and start unpaired
             }
         }
+        val unpairedRelay = restoredPreferredRelay ?: defaultRelayBaseUrl
+        activeRelayBaseUrl = unpairedRelay
+        _state.value = SyncSessionUiState(
+            status = SyncConnectionStatus.UNPAIRED,
+            deviceName = resolvedName,
+            relayBaseUrl = unpairedRelay,
+            isCustomRelay = isCustomRelayUrl(unpairedRelay),
+        )
         return null
     }
 
@@ -715,15 +996,26 @@ class SyncRelaySessionManager(
 
     fun unpair() {
         disconnect()
+        val resolvedName: String
+        val preservedRelay: String
         synchronized(stateLock) {
             stateMutatedByUser = true
             activeKeys = null
             activeSecretBase64Url = null
             replayTracker.clear()
+            peerDevicesBySenderId.clear()
             outboundSeq.set(1L)
+            preservedRelay = preferredRelayBaseUrl ?: defaultRelayBaseUrl
+            activeRelayBaseUrl = preservedRelay
+            resolvedName = effectiveDeviceNameLocked()
         }
         persistCurrentState(immediate = true)
-        _state.value = SyncSessionUiState(status = SyncConnectionStatus.UNPAIRED)
+        _state.value = SyncSessionUiState(
+            status = SyncConnectionStatus.UNPAIRED,
+            deviceName = resolvedName,
+            relayBaseUrl = preservedRelay,
+            isCustomRelay = isCustomRelayUrl(preservedRelay),
+        )
     }
 
     private fun persistCurrentState(immediate: Boolean = false) {
@@ -767,7 +1059,17 @@ class SyncRelaySessionManager(
             relayBaseUrl = activeRelayBaseUrl.takeIf { activeSecretBase64Url != null },
             outboundSeq = outboundSeq.get(),
             replaySnapshot = replayTracker.snapshot(),
+            customDeviceName = customDeviceName,
+            preferredRelayBaseUrl = preferredRelayBaseUrl,
         )
+    }
+
+    private fun isCustomRelayUrl(url: String): Boolean {
+        return !url.trimEnd('/').equals(defaultRelayBaseUrl.trimEnd('/'), ignoreCase = true)
+    }
+
+    private fun effectiveDeviceNameLocked(): String {
+        return customDeviceName?.takeIf { it.isNotBlank() } ?: defaultAndroidDeviceName()
     }
 
     private fun defaultAndroidDeviceName(): String {

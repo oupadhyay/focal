@@ -73,9 +73,11 @@ import app.focal.feature.spaces.BookmarksSheetUiState
 import app.focal.feature.spaces.DownloadsSheet
 import app.focal.feature.spaces.HistorySheet
 import app.focal.feature.tabs.TabSwitcherSheet
+import app.focal.sync.SyncConnectionStatus
 import app.focal.sync.SyncSessionUiState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.Dispatchers
@@ -114,6 +116,7 @@ internal fun FocalOverlaySheetRouter(
     tabCountBySpace: ImmutableMap<String, Int>,
     searchPins: ImmutableList<QuickSquirclePin>,
     syncUiState: SyncSessionUiState,
+    syncStatusMessage: String?,
     browserSettings: FocalBrowserSettings,
     appChromeTheme: AppChromeTheme,
     totalBlockedTrackers: Long,
@@ -156,6 +159,9 @@ internal fun FocalOverlaySheetRouter(
     onCancelActiveSummarization: () -> Unit,
     onPrintOrSavePdf: () -> Unit,
     onCaptureFullPageScreenshot: () -> Unit,
+    onSendActiveTabToPairedDevices: () -> Unit,
+    onSetSyncDeviceName: (String) -> Unit,
+    onSetSyncRelayUrl: (String) -> Unit,
     onSaveImageToDownloads: (String) -> Unit,
     onCancelDownload: (DownloadRecordEntity) -> Unit,
     onRetryDownload: (DownloadRecordEntity) -> Unit,
@@ -279,13 +285,16 @@ internal fun FocalOverlaySheetRouter(
                             initialQuery = prefillQuery,
                             isPrivateAperture = isPrivateAperture,
                             pins = searchPins,
-                            continuityHandoff = syncUiState.incomingHandoff,
+                            continuityHandoff = if (isPrivateAperture) null else syncUiState.incomingHandoff,
                             onTogglePrivateAperture = { priv ->
                                 onRequestPrivateAperture(priv) {
                                     sessionVm.setPrivateAperture(priv)
                                 }
                             },
                             onNavigateToUrl = { targetUrl, priv ->
+                                if (!priv && syncUiState.incomingHandoff?.url == targetUrl) {
+                                    sessionVm.dismissIncomingHandoff()
+                                }
                                 sessionVm.openUrlInTab(
                                     url = targetUrl,
                                     privateMode = priv,
@@ -366,6 +375,12 @@ internal fun FocalOverlaySheetRouter(
                             onStartE2eePairing = {
                                 sessionVm.startBootstrapPairing()
                             },
+                            onJoinPairingUri = { uri ->
+                                sessionVm.stageIncomingPairingUri(uri)
+                            },
+                            onOpenSyncSettings = {
+                                onOpenGlobalSettings(SettingsSubPage.SyncAndDevices)
+                            },
                             onDismiss = {
                                 sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
                             },
@@ -376,6 +391,13 @@ internal fun FocalOverlaySheetRouter(
                         // Collect tabPreviews strictly inside TabSwitcher so thumbnail captures never recompose root (Perf P1-10)
                         val tabPreviews by sessionVm.tabPreviews.collectAsStateWithLifecycle()
                         val immutableTabPreviews = remember(tabPreviews) { tabPreviews.toImmutableMap() }
+                        val immutablePeerDevices = remember(syncUiState.peerDevices, isPrivateAperture) {
+                            if (isPrivateAperture) {
+                                persistentListOf()
+                            } else {
+                                syncUiState.peerDevices.toImmutableList()
+                            }
+                        }
                         val archivedTabs by remember(database) {
                             val retentionStart = System.currentTimeMillis() - TabMetadataEntity.ARCHIVE_RETENTION_MS
                             database.tabMetadataDao().observeArchivedTabs(retentionStart)
@@ -398,6 +420,7 @@ internal fun FocalOverlaySheetRouter(
                             tabPreviews = immutableTabPreviews,
                             isPrivateAperture = isPrivateAperture,
                             privateTabs = privateTabs,
+                            peerDevices = immutablePeerDevices,
                             onSelectSpace = { nextSpaceId ->
                                 sessionVm.selectSpace(nextSpaceId)
                             },
@@ -429,6 +452,17 @@ internal fun FocalOverlaySheetRouter(
                             },
                             onClearAllArchivedTabs = {
                                 sessionVm.clearAllArchivedTabs()
+                            },
+                            onOpenPeerTab = { url ->
+                                sessionVm.openUrlInTab(
+                                    url = url,
+                                    privateMode = false,
+                                    openInBackground = false,
+                                    forceNewTab = true,
+                                )
+                            },
+                            onOpenSyncSettings = {
+                                onOpenGlobalSettings(SettingsSubPage.SyncAndDevices)
                             },
                             onOpenBookmarks = {
                                 onBookmarksOpenedFromSwitcherChange(true)
@@ -484,6 +518,10 @@ internal fun FocalOverlaySheetRouter(
                         val sessionTelemetry = key(activeSession?.sessionId) {
                             activeSession?.telemetry?.collectAsStateWithLifecycle()?.value
                         }
+                        val canSendTabToDevices = !isPrivateAperture &&
+                            activeSession?.isPrivate != true &&
+                            syncUiState.status == SyncConnectionStatus.CONNECTED &&
+                            cleanedCurrentUrl.isNotBlank()
                         PageMenuAndSiteOverridesSheet(
                             domain = activeSessionState?.domain.orEmpty(),
                             fullUrl = rawUrl,
@@ -588,6 +626,15 @@ internal fun FocalOverlaySheetRouter(
                                 sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
                                 onCaptureFullPageScreenshot()
                             },
+                            onSendTabToPairedDevices = if (canSendTabToDevices) {
+                                {
+                                    sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                                    onSendActiveTabToPairedDevices()
+                                }
+                            } else {
+                                null
+                            },
+                            pairedDevicesCount = syncUiState.peerDevices.size,
                             onOpenHistory = {
                                 sessionVm.setOverlaySheet(ActiveOverlaySheet.History)
                             },
@@ -740,6 +787,8 @@ internal fun FocalOverlaySheetRouter(
                             aiSettingsState = aiSettingsUiState,
                             adblockFiltersState = adblockFiltersUiState,
                             passkeyStatus = passkeyStatusUiInfo,
+                            syncState = syncUiState,
+                            syncStatusMessage = syncStatusMessage,
                             currentSubPage = settingsSubPage,
                             onSubPageChange = onSettingsSubPageChange,
                             onUpdateSettings = { updated ->
@@ -769,6 +818,29 @@ internal fun FocalOverlaySheetRouter(
                             },
                             onDeleteSpace = { spaceId ->
                                 sessionVm.deleteSpace(spaceId)
+                            },
+                            onStartSyncPairing = {
+                                sessionVm.startBootstrapPairing()
+                            },
+                            onStageIncomingPairingUri = { uri ->
+                                sessionVm.stageIncomingPairingUri(uri)
+                            },
+                            onSetSyncDeviceName = onSetSyncDeviceName,
+                            onSetSyncRelayUrl = onSetSyncRelayUrl,
+                            onReconnectSync = {
+                                sessionVm.reconnectSync()
+                            },
+                            onUnpairSync = {
+                                sessionVm.unpairSync()
+                            },
+                            onOpenPeerTab = { url ->
+                                sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                                sessionVm.openUrlInTab(
+                                    url = url,
+                                    privateMode = false,
+                                    openInBackground = false,
+                                    forceNewTab = true,
+                                )
                             },
                             onToggleFilterList = onToggleFilterList,
                             onAddCustomFilterList = onAddCustomFilterList,

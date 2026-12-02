@@ -701,8 +701,8 @@ private fun CalmOpticalLaunchCanvas(
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
             .padding(horizontal = 24.dp, vertical = 18.dp),
     ) {
-        // Optional Top E2EE Desktop Continuity Handoff Chip (only rendered when active)
-        if (continuityHandoff != null && showContinuityChip) {
+        // Optional Top E2EE Multi-Device Continuity Handoff Chip (strictly hidden in Private Aperture)
+        if (continuityHandoff != null && showContinuityChip && !isPrivateAperture) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -721,7 +721,7 @@ private fun CalmOpticalLaunchCanvas(
                     isPrivate = isPrivateAperture,
                 )
                 Text(
-                    text = "${continuityHandoff.sourceDeviceName ?: "Desktop"} · ${continuityHandoff.title.ifBlank { continuityHandoff.url }}",
+                    text = "${continuityHandoff.sourceDeviceName ?: "Other Device"} · ${continuityHandoff.title.ifBlank { continuityHandoff.url }}",
                     style = typography.captionMetadata,
                     color = colors.inkPrimary,
                     maxLines = 1,

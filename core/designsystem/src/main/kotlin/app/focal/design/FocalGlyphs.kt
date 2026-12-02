@@ -712,4 +712,34 @@ object FocalGlyphs {
             lineTo(9.4f, 18.8f)
         }
     }
+
+    val Smartphone: ImageVector by lazy {
+        strokeIcon("FocalSmartphone", strokeWidth = 1.8f) {
+            moveTo(8.2f, 3.8f)
+            lineTo(15.8f, 3.8f)
+            arcTo(1.8f, 1.8f, 0f, isMoreThanHalf = false, isPositiveArc = true, 17.6f, 5.6f)
+            lineTo(17.6f, 18.4f)
+            arcTo(1.8f, 1.8f, 0f, isMoreThanHalf = false, isPositiveArc = true, 15.8f, 20.2f)
+            lineTo(8.2f, 20.2f)
+            arcTo(1.8f, 1.8f, 0f, isMoreThanHalf = false, isPositiveArc = true, 6.4f, 18.4f)
+            lineTo(6.4f, 5.6f)
+            arcTo(1.8f, 1.8f, 0f, isMoreThanHalf = false, isPositiveArc = true, 8.2f, 3.8f)
+            close()
+            // Subtle bottom indicator line
+            moveTo(10.6f, 17.4f)
+            lineTo(13.4f, 17.4f)
+        }
+    }
+
+    val Send: ImageVector by lazy {
+        strokeIcon("FocalSend", strokeWidth = 1.8f) {
+            moveTo(20.0f, 4.4f)
+            lineTo(3.8f, 10.6f)
+            lineTo(10.8f, 13.2f)
+            lineTo(13.4f, 20.2f)
+            close()
+            moveTo(20.0f, 4.4f)
+            lineTo(10.8f, 13.2f)
+        }
+    }
 }

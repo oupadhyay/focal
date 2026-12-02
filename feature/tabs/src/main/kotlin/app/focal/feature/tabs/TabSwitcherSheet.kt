@@ -87,6 +87,7 @@ import app.focal.design.FocalMotion
 import app.focal.design.FocalTheme
 import app.focal.design.SpaceAmbientPalette
 import app.focal.design.shaders.SmokedGlassBox
+import app.focal.sync.PeerDevicePresence
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
@@ -125,6 +126,7 @@ fun TabSwitcherSheet(
     tabPreviews: ImmutableMap<String, Bitmap> = persistentMapOf(),
     isPrivateAperture: Boolean = false,
     privateTabs: ImmutableList<TabMetadataEntity> = persistentListOf(),
+    peerDevices: ImmutableList<PeerDevicePresence> = persistentListOf(),
     nowEpochMs: Long = -1L,
     onSelectSpace: (String) -> Unit = {},
     onTogglePrivateMode: (Boolean) -> Unit = {},
@@ -136,6 +138,8 @@ fun TabSwitcherSheet(
     onRestoreArchivedTab: (String) -> Unit,
     onDeleteArchivedTab: (String) -> Unit = {},
     onClearAllArchivedTabs: () -> Unit = {},
+    onOpenPeerTab: ((url: String) -> Unit)? = null,
+    onOpenSyncSettings: (() -> Unit)? = null,
     onOpenBookmarks: () -> Unit = {},
     onNewSearch: (isPrivate: Boolean) -> Unit,
     onDone: () -> Unit,
@@ -225,6 +229,10 @@ fun TabSwitcherSheet(
     )
 
     var archiveExpanded by remember(activeSpaceId, isPrivateAperture) { mutableStateOf(false) }
+    var otherDevicesExpanded by remember(activeSpaceId, isPrivateAperture) { mutableStateOf(false) }
+    val totalPeerTabsCount = remember(peerDevices, isPrivateAperture) {
+        if (isPrivateAperture) 0 else peerDevices.sumOf { it.tabs.size }
+    }
 
     Box(
         modifier = modifier
@@ -281,11 +289,12 @@ fun TabSwitcherSheet(
                     onManageSpaces = onManageSpaces,
                 )
 
-                // Contextual sub-strip for Tidied archive, Private Close All, and 1-tap category auto-tidy toggle.
+                // Contextual sub-strip for Tidied archive, Other Devices live tabs, Private Close All, and auto-tidy toggle.
                 // Uses alpha instead of removing from layout during card drag so the deck never shifts under the finger.
                 val canToggleActiveSpaceTidy = !isPrivateAperture && activeSpace != null && onToggleSpaceAutoTidy != null
+                val hasOtherDeviceTabs = !isPrivateAperture && totalPeerTabsCount > 0 && onOpenPeerTab != null
                 val showSubStrip = (isPrivateAperture && privateTabs.isNotEmpty()) ||
-                    (!isPrivateAperture && (archivedTabs.isNotEmpty() || canToggleActiveSpaceTidy))
+                    (!isPrivateAperture && (archivedTabs.isNotEmpty() || hasOtherDeviceTabs || canToggleActiveSpaceTidy))
                 if (showSubStrip) {
                     val isDraggingNow = activeTabDrag != null
                     Row(
@@ -296,36 +305,104 @@ fun TabSwitcherSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (!isPrivateAperture && archivedTabs.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.surfacePillSubtle)
-                                    .clickable(enabled = !isDraggingNow) { archiveExpanded = !archiveExpanded }
-                                    .padding(horizontal = 11.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(
-                                    imageVector = FocalGlyphs.Clock,
-                                    contentDescription = null,
-                                    tint = colors.inkSecondary,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Text(
-                                    text = "Tidied (${archivedTabs.size})",
-                                    style = typography.captionMetadata,
-                                    color = colors.inkSecondary,
-                                )
-                                Icon(
-                                    imageVector = if (archiveExpanded) FocalGlyphs.ChevronDown else FocalGlyphs.ChevronRight,
-                                    contentDescription = null,
-                                    tint = colors.inkFaint,
-                                    modifier = Modifier.size(13.dp),
-                                )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (!isPrivateAperture && archivedTabs.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.surfacePillSubtle)
+                                        .clickable(enabled = !isDraggingNow) {
+                                            val next = !archiveExpanded
+                                            archiveExpanded = next
+                                            if (next) otherDevicesExpanded = false
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = FocalGlyphs.Clock,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "Tidied (${archivedTabs.size})",
+                                        style = typography.captionMetadata,
+                                        color = colors.inkSecondary,
+                                    )
+                                    Icon(
+                                        imageVector = if (archiveExpanded) FocalGlyphs.ChevronDown else FocalGlyphs.ChevronRight,
+                                        contentDescription = null,
+                                        tint = colors.inkFaint,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
                             }
-                        } else {
-                            Spacer(Modifier.size(1.dp))
+                            if (hasOtherDeviceTabs) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (otherDevicesExpanded) {
+                                                colors.surfacePillActive
+                                            } else {
+                                                colors.surfacePillSubtle
+                                            },
+                                        )
+                                        .testTag("tab_switcher_other_devices_toggle")
+                                        .clickable(enabled = !isDraggingNow) {
+                                            val next = !otherDevicesExpanded
+                                            otherDevicesExpanded = next
+                                            if (next) archiveExpanded = false
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = FocalGlyphs.Smartphone,
+                                        contentDescription = null,
+                                        tint = if (otherDevicesExpanded) {
+                                            colors.inkOnPillActive
+                                        } else {
+                                            colors.inkSecondary
+                                        },
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "Devices ($totalPeerTabsCount)",
+                                        style = typography.captionMetadata.copy(
+                                            fontWeight = if (otherDevicesExpanded) FontWeight.Medium else FontWeight.Normal,
+                                        ),
+                                        color = if (otherDevicesExpanded) {
+                                            colors.inkOnPillActive
+                                        } else {
+                                            colors.inkSecondary
+                                        },
+                                    )
+                                    Icon(
+                                        imageVector = if (otherDevicesExpanded) {
+                                            FocalGlyphs.ChevronDown
+                                        } else {
+                                            FocalGlyphs.ChevronRight
+                                        },
+                                        contentDescription = null,
+                                        tint = if (otherDevicesExpanded) {
+                                            colors.inkOnPillActive
+                                        } else {
+                                            colors.inkFaint
+                                        },
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                            if (isPrivateAperture || (archivedTabs.isEmpty() && !hasOtherDeviceTabs)) {
+                                Spacer(Modifier.size(1.dp))
+                            }
                         }
 
                         if (isPrivateAperture && privateTabs.isNotEmpty()) {
@@ -421,6 +498,12 @@ fun TabSwitcherSheet(
                         }
                     }
 
+                    LaunchedEffect(totalPeerTabsCount == 0) {
+                        if (totalPeerTabsCount == 0) {
+                            otherDevicesExpanded = false
+                        }
+                    }
+
                     TidiedTabsTray(
                         visible = !isPrivateAperture && !isDraggingNow && archiveExpanded && archivedTabs.isNotEmpty(),
                         archivedTabs = archivedTabs,
@@ -430,6 +513,18 @@ fun TabSwitcherSheet(
                         onDeleteArchivedTab = onDeleteArchivedTab,
                         onClearAllArchivedTabs = onClearAllArchivedTabs,
                     )
+
+                    if (onOpenPeerTab != null) {
+                        OtherDevicesTabsTray(
+                            visible = hasOtherDeviceTabs && !isDraggingNow && otherDevicesExpanded,
+                            peerDevices = peerDevices,
+                            onOpenPeerTab = { url ->
+                                otherDevicesExpanded = false
+                                onOpenPeerTab(url)
+                            },
+                            onOpenSyncSettings = onOpenSyncSettings,
+                        )
+                    }
                 }
             }
 
