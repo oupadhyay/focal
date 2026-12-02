@@ -91,6 +91,34 @@ internal class BrowserSyncCoordinator(
         syncManager.bootstrapPairingSession(connectRelay = true)
     }
 
+    fun setDeviceName(rawName: String): String = syncManager.setDeviceName(rawName)
+
+    fun setCustomRelayBaseUrl(rawUrl: String?): Result<String> = syncManager.setCustomRelayBaseUrl(rawUrl)
+
+    fun reconnect(): Boolean = syncManager.reconnect()
+
+    fun unpair() {
+        syncManager.unpair()
+    }
+
+    fun dismissIncomingHandoff() {
+        syncManager.dismissIncomingHandoff()
+    }
+
+    fun sendTabHandoff(
+        url: String,
+        title: String,
+        spaceId: String? = null,
+        strippedParams: List<String>? = null,
+    ): Boolean {
+        return syncManager.publishTabHandoff(
+            url = url,
+            title = title,
+            spaceId = spaceId,
+            strippedParams = strippedParams,
+        )
+    }
+
     /**
      * Applies inbound E2EE `SpacesSnapshotEvent` payloads atomically inside a Room transaction,
      * preserving local folder assignments, subtitles, and custom shortCodes while preventing
@@ -165,17 +193,17 @@ internal class BrowserSyncCoordinator(
     }
 
     /**
-     * Broadcasts non-private active Android tabs to paired Desktop peers when connected (`P1-10`).
-     * Private Aperture (`◎`) tabs are strictly excluded.
+     * Broadcasts non-private active Android tabs to all paired Android & Desktop peers when
+     * connected (`P1-10`). Private Aperture (`◎`) tabs are strictly excluded.
      */
     private fun observeOutboundPresenceTabs() {
         scope.launch(Dispatchers.IO) {
             combine(
-                syncManager.state.map { it.status }.distinctUntilChanged(),
+                syncManager.state.map { it.status to it.deviceName }.distinctUntilChanged(),
                 database.tabMetadataDao().observeAllActiveTabs(),
                 selectedTabIdFlow,
-            ) { status, activeTabs, currentSelectedId ->
-                Triple(status, activeTabs, currentSelectedId)
+            ) { (status, deviceName), activeTabs, currentSelectedId ->
+                Triple(status to deviceName, activeTabs, currentSelectedId)
             }
                 .debounce(600L)
                 .catch { err ->
@@ -185,7 +213,8 @@ internal class BrowserSyncCoordinator(
                         throw err
                     }
                 }
-                .collect { (status, activeTabs, currentSelectedId) ->
+                .collect { (statusAndName, activeTabs, currentSelectedId) ->
+                    val (status, deviceName) = statusAndName
                     if (status != SyncConnectionStatus.CONNECTED) return@collect
                     val presenceItems = activeTabs.take(24).map { tab ->
                         PresenceTabItem(
@@ -197,7 +226,10 @@ internal class BrowserSyncCoordinator(
                             lastActiveMs = tab.lastActiveEpochMs,
                         )
                     }
-                    syncManager.publishPresenceTabs(presenceItems)
+                    syncManager.publishPresenceTabs(
+                        tabs = presenceItems,
+                        deviceName = deviceName,
+                    )
                 }
         }
     }

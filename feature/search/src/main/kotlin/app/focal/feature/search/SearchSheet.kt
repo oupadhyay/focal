@@ -323,8 +323,8 @@ fun SearchSheet(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Optional E2EE Desktop Continuity Handoff Banner
-                if (continuityHandoff != null) {
+                // Optional E2EE Multi-Device Continuity Handoff Banner (never shown in Private Aperture)
+                if (continuityHandoff != null && !isPrivateAperture) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -345,7 +345,7 @@ fun SearchSheet(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "From ${continuityHandoff.sourceDeviceName ?: "Desktop"}",
+                                text = "From ${continuityHandoff.sourceDeviceName ?: "Other Device"}",
                                 style = typography.captionMetadata,
                                 color = colors.inkSecondary,
                             )

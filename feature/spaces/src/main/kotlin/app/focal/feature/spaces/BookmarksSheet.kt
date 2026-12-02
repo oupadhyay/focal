@@ -79,7 +79,8 @@ import app.focal.design.SpaceAmbientPalette
 import app.focal.design.consumeClicks
 import app.focal.design.focalSheetEntrance
 import app.focal.design.shaders.SmokedGlassBox
-import app.focal.sync.PresenceTabItem
+import app.focal.sync.PeerDevicePresence
+import app.focal.sync.SyncConnectionStatus
 import app.focal.sync.SyncSessionUiState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -106,7 +107,7 @@ data class BookmarksSheetUiState(
 /**
  * Dedicated Mobile Bookmarks Sheet — clean, zero-pinned-tabs list of saved bookmarks & folders
  * filterable by group (`All`, `Personal`, `Work`, `Reading`), with instant 1-tap opening,
- * Edit-mode removal, folder creation, and Desktop E2EE Sync access.
+ * Edit-mode removal, folder creation, and Multi-Device E2EE Sync access.
  */
 @Composable
 fun BookmarksSheet(
@@ -115,6 +116,8 @@ fun BookmarksSheet(
     onDeleteBookmark: (String) -> Unit = {},
     onCreateFolder: (spaceId: String, folderName: String) -> Unit,
     onStartE2eePairing: () -> Unit,
+    onJoinPairingUri: ((String) -> Unit)? = null,
+    onOpenSyncSettings: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -158,8 +161,26 @@ fun BookmarksSheet(
             .toImmutableList()
     }
 
-    val desktopTabs = remember(uiState.syncState.desktopPresenceTabs) {
-        uiState.syncState.desktopPresenceTabs.toImmutableList()
+    val syncedPeerDevices = remember(
+        uiState.syncState.peerDevices,
+        uiState.syncState.desktopPresenceTabs,
+        uiState.syncState.peerDeviceName,
+    ) {
+        if (uiState.syncState.peerDevices.isNotEmpty()) {
+            uiState.syncState.peerDevices.toImmutableList()
+        } else if (uiState.syncState.desktopPresenceTabs.isNotEmpty()) {
+            listOf(
+                PeerDevicePresence(
+                    senderId = "desktop",
+                    deviceName = uiState.syncState.peerDeviceName ?: "Desktop",
+                    platform = "desktop",
+                    tabs = uiState.syncState.desktopPresenceTabs,
+                    lastUpdatedMs = 0L,
+                ),
+            ).toImmutableList()
+        } else {
+            emptyList<PeerDevicePresence>().toImmutableList()
+        }
     }
 
     val dismissSettleScope = androidx.compose.runtime.rememberCoroutineScope()
@@ -274,6 +295,8 @@ fun BookmarksSheet(
                             }
                             cm?.setPrimaryClip(clip)
                         },
+                        onJoinPairingUri = onJoinPairingUri,
+                        onOpenSyncSettings = onOpenSyncSettings,
                         onBackToBookmarks = { showPairingModal = false },
                     )
                 } else {
@@ -752,13 +775,12 @@ fun BookmarksSheet(
                             }
                         }
 
-                        // Quiet Desktop Sync (E2EE) Presence Card
+                        // Multi-Device Sync (E2EE) Presence Card (Android + Desktop peers)
                         item(key = "desktop_presence_card", contentType = "desktop_presence") {
                             Box(modifier = Modifier.padding(top = 12.dp)) {
-                                LiveDesktopPresenceCard(
-                                    peerName = uiState.syncState.peerDeviceName,
-                                    desktopTabs = desktopTabs,
-                                    sasCode = uiState.syncState.sasVerificationCode,
+                                LiveSyncedDevicesCard(
+                                    syncState = uiState.syncState,
+                                    peerDevices = syncedPeerDevices,
                                     onOpenTab = onOpenUrl,
                                     onOpenPairingView = {
                                         if (uiState.syncState.pairingUri == null) {
@@ -821,15 +843,27 @@ fun BookmarksSheet(
 }
 
 @Composable
-private fun LiveDesktopPresenceCard(
-    peerName: String?,
-    desktopTabs: ImmutableList<PresenceTabItem>,
-    sasCode: String?,
+private fun LiveSyncedDevicesCard(
+    syncState: SyncSessionUiState,
+    peerDevices: ImmutableList<PeerDevicePresence>,
     onOpenTab: (String) -> Unit,
     onOpenPairingView: () -> Unit,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
+    val peersWithTabs = remember(peerDevices) { peerDevices.filter { it.tabs.isNotEmpty() } }
+    val allPeerTabEntries = remember(peersWithTabs) {
+        peersWithTabs.flatMap { peer -> peer.tabs.map { tab -> peer to tab } }
+    }
+    val hasDesktopOnly = peerDevices.isNotEmpty() && peerDevices.all { it.isDesktop }
+    val statusBadge = when (syncState.status) {
+        SyncConnectionStatus.CONNECTED -> "Connected"
+        SyncConnectionStatus.CONNECTING -> "Connecting"
+        SyncConnectionStatus.PAIRING_READY,
+        SyncConnectionStatus.DISCONNECTED,
+        -> "Paired"
+        SyncConnectionStatus.UNPAIRED -> if (syncState.sasVerificationCode != null) "Paired" else "Pair"
+    }
 
     FocalGroupedCard {
         Column(
@@ -849,13 +883,13 @@ private fun LiveDesktopPresenceCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = FocalGlyphs.Laptop,
+                        imageVector = if (hasDesktopOnly) FocalGlyphs.Laptop else FocalGlyphs.Smartphone,
                         contentDescription = null,
                         tint = colors.inkSecondary,
                         modifier = Modifier.size(17.dp),
                     )
                     Text(
-                        text = "Desktop Sync",
+                        text = "Synced Devices",
                         style = typography.urlDomainPill,
                         color = colors.inkPrimary,
                     )
@@ -865,7 +899,7 @@ private fun LiveDesktopPresenceCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = if (sasCode != null) "Paired" else "Pair",
+                        text = statusBadge,
                         style = typography.captionMetadata,
                         color = colors.inkSecondary,
                     )
@@ -878,15 +912,19 @@ private fun LiveDesktopPresenceCard(
                 }
             }
 
-            if (desktopTabs.isEmpty()) {
+            if (allPeerTabEntries.isEmpty()) {
+                val emptyText = when {
+                    peerDevices.isNotEmpty() -> "${peerDevices.first().deviceName} · No open tabs shared"
+                    syncState.peerDeviceName != null -> "${syncState.peerDeviceName} · No open tabs shared"
+                    else -> "Sync tabs & bookmarks across Android and Desktop (E2EE)"
+                }
                 Text(
-                    text = peerName?.let { "$it · No open tabs shared" }
-                        ?: "Pair desktop browser via E2EE QR code",
+                    text = emptyText,
                     style = typography.captionMetadata,
                     color = colors.inkSecondary,
                 )
             } else {
-                desktopTabs.take(3).forEach { tab ->
+                allPeerTabEntries.take(4).forEach { (peer, tab) ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -902,7 +940,7 @@ private fun LiveDesktopPresenceCard(
                             cornerRadius = 4.dp,
                         )
                         Text(
-                            text = "${peerName ?: "Desktop"} · ${tab.title.ifBlank { tab.url }}",
+                            text = "${peer.deviceName} · ${tab.title.ifBlank { tab.url }}",
                             style = typography.captionMetadata,
                             color = colors.inkSecondary,
                             maxLines = 1,
@@ -927,11 +965,14 @@ private fun E2eePairingCard(
     syncState: SyncSessionUiState,
     onGenerateNewSession: () -> Unit,
     onCopyPairingUri: (String) -> Unit,
+    onJoinPairingUri: ((String) -> Unit)? = null,
+    onOpenSyncSettings: (() -> Unit)? = null,
     onBackToBookmarks: () -> Unit,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
     val pairingUri = syncState.pairingUri ?: "Generating 256-bit secret…"
+    var joinLinkInput by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -943,7 +984,7 @@ private fun E2eePairingCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Desktop Pairing",
+                text = "Device Sync",
                 style = typography.sheetTitle,
                 color = colors.inkPrimary,
             )
@@ -971,7 +1012,7 @@ private fun E2eePairingCard(
         }
 
         Text(
-            text = "Paste or scan this URI in Focal Bridge. Keys stay on your devices.",
+            text = "Share or paste this link on your other Android phone or Desktop extension. Keys stay on your devices.",
             style = typography.bodyCompact,
             color = colors.inkSecondary,
         )
@@ -1018,6 +1059,77 @@ private fun E2eePairingCard(
             }
         }
 
+        if (onJoinPairingUri != null) {
+            FocalGroupedCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (joinLinkInput.isEmpty()) {
+                            Text(
+                                text = "Paste focal-pair:// link to join",
+                                style = typography.captionMetadata,
+                                color = colors.inkFaint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = joinLinkInput,
+                            onValueChange = { joinLinkInput = it },
+                            singleLine = true,
+                            textStyle = typography.captionMetadata.copy(color = colors.inkPrimary),
+                            cursorBrush = SolidColor(colors.inkPrimary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    val trimmed = joinLinkInput.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        onJoinPairingUri(trimmed)
+                                        joinLinkInput = ""
+                                    }
+                                },
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (joinLinkInput.isNotBlank()) {
+                                    colors.surfacePillActive
+                                } else {
+                                    colors.surfacePillSubtle
+                                },
+                            )
+                            .clickable(enabled = joinLinkInput.isNotBlank()) {
+                                val trimmed = joinLinkInput.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    onJoinPairingUri(trimmed)
+                                    joinLinkInput = ""
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "Join",
+                            style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
+                            color = if (joinLinkInput.isNotBlank()) {
+                                colors.inkOnPillActive
+                            } else {
+                                colors.inkFaint
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1050,6 +1162,24 @@ private fun E2eePairingCard(
                     text = "Copy Code",
                     style = typography.controlPillLabel,
                     color = colors.inkOnPillActive,
+                )
+            }
+        }
+
+        if (onOpenSyncSettings != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(colors.surfacePillSubtle)
+                    .clickable(onClick = onOpenSyncSettings)
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Sync Settings & Custom Relay",
+                    style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
+                    color = colors.inkSecondary,
                 )
             }
         }

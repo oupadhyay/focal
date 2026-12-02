@@ -123,6 +123,7 @@ import app.focal.feature.reader.SettingsSubPage
 import app.focal.feature.search.DefaultSearchSquirclePins
 import app.focal.feature.search.QuickSquirclePin
 import app.focal.sync.SyncRelaySessionManager
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CancellationException
@@ -462,6 +463,7 @@ private fun FocalRootCoordinator(
     // Community & custom Adblock Filter Lists state + Passkeys/WebAuthn diagnostics
     val adblockFilterListsState by adblockFilterListManager.state.collectAsStateWithLifecycle()
     var filterListStatusMessage by remember { mutableStateOf<String?>(null) }
+    var syncStatusMessage by remember { mutableStateOf<String?>(null) }
     val adblockFiltersUiState = remember(adblockFilterListsState, filterListStatusMessage) {
         AdblockFiltersUiState(
             lists = adblockFilterListsState.lists.map { entry ->
@@ -891,6 +893,7 @@ private fun FocalRootCoordinator(
         }
     }
     val openGlobalSettings: (SettingsSubPage) -> Unit = { targetPage ->
+        syncStatusMessage = null
         settingsSubPage = targetPage
         assistantController.refreshSettingsUi()
         sessionVm.setOverlaySheet(ActiveOverlaySheet.GlobalSettings)
@@ -2238,6 +2241,9 @@ private fun FocalRootCoordinator(
                 )
                 val showSidebar = windowPosture.showAdaptiveSidebar && !isInPictureInPictureMode
                 val displayedSidebarTabs = if (isPrivateAperture) privateTabs else immutableActiveTabs
+                val sidebarPeerDevices = remember(syncUiState.peerDevices, isPrivateAperture) {
+                    if (isPrivateAperture) persistentListOf() else syncUiState.peerDevices.toImmutableList()
+                }
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     Row(modifier = Modifier.fillMaxSize()) {
@@ -2253,6 +2259,15 @@ private fun FocalRootCoordinator(
                                 collapsed = sidebarCollapsed,
                                 expandedWidthDp = windowPosture.expandedSidebarWidthDp.dp,
                                 collapsedWidthDp = windowPosture.collapsedSidebarWidthDp.dp,
+                                peerDevices = sidebarPeerDevices,
+                                onOpenPeerTab = { url ->
+                                    sessionVm.openUrlInTab(
+                                        url = url,
+                                        privateMode = false,
+                                        openInBackground = false,
+                                        forceNewTab = true,
+                                    )
+                                },
                                 onToggleCollapsed = { sidebarCollapsed = !sidebarCollapsed },
                                 onOpenSearch = { sessionVm.openSearchSheet(forNewTab = false) },
                                 onNewTab = {
@@ -2298,7 +2313,7 @@ private fun FocalRootCoordinator(
                                 isOverlaySheetOpen = overlaySheet != ActiveOverlaySheet.None,
                                 isInPictureInPictureMode = isInPictureInPictureMode,
                                 backdropGraphicsLayer = viewportBackdropLayer,
-                                continuityHandoff = syncUiState.incomingHandoff,
+                                continuityHandoff = if (isPrivateAperture) null else syncUiState.incomingHandoff,
                                 mediaMiniPlayerInfo = dockMediaState?.media,
                                 isMediaMiniPlayerSuppressed = mediaBridgeState != null && dockMediaState == null,
                                 isMediaFromBackgroundTab = dockMediaState != null && dockMediaState?.sessionTabId != selectedTabId,
@@ -2520,6 +2535,7 @@ private fun FocalRootCoordinator(
                             tabCountBySpace = tabCountBySpace,
                             searchPins = searchPins,
                             syncUiState = syncUiState,
+                            syncStatusMessage = syncStatusMessage,
                             browserSettings = browserSettings,
                             appChromeTheme = appChromeTheme,
                             totalBlockedTrackers = totalBlockedTrackers,
@@ -2576,6 +2592,42 @@ private fun FocalRootCoordinator(
                             onCancelActiveSummarization = cancelActiveSummarization,
                             onPrintOrSavePdf = printOrSavePdfActivePage,
                             onCaptureFullPageScreenshot = captureFullPageScreenshotActivePage,
+                            onSendActiveTabToPairedDevices = {
+                                val rawUrl = activeSessionState?.url.orEmpty()
+                                val cleaned = if (rawUrl.isNotBlank() && rawUrl != "about:blank") {
+                                    adblockController.cleanTrackingUrl(rawUrl)
+                                } else {
+                                    null
+                                }
+                                val sent = sessionVm.sendActiveTabToPairedDevices(
+                                    cleanedUrlOverride = cleaned?.cleanUrl,
+                                    strippedParams = cleaned?.strippedParams,
+                                )
+                                downloadBannerNotice = if (sent) {
+                                    DownloadBannerNotice(
+                                        fileName = "Tab Sync",
+                                        isCompleted = true,
+                                        customMessage = "Sent tab to paired devices",
+                                    )
+                                } else {
+                                    DownloadBannerNotice(
+                                        fileName = "Tab Sync",
+                                        errorMessage = "Could not send tab",
+                                        customMessage = "Couldn't send tab — check sync connection",
+                                    )
+                                }
+                            },
+                            onSetSyncDeviceName = { name ->
+                                val saved = sessionVm.setSyncDeviceName(name)
+                                syncStatusMessage = "Device name saved as \"$saved\""
+                            },
+                            onSetSyncRelayUrl = { rawUrl ->
+                                val result = sessionVm.setSyncRelayBaseUrl(rawUrl)
+                                syncStatusMessage = result.fold(
+                                    onSuccess = { url -> "Relay set to $url" },
+                                    onFailure = { err -> err.message ?: "Relay URL must use wss:// or https://" },
+                                )
+                            },
                             onSaveImageToDownloads = saveImageToDownloads,
                             onCancelDownload = cancelDownloadRecord,
                             onRetryDownload = retryDownloadRecord,

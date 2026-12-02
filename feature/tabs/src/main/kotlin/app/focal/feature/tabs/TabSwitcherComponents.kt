@@ -71,10 +71,12 @@ import app.focal.database.SpaceEntity
 import app.focal.database.TabMetadataEntity
 import app.focal.design.FocalGlyphs
 import app.focal.design.FocalGroupedCard
+import app.focal.design.FocalHairlineDivider
 import app.focal.design.FocalMotion
 import app.focal.design.FocalTheme
 import app.focal.design.SiteFavicon
 import app.focal.design.SpaceAmbientPalette
+import app.focal.sync.PeerDevicePresence
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.coroutines.delay
@@ -271,6 +273,149 @@ internal fun TidiedTabsTray(
                                 style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
                                 color = colors.inkSecondary,
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OtherDevicesTabsTray(
+    visible: Boolean,
+    peerDevices: ImmutableList<PeerDevicePresence>,
+    onOpenPeerTab: (String) -> Unit,
+    onOpenSyncSettings: (() -> Unit)?,
+) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+    val peersWithTabs = remember(peerDevices) {
+        peerDevices.filter { it.tabs.isNotEmpty() }
+    }
+
+    AnimatedVisibility(
+        visible = visible && peersWithTabs.isNotEmpty(),
+        enter = fadeIn(animationSpec = tween(150)) +
+            expandVertically(animationSpec = FocalMotion.menuSubtabSpring()),
+        exit = fadeOut(animationSpec = tween(115)) +
+            shrinkVertically(animationSpec = FocalMotion.menuSubtabSpring()),
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 18.dp)
+                .testTag("tab_switcher_other_devices_tray"),
+        ) {
+            FocalGroupedCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Tabs on Other Devices",
+                            style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
+                            color = colors.inkPrimary,
+                        )
+                        if (onOpenSyncSettings != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePillSubtle)
+                                    .testTag("tab_switcher_sync_settings_button")
+                                    .clickable(role = Role.Button, onClick = onOpenSyncSettings)
+                                    .padding(horizontal = 9.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = "Sync Settings",
+                                    style = typography.captionMetadata,
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        peersWithTabs.forEachIndexed { peerIdx, peer ->
+                            if (peerIdx > 0) {
+                                FocalHairlineDivider()
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (peer.isDesktop) FocalGlyphs.Laptop else FocalGlyphs.Smartphone,
+                                        contentDescription = null,
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = peer.deviceName,
+                                        style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.inkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "${peer.tabs.size}",
+                                        style = typography.captionMetadata,
+                                        color = colors.inkFaint,
+                                    )
+                                }
+
+                                peer.tabs.forEach { tab ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .testTag("tab_switcher_peer_tab_${peer.senderId}_${tab.id}")
+                                            .clickable(role = Role.Button) { onOpenPeerTab(tab.url) }
+                                            .padding(horizontal = 4.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        SiteFavicon(
+                                            urlOrDomain = tab.url,
+                                            allowNetworkFetch = true,
+                                            size = 16.dp,
+                                            cornerRadius = 4.dp,
+                                        )
+                                        Text(
+                                            text = tab.title.ifBlank { tab.url },
+                                            style = typography.captionMetadata,
+                                            color = colors.inkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Icon(
+                                            imageVector = FocalGlyphs.ExternalArrow,
+                                            contentDescription = "Open tab",
+                                            tint = colors.inkFaint,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

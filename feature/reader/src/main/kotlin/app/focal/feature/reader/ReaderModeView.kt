@@ -430,6 +430,8 @@ fun PageMenuAndSiteOverridesSheet(
     onOpenGlobalSettings: () -> Unit = {},
     onPrintOrSavePdf: (() -> Unit)? = null,
     onCaptureFullPageScreenshot: (() -> Unit)? = null,
+    onSendTabToPairedDevices: (() -> Unit)? = null,
+    pairedDevicesCount: Int = 0,
     openInAppLabel: String? = null,
     onOpenInApp: () -> Unit = {},
     onResetHiddenElements: () -> Unit = {},
@@ -672,6 +674,22 @@ fun PageMenuAndSiteOverridesSheet(
                                         enabled = true,
                                         showChevron = true,
                                         onClick = onOpenInApp,
+                                    )
+                                    FocalHairlineDivider()
+                                }
+                                if (hasActivePage && !isPrivateAperture && onSendTabToPairedDevices != null) {
+                                    FocalMenuRow(
+                                        title = "Send Tab to Devices",
+                                        subtitle = if (pairedDevicesCount > 0) {
+                                            "$pairedDevicesCount paired device${if (pairedDevicesCount == 1) "" else "s"}"
+                                        } else {
+                                            "Send to paired E2EE sync room"
+                                        },
+                                        icon = FocalGlyphs.Send,
+                                        enabled = true,
+                                        showChevron = true,
+                                        onClick = onSendTabToPairedDevices,
+                                        modifier = Modifier.testTag("page_menu_send_tab_row"),
                                     )
                                     FocalHairlineDivider()
                                 }

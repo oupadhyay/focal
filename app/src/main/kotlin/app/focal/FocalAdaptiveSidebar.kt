@@ -47,8 +47,13 @@ import app.focal.design.FocalMotion
 import app.focal.design.FocalTheme
 import app.focal.design.SiteFavicon
 import app.focal.design.SpaceAmbientPalette
+import app.focal.sync.PeerDevicePresence
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.persistentListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 
 /**
  * Collapsible Smoked Glass Space & Tab Sidebar rendered on expanded viewports (`>= 600.dp`) —
@@ -69,6 +74,8 @@ fun FocalAdaptiveSidebar(
     collapsed: Boolean,
     expandedWidthDp: Dp,
     collapsedWidthDp: Dp = 56.dp,
+    peerDevices: ImmutableList<PeerDevicePresence> = persistentListOf(),
+    onOpenPeerTab: ((String) -> Unit)? = null,
     onToggleCollapsed: () -> Unit,
     onOpenSearch: () -> Unit,
     onNewTab: () -> Unit,
@@ -355,6 +362,12 @@ fun FocalAdaptiveSidebar(
                     }
                 }
 
+                var otherDevicesExpanded by remember(isPrivateAperture) { mutableStateOf(true) }
+                val peersWithTabs = remember(peerDevices, isPrivateAperture) {
+                    if (isPrivateAperture) emptyList() else peerDevices.filter { it.tabs.isNotEmpty() }
+                }
+                val totalPeerTabs = remember(peersWithTabs) { peersWithTabs.sumOf { it.tabs.size } }
+
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -410,6 +423,116 @@ fun FocalAdaptiveSidebar(
                                     tint = colors.inkFaint,
                                     modifier = Modifier.size(11.dp),
                                 )
+                            }
+                        }
+                    }
+
+                    if (!isPrivateAperture && peersWithTabs.isNotEmpty() && onOpenPeerTab != null) {
+                        item(key = "sidebar_other_devices_divider") {
+                            Box(modifier = Modifier.padding(vertical = 6.dp)) {
+                                FocalHairlineDivider(insetStart = 4.dp)
+                            }
+                        }
+                        item(key = "sidebar_other_devices_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .testTag("adaptive_sidebar_other_devices_header")
+                                    .clickable(role = Role.Button) {
+                                        otherDevicesExpanded = !otherDevicesExpanded
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = FocalGlyphs.Smartphone,
+                                        contentDescription = null,
+                                        tint = colors.inkFaint,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = "Other Devices ($totalPeerTabs)",
+                                        style = typography.captionMetadata,
+                                        color = colors.inkFaint,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (otherDevicesExpanded) {
+                                        FocalGlyphs.ChevronDown
+                                    } else {
+                                        FocalGlyphs.ChevronRight
+                                    },
+                                    contentDescription = null,
+                                    tint = colors.inkFaint,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
+                        if (otherDevicesExpanded) {
+                            peersWithTabs.forEach { peer ->
+                                item(key = "sidebar_peer_header_${peer.senderId}") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (peer.isDesktop) {
+                                                FocalGlyphs.Laptop
+                                            } else {
+                                                FocalGlyphs.Smartphone
+                                            },
+                                            contentDescription = null,
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Text(
+                                            text = peer.deviceName,
+                                            style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.inkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                items(
+                                    items = peer.tabs,
+                                    key = { tab -> "sidebar_peer_${peer.senderId}_${tab.id}" },
+                                ) { tab ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .testTag("adaptive_sidebar_peer_tab_${peer.senderId}_${tab.id}")
+                                            .clickable(role = Role.Button) { onOpenPeerTab(tab.url) }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        SiteFavicon(
+                                            urlOrDomain = tab.url,
+                                            allowNetworkFetch = true,
+                                            size = 15.dp,
+                                            cornerRadius = 4.dp,
+                                        )
+                                        Text(
+                                            text = tab.title.ifBlank { tab.url },
+                                            style = typography.captionMetadata,
+                                            color = colors.inkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

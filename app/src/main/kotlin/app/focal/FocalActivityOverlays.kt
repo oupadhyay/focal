@@ -617,6 +617,7 @@ internal data class DownloadBannerNotice(
     val isInProgress: Boolean = false,
     val savedRecord: DownloadRecordEntity? = null,
     val errorMessage: String? = null,
+    val customMessage: String? = null,
 )
 
 @Composable
@@ -632,7 +633,9 @@ internal fun FocalDownloadStartedPill(
     val typography = FocalTheme.typography
     val pillShape = RoundedCornerShape(24.dp)
     val pillTint = rememberUpdatedState(colors.effectiveSheetGlass)
+    val isCustomNotice = notice.customMessage != null
     val labelText = when {
+        notice.customMessage != null -> notice.customMessage
         notice.errorMessage != null -> "Couldn't save ${notice.fileName}"
         notice.isCompleted -> "Saved ${notice.fileName}"
         else -> "Downloading ${notice.fileName}"
@@ -652,7 +655,7 @@ internal fun FocalDownloadStartedPill(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
-                imageVector = FocalGlyphs.Download,
+                imageVector = if (isCustomNotice) FocalGlyphs.Send else FocalGlyphs.Download,
                 contentDescription = null,
                 tint = colors.inkPrimary,
                 modifier = Modifier.size(15.dp),
@@ -666,7 +669,7 @@ internal fun FocalDownloadStartedPill(
                 modifier = Modifier.weight(1f, fill = false),
             )
             val savedRecord = notice.savedRecord
-            if (notice.errorMessage == null && notice.isCompleted && savedRecord != null) {
+            if (!isCustomNotice && notice.errorMessage == null && notice.isCompleted && savedRecord != null) {
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
@@ -682,7 +685,7 @@ internal fun FocalDownloadStartedPill(
                         color = colors.inkOnPillActive,
                     )
                 }
-            } else if (notice.errorMessage == null && showDownloadsButton) {
+            } else if (!isCustomNotice && notice.errorMessage == null && showDownloadsButton) {
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)

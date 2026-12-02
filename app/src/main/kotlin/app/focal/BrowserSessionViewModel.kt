@@ -175,7 +175,11 @@ class BrowserSessionViewModel(
         database = database,
         syncManager = syncManager,
         selectedTabIdFlow = _selectedTabId,
-        onPairingConfirmed = { _overlaySheet.value = ActiveOverlaySheet.Bookmarks },
+        onPairingConfirmed = {
+            if (_overlaySheet.value != ActiveOverlaySheet.GlobalSettings) {
+                _overlaySheet.value = ActiveOverlaySheet.Bookmarks
+            }
+        },
     )
     val pendingPairingRequest: StateFlow<PendingPairingRequest?>
         get() = syncCoordinator.pendingPairingRequest
@@ -1025,6 +1029,44 @@ class BrowserSessionViewModel(
 
     fun startBootstrapPairing() {
         syncCoordinator.startBootstrapPairing()
+    }
+
+    fun setSyncDeviceName(rawName: String): String = syncCoordinator.setDeviceName(rawName)
+
+    fun setSyncRelayBaseUrl(rawUrl: String?): Result<String> = syncCoordinator.setCustomRelayBaseUrl(rawUrl)
+
+    fun reconnectSync(): Boolean = syncCoordinator.reconnect()
+
+    fun unpairSync() {
+        syncCoordinator.unpair()
+    }
+
+    fun dismissIncomingHandoff() {
+        syncCoordinator.dismissIncomingHandoff()
+    }
+
+    /**
+     * Sends the active non-private tab to all paired devices as an E2EE continuity handoff.
+     * Strictly refuses Private Aperture tabs (`isPrivateAperture` or `session.isPrivate`).
+     */
+    fun sendActiveTabToPairedDevices(
+        cleanedUrlOverride: String? = null,
+        strippedParams: List<String>? = null,
+    ): Boolean {
+        if (_isPrivateAperture.value) return false
+        val currentId = _selectedTabId.value ?: return false
+        val session = getSession(currentId) ?: return false
+        if (session.isPrivate) return false
+        val state = session.state.value
+        val targetUrl = cleanedUrlOverride?.trim()?.takeIf { it.isNotBlank() } ?: state.url.trim()
+        if (targetUrl.isBlank() || targetUrl == "about:blank") return false
+        val title = state.title.ifBlank { state.domain.ifBlank { targetUrl } }
+        return syncCoordinator.sendTabHandoff(
+            url = targetUrl,
+            title = title,
+            spaceId = _activeSpaceId.value,
+            strippedParams = strippedParams,
+        )
     }
 
     /**
