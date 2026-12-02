@@ -49,6 +49,11 @@ data class CleanedUrlResult(
  */
 interface AdblockController {
     val totalBlockedCount: StateFlow<Long>
+
+    /** Monotonic generation incremented whenever filter lists reload so WebView cosmetic CSS caches invalidate. */
+    val filterRulesGeneration: StateFlow<Long>
+        get() = DEFAULT_RULES_GENERATION
+
     fun checkNetworkRequest(requestUrl: String, sourceUrl: String, resourceType: String): BlockDecision
     fun cosmeticCssForUrl(url: String): String
 
@@ -64,6 +69,13 @@ interface AdblockController {
     ): String = ""
 
     fun cleanTrackingUrl(rawUrl: String): CleanedUrlResult
+
+    /** Unwraps Google/Bing AMP viewer/cache URLs and AMP query flags into canonical publisher URLs. */
+    fun deampUrl(rawUrl: String): DeAmpResult = AmpUrlCleaner.deampUrl(rawUrl)
+
+    companion object {
+        private val DEFAULT_RULES_GENERATION = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    }
 }
 
 /**

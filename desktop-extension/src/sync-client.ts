@@ -21,6 +21,7 @@ import {
   type SpacesSnapshotEvent,
   type SyncEvent,
   type TabHandoffEvent,
+  buildV2WebSocketProtocols,
   decryptEnvelope,
   encryptEnvelope,
   isValidRoomId,
@@ -63,7 +64,8 @@ export interface FocalSyncClientOptions {
   baseBackoffMs?: number;
   maxBackoffMs?: number;
   jitterRatio?: number;
-  wsFactory?: (url: string) => WebSocketLike;
+  wsFactory?: (url: string, protocols?: string[]) => WebSocketLike;
+  protocolVersion?: 1 | 2;
   onEnvelope?: (envelope: EncryptedEnvelope<SyncEvent>) => void | Promise<void>;
   onStatusChange?: (status: SyncConnectionStatus) => void;
   onPersistState?: (state: PersistedSyncClientState) => void | Promise<void>;
@@ -81,11 +83,12 @@ const textEncoder = new TextEncoder();
 
 /**
  * Normalizes a relay origin (`wss://`, `ws://`, `https://`, `http://`) and
- * builds the `/v1/rooms/:roomId` WebSocket endpoint URL.
+ * builds the `/v2/rooms/:roomIdV2` (or legacy `/v1/rooms/:roomId`) WebSocket endpoint URL.
  */
 export function buildRoomWebSocketUrl(
   relayBaseUrl: string,
-  roomId: string
+  roomId: string,
+  protocolVersion: 1 | 2 = 2
 ): string {
   if (!isValidRoomId(roomId)) {
     throw new FocalCryptoError("Invalid 64-char hex roomId");
@@ -101,7 +104,8 @@ export function buildRoomWebSocketUrl(
     );
   }
   const basePath = parsed.pathname.replace(/\/+$/, "");
-  parsed.pathname = `${basePath}/v1/rooms/${roomId}`;
+  const versionPrefix = protocolVersion === 1 ? "v1" : "v2";
+  parsed.pathname = `${basePath}/${versionPrefix}/rooms/${roomId}`;
   parsed.search = "";
   parsed.hash = "";
   return parsed.toString();
@@ -134,11 +138,12 @@ export class FocalSyncClient {
   private readonly keys: DerivedFocalKeys;
   private readonly senderId: string;
   private readonly relayBaseUrl: string;
+  private readonly protocolVersion: 1 | 2;
   private readonly maxQueueSize: number;
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
   private readonly jitterRatio: number;
-  private readonly wsFactory: (url: string) => WebSocketLike;
+  private readonly wsFactory: (url: string, protocols?: string[]) => WebSocketLike;
   private readonly onEnvelope?: (
     envelope: EncryptedEnvelope<SyncEvent>
   ) => void | Promise<void>;
@@ -166,6 +171,7 @@ export class FocalSyncClient {
     this.keys = options.keys;
     this.senderId = options.senderId.trim();
     this.relayBaseUrl = options.relayBaseUrl ?? DEFAULT_RELAY_BASE_URL;
+    this.protocolVersion = options.protocolVersion ?? 2;
     this.maxQueueSize = Math.max(1, options.maxQueueSize ?? 100);
     this.baseBackoffMs = Math.max(50, options.baseBackoffMs ?? 500);
     this.maxBackoffMs = Math.max(
@@ -174,7 +180,11 @@ export class FocalSyncClient {
     );
     this.jitterRatio = options.jitterRatio ?? 0.2;
     this.wsFactory =
-      options.wsFactory ?? ((url: string) => new WebSocket(url) as unknown as WebSocketLike);
+      options.wsFactory ??
+      ((url: string, protocols?: string[]) =>
+        (protocols && protocols.length > 0
+          ? new WebSocket(url, protocols)
+          : new WebSocket(url)) as unknown as WebSocketLike);
     this.onEnvelope = options.onEnvelope;
     this.onStatusChange = options.onStatusChange;
     this.onPersistState = options.onPersistState;
@@ -211,6 +221,10 @@ export class FocalSyncClient {
     return this.keys.roomId;
   }
 
+  getRoomIdV2(): string {
+    return this.keys.roomIdV2;
+  }
+
   getSas(): string {
     return this.keys.sas;
   }
@@ -242,14 +256,21 @@ export class FocalSyncClient {
       this.reconnectAttempt > 0 ? "reconnecting" : "connecting"
     );
 
+    const targetRoomId =
+      this.protocolVersion === 2 ? this.keys.roomIdV2 : this.keys.roomId;
     const endpointUrl = buildRoomWebSocketUrl(
       this.relayBaseUrl,
-      this.keys.roomId
+      targetRoomId,
+      this.protocolVersion
     );
+    const protocols =
+      this.protocolVersion === 2
+        ? buildV2WebSocketProtocols(this.keys)
+        : undefined;
 
     let ws: WebSocketLike;
     try {
-      ws = this.wsFactory(endpointUrl);
+      ws = this.wsFactory(endpointUrl, protocols);
     } catch (err) {
       this.reportError(
         err instanceof Error ? err : new Error("WebSocket creation failed")

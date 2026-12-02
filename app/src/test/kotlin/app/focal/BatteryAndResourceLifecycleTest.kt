@@ -2,6 +2,7 @@ package app.focal
 
 import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.focal.database.FocalDatabase
@@ -20,6 +21,7 @@ import app.focal.feature.tabs.AutoArchiveTabsWorker
 import app.focal.sync.InMemorySyncStateStore
 import app.focal.sync.SyncRelaySessionManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,10 +51,12 @@ class BatteryAndResourceLifecycleTest {
     private lateinit var engine: RecordingBrowserEngine
     private lateinit var syncManager: SyncRelaySessionManager
     private var fakeClockMs: Long = 100_000L
+    private val createdViewModels = mutableListOf<BrowserSessionViewModel>()
 
     @Before
     fun setUp() {
         FocalMediaBridge.clearAll()
+        createdViewModels.clear()
         database = Room.inMemoryDatabaseBuilder(
             ApplicationProvider.getApplicationContext(),
             FocalDatabase::class.java,
@@ -70,6 +74,10 @@ class BatteryAndResourceLifecycleTest {
 
     @After
     fun tearDown() {
+        createdViewModels.forEach { it.viewModelScope.cancel() }
+        createdViewModels.clear()
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        Thread.sleep(50L)
         FocalMediaBridge.clearAll()
         database.close()
     }
@@ -440,7 +448,7 @@ class BatteryAndResourceLifecycleTest {
         syncManager = syncManager,
         thumbnailDiskCache = null,
         monotonicClockMs = { fakeClockMs },
-    )
+    ).also { createdViewModels += it }
 
     private class RecordingBrowserEngine : BrowserEngine {
         val sessions = mutableListOf<RecordingEngineSession>()

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -427,6 +428,8 @@ fun PageMenuAndSiteOverridesSheet(
     onOpenHistory: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     onOpenGlobalSettings: () -> Unit = {},
+    onPrintOrSavePdf: (() -> Unit)? = null,
+    onCaptureFullPageScreenshot: (() -> Unit)? = null,
     openInAppLabel: String? = null,
     onOpenInApp: () -> Unit = {},
     onResetHiddenElements: () -> Unit = {},
@@ -466,6 +469,7 @@ fun PageMenuAndSiteOverridesSheet(
             glassTintState = sheetGlassTint,
             borderSpecular = colors.borderSpecular,
             modifier = Modifier
+                .widthIn(max = 580.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 10.dp)
                 .navigationBarsPadding()
@@ -752,6 +756,28 @@ fun PageMenuAndSiteOverridesSheet(
                                     showChevron = true,
                                     onClick = onToggleElementZapper,
                                 )
+                                if (onPrintOrSavePdf != null) {
+                                    FocalHairlineDivider()
+                                    FocalMenuRow(
+                                        title = "Save as PDF / Print",
+                                        icon = FocalGlyphs.Print,
+                                        enabled = hasActivePage,
+                                        showChevron = true,
+                                        onClick = onPrintOrSavePdf,
+                                        modifier = Modifier.testTag("page_menu_print_pdf_row"),
+                                    )
+                                }
+                                if (onCaptureFullPageScreenshot != null) {
+                                    FocalHairlineDivider()
+                                    FocalMenuRow(
+                                        title = "Full-Page Screenshot",
+                                        icon = FocalGlyphs.Image,
+                                        enabled = hasActivePage,
+                                        showChevron = true,
+                                        onClick = onCaptureFullPageScreenshot,
+                                        modifier = Modifier.testTag("page_menu_full_screenshot_row"),
+                                    )
+                                }
                                 FocalHairlineDivider()
                                 FocalMenuRow(
                                     title = "History",

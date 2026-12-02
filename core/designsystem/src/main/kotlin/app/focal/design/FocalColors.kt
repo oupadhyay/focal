@@ -192,22 +192,53 @@ object SpaceAmbientPalette {
         lightAmbientUniform = Color(0xFF22C55E).copy(alpha = 0.14f),
     )
 
+    /** Curated smoked-glass optical ambient swatches for Custom Spaces Manager. */
+    @Immutable
+    data class AmbientSwatch(
+        val hex: String,
+        val label: String,
+    )
+
+    val Swatches: List<AmbientSwatch> = listOf(
+        AmbientSwatch("#F4725E", "Rose"),
+        AmbientSwatch("#94A3B8", "Slate"),
+        AmbientSwatch("#4ADE80", "Sage"),
+        AmbientSwatch("#60A5FA", "Cobalt"),
+        AmbientSwatch("#A78BFA", "Violet"),
+        AmbientSwatch("#F59E0B", "Amber"),
+        AmbientSwatch("#2DD4BF", "Teal"),
+        AmbientSwatch("#F472B6", "Blush"),
+    )
+
+    fun normalizeHexOrNull(rawHex: String?): String? {
+        val cleaned = rawHex?.trim()?.removePrefix("#")?.uppercase() ?: return null
+        if (cleaned.length != 6 || cleaned.any { it !in '0'..'9' && it !in 'A'..'F' }) return null
+        return "#$cleaned"
+    }
+
     fun fromKeyOrHex(keyOrId: String, fallbackHex: String? = null): SpaceAmbientColor {
+        val normalizedHex = normalizeHexOrNull(fallbackHex)
+        if (normalizedHex != null) {
+            return when (normalizedHex) {
+                "#F4725E" -> Personal.copy(key = keyOrId)
+                "#94A3B8" -> Work.copy(key = keyOrId)
+                "#4ADE80" -> Reading.copy(key = keyOrId)
+                else -> {
+                    val parsed = Color(0xFF000000 or normalizedHex.substring(1).toLong(16))
+                    SpaceAmbientColor(
+                        key = keyOrId,
+                        dotColor = parsed,
+                        darkAmbientUniform = parsed.copy(alpha = 0.17f),
+                        lightAmbientUniform = parsed.copy(alpha = 0.14f),
+                    )
+                }
+            }
+        }
         return when (keyOrId.lowercase()) {
             "personal" -> Personal
             "work" -> Work
             "reading" -> Reading
-            else -> {
-                val parsed = fallbackHex?.removePrefix("#")?.toLongOrNull(16)?.let { hex ->
-                    Color(0xFF000000 or hex)
-                } ?: Color(0xFF94A3B8)
-                SpaceAmbientColor(
-                    key = keyOrId,
-                    dotColor = parsed,
-                    darkAmbientUniform = parsed.copy(alpha = 0.17f),
-                    lightAmbientUniform = parsed.copy(alpha = 0.14f),
-                )
-            }
+            else -> Work.copy(key = keyOrId)
         }
     }
 }

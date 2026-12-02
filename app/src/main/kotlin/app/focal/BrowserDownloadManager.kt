@@ -10,7 +10,9 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.URLUtil
 import app.focal.database.DownloadRecordEntity
+import app.focal.database.DownloadRecordStatus
 import app.focal.engine.api.EngineSessionEvent
+import kotlinx.coroutines.CancellationException
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -422,10 +424,13 @@ internal object BrowserDownloadManager {
         cookieProvider: (String) -> String?,
         isPrivateSession: Boolean,
         sink: DownloadDestinationSink = AndroidMediaStoreDownloadSink(context),
+        recordId: String = "dl-${UUID.randomUUID()}",
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null,
     ): BrowserDownloadOutcome {
         val rawUrl = event.url.trim()
         if (rawUrl.startsWith("data:", ignoreCase = true)) {
-            return saveDataUriDownload(event = event, sink = sink)
+            return saveDataUriDownload(event = event, sink = sink, recordId = recordId)
         }
         if (!rawUrl.startsWith("https://", ignoreCase = true) && !rawUrl.startsWith("http://", ignoreCase = true)) {
             return BrowserDownloadOutcome.Failed(event.suggestedFileName, "Unsupported download URL")
@@ -440,6 +445,9 @@ internal object BrowserDownloadManager {
                 event = event,
                 cookieProvider = cookieProvider,
                 sink = sink,
+                recordId = recordId,
+                onProgress = onProgress,
+                isCancelled = isCancelled,
             )
         }
 
@@ -449,6 +457,7 @@ internal object BrowserDownloadManager {
             context = context,
             event = event,
             isPrivateSession = false,
+            recordId = recordId,
         )
         if (systemStarted != null) {
             return BrowserDownloadOutcome.Started(systemStarted)
@@ -457,7 +466,16 @@ internal object BrowserDownloadManager {
             event = event,
             cookieProvider = cookieProvider,
             sink = sink,
+            recordId = recordId,
+            onProgress = onProgress,
+            isCancelled = isCancelled,
         )
+    }
+
+    fun cancelSystemDownload(context: Context, downloadManagerId: Long): Boolean {
+        if (downloadManagerId < 0L) return false
+        val dm = context.getSystemService(DownloadManager::class.java) ?: return false
+        return runCatching { dm.remove(downloadManagerId) > 0 }.getOrDefault(false)
     }
 
     fun handleInlineBlobReady(
@@ -514,6 +532,10 @@ internal object BrowserDownloadManager {
                     originDomain = event.originDomain,
                     downloadManagerId = -1L,
                     createdAtEpochMs = System.currentTimeMillis(),
+                    status = DownloadRecordStatus.COMPLETED,
+                    bytesDownloaded = saved.byteCount,
+                    totalBytes = saved.byteCount,
+                    localUri = saved.contentUri,
                 ),
             )
         } catch (_: Throwable) {
@@ -526,6 +548,7 @@ internal object BrowserDownloadManager {
     internal fun saveDataUriDownload(
         event: EngineSessionEvent.DownloadRequested,
         sink: DownloadDestinationSink,
+        recordId: String = "dl-${UUID.randomUUID()}",
     ): BrowserDownloadOutcome {
         val parsed = DataUriDownloadParser.parse(event.url)
             ?: return BrowserDownloadOutcome.Failed(event.suggestedFileName, "Invalid or oversized inline download")
@@ -552,13 +575,17 @@ internal object BrowserDownloadManager {
         val originDomain = extractOriginDomain(event.refererUrl.orEmpty())
         return BrowserDownloadOutcome.Completed(
             DownloadRecordEntity(
-                id = "dl-${UUID.randomUUID()}",
+                id = recordId,
                 url = saved.contentUri,
                 fileName = saved.displayName,
                 mimeType = effectiveMime,
                 originDomain = originDomain,
                 downloadManagerId = -1L,
                 createdAtEpochMs = System.currentTimeMillis(),
+                status = DownloadRecordStatus.COMPLETED,
+                bytesDownloaded = saved.byteCount,
+                totalBytes = saved.byteCount,
+                localUri = saved.contentUri,
             ),
         )
     }
@@ -568,6 +595,9 @@ internal object BrowserDownloadManager {
         cookieProvider: (String) -> String?,
         sink: DownloadDestinationSink,
         connectionOpener: (URL) -> HttpURLConnection = { url -> url.openConnection() as HttpURLConnection },
+        recordId: String = "dl-${UUID.randomUUID()}",
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null,
     ): BrowserDownloadOutcome {
         val initialDispositionName = FocalExternalIntentAndDownloadMath.extractContentDispositionFileName(
             event.contentDisposition,
@@ -581,6 +611,9 @@ internal object BrowserDownloadManager {
         try {
             var redirects = 0
             while (true) {
+                if (isCancelled?.invoke() == true) {
+                    throw CancellationException("Download cancelled")
+                }
                 if (!currentUrl.startsWith("https://", ignoreCase = true) &&
                     !currentUrl.startsWith("http://", ignoreCase = true)
                 ) {
@@ -625,6 +658,7 @@ internal object BrowserDownloadManager {
 
                 val respDisposition = conn.getHeaderField("Content-Disposition")
                 val respContentType = conn.getHeaderField("Content-Type")
+                val expectedTotalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: -1L
                 val respDispositionName = FocalExternalIntentAndDownloadMath.extractContentDispositionFileName(
                     respDisposition,
                 )
@@ -669,14 +703,19 @@ internal object BrowserDownloadManager {
                     mimeType = effectiveMime,
                 )
 
+                var lastProgressMs = 0L
                 val saved = sink.saveStream(finalFileName, effectiveMime) { output ->
                     var total = 0L
                     if (firstRead > 0) {
                         output.write(firstBuf, 0, firstRead)
                         total += firstRead
+                        onProgress?.invoke(total, expectedTotalBytes)
                     }
                     val buf = ByteArray(32 * 1024)
                     while (true) {
+                        if (isCancelled?.invoke() == true) {
+                            throw CancellationException("Download cancelled")
+                        }
                         val read = input.read(buf)
                         if (read <= 0) break
                         total += read
@@ -684,6 +723,13 @@ internal object BrowserDownloadManager {
                             throw IOException("Download exceeds 512 MB limit")
                         }
                         output.write(buf, 0, read)
+                        if (onProgress != null) {
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastProgressMs >= 200L) {
+                                lastProgressMs = nowMs
+                                onProgress(total, expectedTotalBytes)
+                            }
+                        }
                     }
                     total
                 } ?: return BrowserDownloadOutcome.Failed(finalFileName, "Could not save file to Downloads")
@@ -693,16 +739,22 @@ internal object BrowserDownloadManager {
                 }
                 return BrowserDownloadOutcome.Completed(
                     DownloadRecordEntity(
-                        id = "dl-${UUID.randomUUID()}",
-                        url = saved.contentUri,
+                        id = recordId,
+                        url = event.url.trim(),
                         fileName = saved.displayName,
                         mimeType = effectiveMime,
                         originDomain = originDomain,
                         downloadManagerId = -1L,
                         createdAtEpochMs = System.currentTimeMillis(),
+                        status = DownloadRecordStatus.COMPLETED,
+                        bytesDownloaded = saved.byteCount,
+                        totalBytes = saved.byteCount,
+                        localUri = saved.contentUri,
                     ),
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             return BrowserDownloadOutcome.Failed(fallbackDisplayName, "Download failed")
         } finally {
@@ -714,6 +766,7 @@ internal object BrowserDownloadManager {
         context: Context,
         event: EngineSessionEvent.DownloadRequested,
         isPrivateSession: Boolean,
+        recordId: String = "dl-${UUID.randomUUID()}",
     ): DownloadRecordEntity? {
         val rawUrl = event.url.trim()
         val dm = context.getSystemService(DownloadManager::class.java) ?: return null
@@ -763,13 +816,16 @@ internal object BrowserDownloadManager {
             val downloadId = dm.enqueue(request)
             if (downloadId < 0L) return null
             DownloadRecordEntity(
-                id = "dl-${UUID.randomUUID()}",
+                id = recordId,
                 url = rawUrl,
                 fileName = fileName,
                 mimeType = effectiveMime,
                 originDomain = uri.host?.removePrefix("www.").orEmpty(),
                 downloadManagerId = downloadId,
                 createdAtEpochMs = System.currentTimeMillis(),
+                status = DownloadRecordStatus.RUNNING,
+                bytesDownloaded = 0L,
+                totalBytes = -1L,
             )
         } catch (_: Throwable) {
             null
@@ -841,8 +897,9 @@ internal object BrowserDownloadManager {
     }
 
     private fun resolveReadableLocalUri(context: Context, record: DownloadRecordEntity): Uri? {
-        if (record.url.startsWith("content://", ignoreCase = true)) {
-            val uri = runCatching { Uri.parse(record.url) }.getOrNull()
+        val candidateUri = record.effectiveLocalUri
+        if (!candidateUri.isNullOrBlank() && candidateUri.startsWith("content://", ignoreCase = true)) {
+            val uri = runCatching { Uri.parse(candidateUri) }.getOrNull()
             if (uri != null && isReadableContentUri(context, uri)) {
                 return uri
             }

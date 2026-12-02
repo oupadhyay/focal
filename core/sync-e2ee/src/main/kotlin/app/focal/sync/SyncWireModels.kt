@@ -68,7 +68,8 @@ data class SpaceBookmarkItem(
 
 @Serializable
 data class SpaceSyncModel(
-    val id: String, // "personal" | "work" | "reading"
+    val id: String,
     val label: String,
     val bookmarks: List<SpaceBookmarkItem>,
+    val ambientHex: String? = null,
 )

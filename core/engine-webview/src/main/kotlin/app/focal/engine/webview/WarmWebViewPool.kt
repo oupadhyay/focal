@@ -325,6 +325,13 @@ class WarmWebViewPool(
                         )
                     }
                 }
+
+                // Android 14+ Credential Manager WebAuthn passkeys (strictly disabled in Private Aperture)
+                PasskeySupportHelper.applyWebAuthnSupport(
+                    settings = this,
+                    isPrivate = isPrivate,
+                    passkeysEnabled = !isPrivate,
+                )
             }
         }
     }

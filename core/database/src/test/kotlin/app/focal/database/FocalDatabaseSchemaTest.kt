@@ -165,6 +165,25 @@ class FocalDatabaseSchemaTest {
         )
     }
 
+    @Test
+    fun migration5To6_addsLiveDownloadTrackingColumnsNonDestructively() {
+        assertEquals(5, FocalDatabase.MIGRATION_5_6.startVersion)
+        assertEquals(6, FocalDatabase.MIGRATION_5_6.endVersion)
+
+        val statements = captureMigrationSql { FocalDatabase.MIGRATION_5_6.migrate(it) }
+        assertEquals(5, statements.size)
+        assertTrue(statements.all { it.startsWith("ALTER TABLE download_records ADD COLUMN ") })
+        assertTrue(statements.any { it.contains("status TEXT NOT NULL DEFAULT 'COMPLETED'") })
+        assertTrue(statements.any { it.contains("bytesDownloaded INTEGER NOT NULL DEFAULT 0") })
+        assertTrue(statements.any { it.contains("totalBytes INTEGER NOT NULL DEFAULT -1") })
+        assertTrue(statements.any { it.contains("localUri TEXT") })
+        assertTrue(statements.any { it.contains("failureReason TEXT") })
+        assertTrue(
+            "MIGRATION_5_6 must remain non-destructive",
+            statements.none { it.contains("DROP TABLE", ignoreCase = true) },
+        )
+    }
+
     private fun captureMigrationSql(block: (SupportSQLiteDatabase) -> Unit): List<String> {
         val executed = mutableListOf<String>()
         val proxyDb = Proxy.newProxyInstance(

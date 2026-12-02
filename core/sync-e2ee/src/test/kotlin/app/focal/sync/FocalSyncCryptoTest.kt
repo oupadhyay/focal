@@ -2,6 +2,8 @@ package app.focal.sync
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -341,5 +343,66 @@ class FocalSyncCryptoTest {
         )
         manager.handleIncomingEncryptedWireFrame(goodWire)
         assertEquals("https://developer.android.com/jetpack", manager.state.value.incomingHandoff?.url)
+    }
+
+    @Test
+    fun syncRelayV2_derivesSelfCertifyingRoomIdAndDeterministicHmacTokens() {
+        val secret = ByteArray(32) { i -> ((i * 7 + 13) and 0xFF).toByte() }
+        val keys = FocalSyncCrypto.deriveFocalKeys(secret)
+
+        assertEquals(32, keys.roomAuthKey.size)
+        assertEquals(64, keys.roomIdV2.length)
+        assertTrue(FocalSyncCrypto.isValidRoomId(keys.roomIdV2))
+        assertNotEquals(keys.roomId, keys.roomIdV2)
+        assertEquals(
+            keys.roomIdV2,
+            FocalSyncCrypto.deriveV2RoomIdFromAuthKey(keys.roomAuthKey),
+        )
+        // HKDF domain separation: roomAuthKey must not equal symKey or roomIdBytes
+        assertFalse(keys.roomAuthKey.contentEquals(keys.symKey))
+        assertFalse(keys.roomAuthKey.contentEquals(keys.roomIdBytes))
+
+        val wsProtocols = FocalSyncCrypto.buildV2WebSocketProtocols(
+            keys = keys,
+            timestampSec = 1_760_000_000L,
+            nonceOverride = "fixedNonce123456",
+            includeKeyProof = true,
+        )
+        assertEquals(3, wsProtocols.size)
+        assertEquals(FocalSyncCrypto.V2_WS_SUBPROTOCOL, wsProtocols[0])
+        assertTrue(wsProtocols[1].startsWith("focal-auth.1760000000.fixedNonce123456."))
+        assertEquals("focal-key.${FocalSyncCrypto.bytesToBase64Url(keys.roomAuthKey)}", wsProtocols[2])
+
+        // Recomputing MAC independently matches token segment byte-for-byte
+        val canonicalWs = FocalSyncCrypto.buildV2AuthCanonicalMessage(
+            kind = "WS",
+            roomIdV2 = keys.roomIdV2,
+            timestampSec = 1_760_000_000L,
+            nonce = "fixedNonce123456",
+        )
+        val expectedWsMac = FocalSyncCrypto.bytesToBase64Url(
+            FocalSyncCrypto.hmacSha256(keys.roomAuthKey, canonicalWs.toByteArray(Charsets.UTF_8)),
+        )
+        assertEquals("focal-auth.1760000000.fixedNonce123456.$expectedWsMac", wsProtocols[1])
+
+        // Wakeup HMAC binds exact request body SHA-256
+        val body = """{"wireFrame":"abc"}""".toByteArray(Charsets.UTF_8)
+        val wakeupToken = FocalSyncCrypto.createV2WakeupAuthToken(
+            keys = keys,
+            bodyBytes = body,
+            timestampSec = 1_760_000_000L,
+            nonceOverride = "wakeupNonce98765",
+        )
+        val canonicalWakeup = FocalSyncCrypto.buildV2AuthCanonicalMessage(
+            kind = "WAKEUP",
+            roomIdV2 = keys.roomIdV2,
+            timestampSec = 1_760_000_000L,
+            nonce = "wakeupNonce98765",
+            bodySha256Hex = FocalSyncCrypto.sha256Hex(body),
+        )
+        val expectedWakeupMac = FocalSyncCrypto.bytesToBase64Url(
+            FocalSyncCrypto.hmacSha256(keys.roomAuthKey, canonicalWakeup.toByteArray(Charsets.UTF_8)),
+        )
+        assertEquals("1760000000.wakeupNonce98765.$expectedWakeupMac", wakeupToken)
     }
 }

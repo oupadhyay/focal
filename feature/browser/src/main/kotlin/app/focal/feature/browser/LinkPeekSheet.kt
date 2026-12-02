@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -36,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -78,7 +80,9 @@ import app.focal.design.LocalGestureLeaseController
 import app.focal.design.consumeClicks
 import app.focal.design.focalSheetEntrance
 import app.focal.design.shaders.SmokedGlassBox
+import app.focal.engine.api.EngineSession
 import app.focal.engine.webview.OAuthUrlDetector
+import app.focal.engine.webview.WebEngineSurface
 import app.focal.engine.webview.WebViewSession
 import kotlinx.coroutines.launch
 import java.net.URI
@@ -115,6 +119,9 @@ fun LinkPeekSheet(
     openInAppLabel: String? = null,
     onOpenInApp: ((url: String) -> Unit)? = null,
     gpcEnabled: Boolean = true,
+    peekSession: EngineSession? = null,
+    onPromoteSession: ((session: EngineSession, openInBackground: Boolean) -> Unit)? = null,
+    wasDeAmped: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val normalizedRawUrl = rawUrl.trim()
@@ -124,6 +131,15 @@ fun LinkPeekSheet(
         OAuthUrlDetector.isAuthOrOAuthUrl(normalizedRawUrl) ||
             OAuthUrlDetector.isAuthOrOAuthUrl(cleanedResult.cleanUrl)
         )
+
+    var wasPromoted by remember(peekSession) { mutableStateOf(false) }
+    DisposableEffect(peekSession) {
+        onDispose {
+            if (!wasPromoted) {
+                peekSession?.dispose()
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -168,8 +184,24 @@ fun LinkPeekSheet(
                     cleanedResult = cleanedResult,
                     adblockController = adblockController,
                     imageUrl = normalizedImageUrl,
-                    onOpenInBackgroundTab = onOpenInBackgroundTab,
-                    onExpandFullTab = onExpandFullTab,
+                    onOpenInBackgroundTab = { targetUrl ->
+                        val live = peekSession
+                        if (live != null && onPromoteSession != null) {
+                            wasPromoted = true
+                            onPromoteSession(live, true)
+                        } else {
+                            onOpenInBackgroundTab(targetUrl)
+                        }
+                    },
+                    onExpandFullTab = { targetUrl ->
+                        val live = peekSession
+                        if (live != null && onPromoteSession != null) {
+                            wasPromoted = true
+                            onPromoteSession(live, false)
+                        } else {
+                            onExpandFullTab(targetUrl)
+                        }
+                    },
                     onOpenInPrivateTab = onOpenInPrivateTab,
                     onCopyLink = onCopyLink,
                     onShareLink = onShareLink,
@@ -177,6 +209,8 @@ fun LinkPeekSheet(
                     openInAppLabel = openInAppLabel,
                     onOpenInApp = onOpenInApp,
                     gpcEnabled = gpcEnabled,
+                    peekSession = peekSession,
+                    wasDeAmped = wasDeAmped,
                     onDismiss = onDismiss,
                 )
             }
@@ -206,6 +240,7 @@ private fun OAuthSafeLinkCard(
         glassTintState = sheetTint,
         borderSpecular = colors.borderSpecular,
         modifier = Modifier
+            .widthIn(max = 580.dp)
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 12.dp)
@@ -334,6 +369,7 @@ private fun ImageOnlyContextCard(
         glassTintState = sheetTint,
         borderSpecular = colors.borderSpecular,
         modifier = Modifier
+            .widthIn(max = 580.dp)
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 12.dp)
@@ -495,6 +531,8 @@ private fun LiveLinkPeekContent(
     openInAppLabel: String? = null,
     onOpenInApp: ((url: String) -> Unit)? = null,
     gpcEnabled: Boolean = true,
+    peekSession: EngineSession? = null,
+    wasDeAmped: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val colors = FocalTheme.colors
@@ -518,6 +556,7 @@ private fun LiveLinkPeekContent(
 
     Column(
         modifier = Modifier
+            .widthIn(max = 580.dp)
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
@@ -568,19 +607,38 @@ private fun LiveLinkPeekContent(
                             color = colors.inkPrimary,
                         )
                     }
-                    val strippedCount = cleanedResult.strippedParams.size
-                    if (strippedCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(colors.surfacePillSubtle)
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = "$strippedCount tracker${if (strippedCount == 1) "" else "s"} removed",
-                                style = typography.captionMetadata,
-                                color = colors.inkSecondary,
-                            )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (wasDeAmped) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePillSubtle)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = "AMP stripped",
+                                    style = typography.captionMetadata,
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        }
+                        val strippedCount = cleanedResult.strippedParams.size
+                        if (strippedCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePillSubtle)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = "$strippedCount tracker${if (strippedCount == 1) "" else "s"} removed",
+                                    style = typography.captionMetadata,
+                                    color = colors.inkSecondary,
+                                )
+                            }
                         }
                     }
                 }
@@ -720,16 +778,24 @@ private fun LiveLinkPeekContent(
                     )
                 }
 
-                LinkPeekWebPreview(
-                    cleanUrl = cleanedResult.cleanUrl,
-                    adblockController = adblockController,
-                    gpcEnabled = gpcEnabled,
-                    onRenderProcessGone = onDismiss,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .clip(RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp)),
-                )
+                val previewModifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp))
+                if (peekSession != null) {
+                    WebEngineSurface(
+                        session = peekSession,
+                        modifier = previewModifier.testTag("link_peek_promotable_surface"),
+                    )
+                } else {
+                    LinkPeekWebPreview(
+                        cleanUrl = cleanedResult.cleanUrl,
+                        adblockController = adblockController,
+                        gpcEnabled = gpcEnabled,
+                        onRenderProcessGone = onDismiss,
+                        modifier = previewModifier,
+                    )
+                }
             }
         }
 
@@ -807,8 +873,9 @@ private fun LinkPeekWebPreview(
     val context = LocalContext.current
     val latestOnRenderProcessGone = rememberUpdatedState(onRenderProcessGone)
 
-    val previewWebView = remember(cleanUrl, gpcEnabled) {
-        WebView(context).apply {
+    val previewHolder = remember(cleanUrl, gpcEnabled) {
+        var boundPeekProfile = false
+        val webView = WebView(context).apply {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             var peekCookieManager: CookieManager? = null
             if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
@@ -817,6 +884,7 @@ private fun LinkPeekWebPreview(
                         .getOrCreateProfile(WebViewSession.LINK_PEEK_PROFILE_NAME)
                     WebViewCompat.setProfile(this, WebViewSession.LINK_PEEK_PROFILE_NAME)
                     peekCookieManager = peekProfile.cookieManager
+                    boundPeekProfile = true
                 }
             }
             settings.apply {
@@ -904,7 +972,10 @@ private fun LinkPeekWebPreview(
                 }
             }
         }
+        webView to boundPeekProfile
     }
+    val previewWebView = previewHolder.first
+    val boundPeekProfile = previewHolder.second
 
     DisposableEffect(previewWebView) {
         onDispose {
@@ -915,11 +986,13 @@ private fun LinkPeekWebPreview(
                 previewWebView.webViewClient = WebViewClient()
                 previewWebView.loadUrl("about:blank")
                 previewWebView.clearHistory()
-                previewWebView.clearCache(true)
+                if (boundPeekProfile) {
+                    previewWebView.clearCache(true)
+                }
                 previewWebView.destroy()
             }
 
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            if (boundPeekProfile && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 try {
                     val store = ProfileStore.getInstance()
                     val peekProfile = store.getProfile(WebViewSession.LINK_PEEK_PROFILE_NAME)

@@ -32,10 +32,10 @@ dependencies {
     implementation(project(":core:designsystem"))
 
     api(libs.androidx.webkit)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.mlkit.language.id)
-    implementation(libs.mlkit.translate)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

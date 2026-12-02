@@ -22,12 +22,14 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,6 +45,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -52,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.focal.database.DownloadRecordEntity
+import app.focal.database.DownloadRecordStatus
 import app.focal.design.FocalGeometry
 import app.focal.design.FocalGlyphs
 import app.focal.design.FocalGroupedCard
@@ -102,12 +106,22 @@ internal fun formatDownloadRelativeTime(
     }
 }
 
+internal fun formatDownloadByteSize(bytes: Long): String {
+    if (bytes < 0L) return ""
+    return when {
+        bytes < 1_024L -> "$bytes B"
+        bytes < 1_024L * 1_024L -> String.format(Locale.US, "%.1f KB", bytes / 1_024.0)
+        bytes < 1_024L * 1_024L * 1_024L -> String.format(Locale.US, "%.1f MB", bytes / (1_024.0 * 1_024.0))
+        else -> String.format(Locale.US, "%.2f GB", bytes / (1_024.0 * 1_024.0 * 1_024.0))
+    }
+}
+
 /**
  * In-App Downloads Sheet rendered in Focal's achromatic Smoked Glass.
  *
- * Lists saved files and downloaded images in a borderless [FocalGroupedCard] with 1-tap open,
- * quick share, single-item removal, clear-all control, and drag-down-to-dismiss with
- * critically-damped cancel settle.
+ * Lists active, completed, and failed downloads in a borderless [FocalGroupedCard] with live
+ * progress bars, 1-tap open, quick share, cancel/retry controls, single-item removal, clear-all
+ * control, and drag-down-to-dismiss with critically-damped cancel settle.
  */
 @Composable
 fun DownloadsSheet(
@@ -118,6 +132,8 @@ fun DownloadsSheet(
     onClearAll: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onCancelDownload: ((DownloadRecordEntity) -> Unit)? = null,
+    onRetryDownload: ((DownloadRecordEntity) -> Unit)? = null,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
@@ -130,6 +146,9 @@ fun DownloadsSheet(
 
     val orderedDownloads = remember(downloads) {
         downloads.sortedByDescending { it.createdAtEpochMs }
+    }
+    val activeCount = remember(orderedDownloads) {
+        orderedDownloads.count { it.isActive }
     }
     val nowEpochMs = remember(orderedDownloads) { System.currentTimeMillis() }
 
@@ -150,6 +169,7 @@ fun DownloadsSheet(
             glassTintState = sheetBaseTint,
             borderSpecular = colors.borderSpecular,
             modifier = Modifier
+                .widthIn(max = 580.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 10.dp)
                 .navigationBarsPadding()
@@ -341,6 +361,8 @@ fun DownloadsSheet(
                                     onOpen = { onOpenDownload(record) },
                                     onShare = { onShareDownload(record) },
                                     onDelete = { onDeleteDownload(record.id) },
+                                    onCancel = onCancelDownload?.let { cb -> { cb(record) } },
+                                    onRetry = onRetryDownload?.let { cb -> { cb(record) } },
                                 )
                             }
                         }
@@ -356,12 +378,13 @@ fun DownloadsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (orderedDownloads.isNotEmpty()) {
+                        val footerSummary = when {
+                            activeCount > 0 -> "$activeCount downloading · ${orderedDownloads.size} total"
+                            orderedDownloads.size == 1 -> "1 saved file"
+                            else -> "${orderedDownloads.size} saved files"
+                        }
                         Text(
-                            text = if (orderedDownloads.size == 1) {
-                                "1 saved file"
-                            } else {
-                                "${orderedDownloads.size} saved files"
-                            },
+                            text = footerSummary,
                             style = typography.captionMetadata,
                             color = colors.inkFaint,
                             modifier = Modifier.padding(start = 4.dp),
@@ -395,6 +418,8 @@ private fun DownloadRecordRow(
     onOpen: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    onCancel: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
@@ -428,16 +453,68 @@ private fun DownloadRecordRow(
             nowEpochMs = nowEpochMs,
         )
     }
-    val metadataLine = if (displayDomain.isNotBlank()) {
-        "$displayDomain · $relativeTime"
-    } else {
-        relativeTime
+    val metadataLine = remember(
+        record.status,
+        record.bytesDownloaded,
+        record.totalBytes,
+        record.failureReason,
+        displayDomain,
+        relativeTime,
+    ) {
+        when (record.status) {
+            DownloadRecordStatus.PENDING -> {
+                if (displayDomain.isNotBlank()) "Queued · $displayDomain" else "Queued"
+            }
+
+            DownloadRecordStatus.RUNNING -> {
+                when {
+                    record.totalBytes > 0L -> {
+                        val pct = ((record.bytesDownloaded * 100L) / record.totalBytes).coerceIn(0L, 100L)
+                        "${formatDownloadByteSize(record.bytesDownloaded)} / ${formatDownloadByteSize(record.totalBytes)} · $pct%"
+                    }
+
+                    record.bytesDownloaded > 0L -> {
+                        "${formatDownloadByteSize(record.bytesDownloaded)} · Downloading"
+                    }
+
+                    else -> "Downloading…"
+                }
+            }
+
+            DownloadRecordStatus.PAUSED -> {
+                val byteProgress = if (record.totalBytes > 0L) {
+                    " · ${formatDownloadByteSize(record.bytesDownloaded)} / ${formatDownloadByteSize(record.totalBytes)}"
+                } else {
+                    ""
+                }
+                "Paused$byteProgress"
+            }
+
+            DownloadRecordStatus.FAILED -> {
+                if (!record.failureReason.isNullOrBlank()) {
+                    "Failed · ${record.failureReason}"
+                } else {
+                    "Download failed"
+                }
+            }
+
+            DownloadRecordStatus.CANCELLED -> {
+                if (displayDomain.isNotBlank()) "Cancelled · $displayDomain" else "Cancelled"
+            }
+
+            else -> {
+                val sizePart = if (record.totalBytes > 0L) formatDownloadByteSize(record.totalBytes) else ""
+                listOf(displayDomain, sizePart, relativeTime)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · ")
+            }
+        }
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .clickable(enabled = record.isCompleted, onClick = onOpen)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -450,16 +527,16 @@ private fun DownloadRecordRow(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = FocalGlyphs.Download,
+                imageVector = if (record.isFailedOrCancelled) FocalGlyphs.Reload else FocalGlyphs.Download,
                 contentDescription = null,
-                tint = colors.inkPrimary,
+                tint = if (record.isFailedOrCancelled) colors.inkSecondary else colors.inkPrimary,
                 modifier = Modifier.size(17.dp),
             )
         }
 
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
                 text = displayFileName,
@@ -478,41 +555,104 @@ private fun DownloadRecordRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (record.isActive) {
+                val trackColor = colors.inkPrimary.copy(alpha = 0.14f)
+                if (record.totalBytes > 0L) {
+                    val fraction = (record.bytesDownloaded.toFloat() / record.totalBytes.toFloat())
+                        .coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .testTag("download_progress_${record.id}"),
+                        color = colors.inkPrimary,
+                        trackColor = trackColor,
+                        strokeCap = StrokeCap.Round,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .testTag("download_progress_${record.id}"),
+                        color = colors.inkPrimary,
+                        trackColor = trackColor,
+                        strokeCap = StrokeCap.Round,
+                    )
+                }
+            }
         }
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfacePillSubtle)
-                    .clickable(onClick = onShare),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = FocalGlyphs.Share,
-                    contentDescription = "Share $displayFileName",
-                    tint = colors.inkSecondary,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfacePillSubtle)
-                    .clickable(onClick = onDelete),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = FocalGlyphs.Close,
-                    contentDescription = "Remove $displayFileName",
-                    tint = colors.inkSecondary,
-                    modifier = Modifier.size(12.dp),
-                )
+            if (record.isActive && onCancel != null) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfacePillSubtle)
+                        .clickable(onClick = onCancel),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = FocalGlyphs.Close,
+                        contentDescription = "Cancel $displayFileName",
+                        tint = colors.inkPrimary,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            } else {
+                if (record.isFailedOrCancelled && onRetry != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfacePillSubtle)
+                            .clickable(onClick = onRetry),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = FocalGlyphs.Reload,
+                            contentDescription = "Retry $displayFileName",
+                            tint = colors.inkPrimary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                } else if (record.isCompleted) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfacePillSubtle)
+                            .clickable(onClick = onShare),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = FocalGlyphs.Share,
+                            contentDescription = "Share $displayFileName",
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfacePillSubtle)
+                        .clickable(onClick = onDelete),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = FocalGlyphs.Close,
+                        contentDescription = "Remove $displayFileName",
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
             }
         }
     }
