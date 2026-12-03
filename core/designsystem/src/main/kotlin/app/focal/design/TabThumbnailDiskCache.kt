@@ -109,10 +109,58 @@ class TabThumbnailDiskCache(
             val options = BitmapFactory.Options().apply {
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
-            BitmapFactory.decodeFile(file.absolutePath, options)
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
+            if (isEffectivelyBlankThumbnail(decoded)) {
+                decoded.recycle()
+                file.delete()
+                return null
+            }
+            decoded
         } catch (_: Throwable) {
             null
         }
+    }
+
+    internal fun isEffectivelyBlankThumbnail(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < MIN_BLANK_CHECK_DIM_PX || h < MIN_BLANK_CHECK_DIM_PX) return false
+        val startX = (w * 0.08f).toInt().coerceIn(0, w - 1)
+        val endX = (w * 0.92f).toInt().coerceIn(startX, w - 1)
+        val startY = (h * 0.08f).toInt().coerceIn(0, h - 1)
+        val endY = (h * 0.92f).toInt().coerceIn(startY, h - 1)
+        val cols = 10
+        val rows = 16
+        var minR = 255
+        var maxR = 0
+        var minG = 255
+        var maxG = 0
+        var minB = 255
+        var maxB = 0
+        for (row in 0 until rows) {
+            val y = if (rows == 1) startY else startY + (endY - startY) * row / (rows - 1)
+            for (col in 0 until cols) {
+                val x = if (cols == 1) startX else startX + (endX - startX) * col / (cols - 1)
+                val px = bitmap.getPixel(x, y)
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                if (r < minR) minR = r
+                if (r > maxR) maxR = r
+                if (g < minG) minG = g
+                if (g > maxG) maxG = g
+                if (b < minB) minB = b
+                if (b > maxB) maxB = b
+                if (
+                    (maxR - minR) > BLANK_CHANNEL_TOLERANCE ||
+                    (maxG - minG) > BLANK_CHANNEL_TOLERANCE ||
+                    (maxB - minB) > BLANK_CHANNEL_TOLERANCE
+                ) {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     fun loadAllForTabs(tabIds: Collection<String>): Map<String, Bitmap> {
@@ -190,5 +238,7 @@ class TabThumbnailDiskCache(
         private const val HASH_BYTE_COUNT = 16
         private const val HASH_HEX_LENGTH = HASH_BYTE_COUNT * 2
         private const val HEX_DIGITS = "0123456789abcdef"
+        private const val MIN_BLANK_CHECK_DIM_PX = 32
+        private const val BLANK_CHANNEL_TOLERANCE = 10
     }
 }

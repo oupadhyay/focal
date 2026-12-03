@@ -277,6 +277,136 @@ class NetworkAutoReloadAndCoreLifecycleTest {
         assertEquals(listOf(true), session.mediaPlayCommands)
     }
 
+    @Test
+    fun closeTab_inTabSwitcher_neverResurrectsGhostTabOrClobbersHibernatedTitle() = runBlocking {
+        val vm = createVm()
+        val now = System.currentTimeMillis()
+        val analogId = "tab-analog"
+        val googleId = "tab-google"
+        val diaId = "tab-dia"
+
+        val analogMeta = TabMetadataEntity(
+            id = analogId,
+            spaceId = "personal",
+            url = "https://ugmonk.com/products/analog",
+            domain = "ugmonk.com",
+            title = "Analog Daily Focus Kit + 3 Refills (Walnut) - Ugmonk",
+            lastActiveEpochMs = now - 30_000L,
+            createdAtEpochMs = now - 60_000L,
+            blockedTrackersCount = 4,
+        )
+        val googleMeta = TabMetadataEntity(
+            id = googleId,
+            spaceId = "personal",
+            url = "https://www.google.com",
+            domain = "google.com",
+            title = "Google",
+            lastActiveEpochMs = now - 20_000L,
+            createdAtEpochMs = now - 50_000L,
+        )
+        val diaMeta = TabMetadataEntity(
+            id = diaId,
+            spaceId = "personal",
+            url = "https://diabrowser.com/parallax",
+            domain = "diabrowser.com",
+            title = "Impossible Translations — Parallax, a Field Guide | Dia",
+            lastActiveEpochMs = now - 10_000L,
+            createdAtEpochMs = now - 40_000L,
+            blockedTrackersCount = 1,
+        )
+        database.tabMetadataDao().upsertAll(listOf(analogMeta, googleMeta, diaMeta))
+
+        // Select Google so Google is live & selected while Analog and Dia are cold/hibernated
+        val initialOrdered = listOf(diaMeta, googleMeta, analogMeta)
+        vm.selectTab(googleId, initialOrdered)
+        assertEquals(googleId, vm.selectedTabId.value)
+        assertNotNull(vm.getSession(googleId))
+        assertNull(vm.getSession(analogId))
+
+        // Enter TabSwitcher and close Dia first
+        vm.openTabSwitcher()
+        vm.closeTab(diaId, initialOrdered)
+        assertTrue(diaId in vm.closedTabIds.value)
+        delay(80L)
+
+        // Now close Google while passing a STALE activeSpaceTabs snapshot that still includes Dia at index 0
+        // (reproduces the focal-bug1.mp4 race where closing Google picked ghost Dia and resurrected it 750ms later)
+        vm.closeTab(googleId, initialOrdered)
+        assertTrue(diaId in vm.closedTabIds.value)
+        assertTrue(googleId in vm.closedTabIds.value)
+        assertEquals("Must skip closed ghost Dia and select Analog", analogId, vm.selectedTabId.value)
+        assertNull("Ghost Dia must NEVER be woken or resurrected", vm.getSession(diaId))
+        assertNull(
+            "Hibernated replacement Analog must NOT eagerly wake/reload while TabSwitcher is still open",
+            vm.getSession(analogId),
+        )
+
+        // Wait past the 500ms observeRegisteredSession debounce window -> neither Dia nor Google may resurrect
+        delay(650L)
+        val dbTabsAfterClose = database.tabMetadataDao().getAllActiveTabsOnce()
+        assertEquals(listOf(analogId), dbTabsAfterClose.map { it.id })
+        assertEquals(analogMeta.title, dbTabsAfterClose.single().title)
+        assertEquals(4, dbTabsAfterClose.single().blockedTrackersCount)
+
+        // Dismiss TabSwitcher -> Analog wakes lazily now and must preserve its saved title & tracker count
+        // while initial loadUrl emits a blank title for the same document
+        vm.dismissTabSwitcher(listOf(analogMeta))
+        val wokenAnalog = vm.getSession(analogId) as? FakeEngineSession
+        assertNotNull("dismissTabSwitcher must wake hibernated selected tab", wokenAnalog)
+        delay(650L)
+        val dbAfterWake = database.tabMetadataDao().getAllActiveTabsOnce().single { it.id == analogId }
+        assertEquals(
+            "Initial blank-title reload must NOT overwrite saved title with raw domain ugmonk.com",
+            analogMeta.title,
+            dbAfterWake.title,
+        )
+        assertEquals(4, dbAfterWake.blockedTrackersCount)
+
+        // Navigating to a different document clears preserved metadata and persists the new page's title
+        wokenAnalog!!.emitTitleAndUrl(url = "https://ugmonk.com/cart", domain = "ugmonk.com", title = "Your Cart - Ugmonk")
+        delay(650L)
+        val dbAfterNav = database.tabMetadataDao().getAllActiveTabsOnce().single { it.id == analogId }
+        assertEquals("Your Cart - Ugmonk", dbAfterNav.title)
+        assertEquals("https://ugmonk.com/cart", dbAfterNav.url)
+
+        // Undo clears closedTabIds for Google and restores it cleanly
+        vm.undoCloseTab()
+        assertFalse(googleId in vm.closedTabIds.value)
+        assertEquals(googleId, vm.selectedTabId.value)
+    }
+
+    @Test
+    fun tabThumbnailDiskCache_rejectsBlankDarkCanvas_whilePreservingPaintedPreview() {
+        val appContext = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val cacheDir = java.io.File(appContext.cacheDir, "test_blank_thumbs_${System.nanoTime()}")
+        val cache = app.focal.design.TabThumbnailDiskCache(cacheDir)
+        try {
+            val blankDark = android.graphics.Bitmap.createBitmap(180, 360, android.graphics.Bitmap.Config.RGB_565).apply {
+                eraseColor(android.graphics.Color.rgb(38, 40, 44))
+            }
+            cache.save("tab-blank", blankDark, isPrivate = false)
+            val blankFile = java.io.File(cacheDir, "tab-blank.jpg")
+            assertTrue(blankFile.exists())
+            assertNull("Uniform blank dark-grey thumbnail must be rejected on load", cache.load("tab-blank"))
+            assertFalse("Rejected blank thumbnail should be deleted from disk", blankFile.exists())
+
+            val painted = android.graphics.Bitmap.createBitmap(180, 360, android.graphics.Bitmap.Config.RGB_565).apply {
+                val canvas = android.graphics.Canvas(this)
+                canvas.drawColor(android.graphics.Color.rgb(24, 26, 30))
+                val paint = android.graphics.Paint().apply { color = android.graphics.Color.WHITE }
+                canvas.drawRect(30f, 80f, 150f, 140f, paint)
+            }
+            cache.save("tab-painted", painted, isPrivate = false)
+            val loaded = cache.load("tab-painted")
+            assertNotNull("Real rendered thumbnail must load cleanly", loaded)
+            loaded?.recycle()
+            blankDark.recycle()
+            painted.recycle()
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
     private fun createVm(): BrowserSessionViewModel = BrowserSessionViewModel(
         browserEngine = engine,
         database = database,
@@ -353,6 +483,10 @@ class NetworkAutoReloadAndCoreLifecycleTest {
 
         fun emitMedia(info: ActiveMediaSessionInfo?) {
             _state.value = _state.value.copy(activeMedia = info)
+        }
+
+        fun emitTitleAndUrl(url: String, domain: String, title: String) {
+            _state.value = _state.value.copy(url = url, domain = domain, title = title)
         }
 
         fun emitLoadFailure(error: PageLoadError) {

@@ -32,10 +32,13 @@ internal enum class DeckDragMode {
 
 internal class DeckInteractionState {
     var cardWidthPx: Float = 0f
+    var cardHeightPx: Float = 0f
     var isGestureActive: Boolean = false
     var suppressNextCardClick: Boolean = false
     var activeDeckAnimJob: Job? = null
     var activeLiftAnimJob: Job? = null
+    var pendingSwipeCloseTabId: String? = null
+    var pendingSwipeCloseFlush: (() -> Unit)? = null
 }
 
 internal data class TabDeckCardVisuals(

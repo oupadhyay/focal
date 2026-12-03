@@ -136,6 +136,11 @@ internal object WebViewSnapshotHelper {
                                         }
                                     }
                                     val compact = converted ?: return@launch
+                                    if (isEffectivelyBlankBitmap(compact)) {
+                                        if (!compact.isRecycled) compact.recycle()
+                                        mainHandler.post { onResult(null) }
+                                        return@launch
+                                    }
                                     val posted = mainHandler.post {
                                         if (isAlive() && canCapture()) {
                                             onResult(compact)
@@ -418,6 +423,56 @@ internal object WebViewSnapshotHelper {
         }
     }
 
+    private const val MIN_BLANK_CHECK_DIM_PX = 32
+    private const val BLANK_CHANNEL_TOLERANCE = 10
+
+    /**
+     * Returns `true` when an interior 10x16 sample grid across [bitmap] is effectively a flat solid
+     * color (such as an unpainted dark-grey WebView canvas captured before first paint).
+     */
+    internal fun isEffectivelyBlankBitmap(bitmap: Bitmap): Boolean {
+        if (bitmap.isRecycled) return true
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < MIN_BLANK_CHECK_DIM_PX || h < MIN_BLANK_CHECK_DIM_PX) return false
+        val startX = (w * 0.08f).toInt().coerceIn(0, w - 1)
+        val endX = (w * 0.92f).toInt().coerceIn(startX, w - 1)
+        val startY = (h * 0.08f).toInt().coerceIn(0, h - 1)
+        val endY = (h * 0.92f).toInt().coerceIn(startY, h - 1)
+        val cols = 10
+        val rows = 16
+        var minR = 255
+        var maxR = 0
+        var minG = 255
+        var maxG = 0
+        var minB = 255
+        var maxB = 0
+        for (row in 0 until rows) {
+            val y = if (rows == 1) startY else startY + (endY - startY) * row / (rows - 1)
+            for (col in 0 until cols) {
+                val x = if (cols == 1) startX else startX + (endX - startX) * col / (cols - 1)
+                val px = bitmap.getPixel(x, y)
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                if (r < minR) minR = r
+                if (r > maxR) maxR = r
+                if (g < minG) minG = g
+                if (g > maxG) maxG = g
+                if (b < minB) minB = b
+                if (b > maxB) maxB = b
+                if (
+                    (maxR - minR) > BLANK_CHANNEL_TOLERANCE ||
+                    (maxG - minG) > BLANK_CHANNEL_TOLERANCE ||
+                    (maxB - minB) > BLANK_CHANNEL_TOLERANCE
+                ) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
     fun captureSoftwareFallback(
         webView: WebView,
         maxWidthPx: Int,
@@ -436,7 +491,12 @@ internal object WebViewSnapshotHelper {
             canvas.scale(scale, scale)
             canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
             webView.draw(canvas)
-            bmp
+            if (isEffectivelyBlankBitmap(bmp)) {
+                bmp.recycle()
+                null
+            } else {
+                bmp
+            }
         }.getOrNull()
     }
 

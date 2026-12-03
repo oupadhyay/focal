@@ -343,6 +343,7 @@ private fun FocalRootCoordinator(
     val pendingNewTabInSearch by sessionVm.pendingNewTabInSearch.collectAsStateWithLifecycle()
     val pendingPairingRequest by sessionVm.pendingPairingRequest.collectAsStateWithLifecycle()
     val lastClosedTab by sessionVm.lastClosedTab.collectAsStateWithLifecycle()
+    val closedTabIds by sessionVm.closedTabIds.collectAsStateWithLifecycle()
     val activeAutoReloadUiState by sessionVm.activeAutoReloadUiState.collectAsStateWithLifecycle()
 
     // Room reactive streams wrapped in remember { ... } so recompositions never re-query SQLite
@@ -356,9 +357,17 @@ private fun FocalRootCoordinator(
         database.bookmarkDao().observeQuickSearchPins(limit = 5)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val allActiveTabs by remember(database) {
+    val rawAllActiveTabs by remember(database) {
         database.tabMetadataDao().observeAllActiveTabs()
     }.collectAsStateWithLifecycle(initialValue = emptyList())
+    // Exclude closed tab IDs synchronously on frame 0 so stale Room emissions can never leave ghost cards
+    val allActiveTabs = remember(rawAllActiveTabs, closedTabIds) {
+        if (closedTabIds.isEmpty()) {
+            rawAllActiveTabs
+        } else {
+            rawAllActiveTabs.filterNot { it.id in closedTabIds }
+        }
+    }
 
     val immutableSpaces = remember(spaces) { spaces.toImmutableList() }
     val immutableAllBookmarks = remember(allBookmarks) { allBookmarks.toImmutableList() }

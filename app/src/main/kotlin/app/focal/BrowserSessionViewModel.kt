@@ -46,9 +46,11 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -118,12 +120,13 @@ class BrowserSessionViewModel(
     private val sessionJobs = ConcurrentHashMap<String, Job>()
     private val tabSpaceIds = ConcurrentHashMap<String, String>()
     private val persistedNonPrivateTabIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val closedTabIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val closedTabIdSet: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val lastPreviewCapturedAtMs = ConcurrentHashMap<String, Long>()
     private val thumbnailsHydrated = AtomicBoolean(false)
 
-    // Serialize all tab_metadata & space writes so closeTab/deleteSpace never races with upsertTab (P0-3)
+    // Strictly serialize all tab_metadata & space writes across suspend boundaries (deleteTab vs upsertTab)
     private val tabDbDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val tabDbMutex = Mutex()
 
     // Network auto-reload & renderer crash recovery state
     private val autoReloadPolicy = NetworkAutoReloadPolicy()
@@ -153,6 +156,9 @@ class BrowserSessionViewModel(
 
     private val _privateTabs = MutableStateFlow<ImmutableList<TabMetadataEntity>>(persistentListOf())
     val privateTabs: StateFlow<ImmutableList<TabMetadataEntity>> = _privateTabs.asStateFlow()
+
+    private val _closedTabIds = MutableStateFlow<Set<String>>(emptySet())
+    val closedTabIds: StateFlow<Set<String>> = _closedTabIds.asStateFlow()
 
     private val _selectedTabId = MutableStateFlow<String?>(null)
     val selectedTabId: StateFlow<String?> = _selectedTabId.asStateFlow()
@@ -325,12 +331,22 @@ class BrowserSessionViewModel(
         _activeAutoReloadUiState.value = autoReloadPolicy.onUserCancelledAutoRetry(activeId)
     }
 
+    private fun markTabClosed(tabId: String) {
+        closedTabIdSet.add(tabId)
+        _closedTabIds.update { if (tabId in it) it else it + tabId }
+    }
+
+    private fun clearTabClosed(tabId: String) {
+        closedTabIdSet.remove(tabId)
+        _closedTabIds.update { if (tabId in it) it - tabId else it }
+    }
+
     private fun hydrateDiskCachedThumbnailsIfNeeded() {
         val cache = thumbnailDiskCache ?: return
         if (!thumbnailsHydrated.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.IO) {
             val activeTabs = runCatching {
-                database.tabMetadataDao().observeAllActiveTabs().first()
+                database.tabMetadataDao().getAllActiveTabsOnce()
             }.getOrDefault(emptyList())
             val activeIds = activeTabs.map { it.id }
             val loaded = cache.loadRecentForTabs(activeIds, maxCount = MAX_CACHED_TAB_PREVIEWS)
@@ -395,8 +411,9 @@ class BrowserSessionViewModel(
                 }
                 if (selectedWasArchived) {
                     val remainingActive = runCatching {
-                        database.tabMetadataDao().observeAllActiveTabs().first()
+                        database.tabMetadataDao().getAllActiveTabsOnce()
                     }.getOrDefault(emptyList())
+                        .filterNot { closedTabIdSet.contains(it.id) }
                     val nextTab = remainingActive.firstOrNull {
                         it.spaceId == _activeSpaceId.value
                     } ?: remainingActive.firstOrNull()
@@ -612,7 +629,7 @@ class BrowserSessionViewModel(
             .coerceAtMost(Int.MAX_VALUE.toLong())
             .toInt()
 
-        closedTabIds.remove(tabId)
+        clearTabClosed(tabId)
         session.setGlobalPrivacyControl(globalPrivacyControlEnabled)
         session.setDeAmpEnabled(deAmpEnabled)
         session.setPasskeysEnabled(passkeysEnabled)
@@ -626,6 +643,9 @@ class BrowserSessionViewModel(
                 session = session,
                 fixedSpaceId = currentSpace,
                 fixedCreatedAtMs = now,
+                initialSavedUrl = resolvedUrl,
+                initialSavedTitle = resolvedTitle,
+                initialBlockedTrackersCount = blockedCount,
             )
         }
 
@@ -657,20 +677,22 @@ class BrowserSessionViewModel(
         } else {
             persistedNonPrivateTabIds.add(tabId)
             viewModelScope.launch(tabDbDispatcher) {
-                if (closedTabIds.contains(tabId)) return@launch
-                database.tabMetadataDao().upsertTab(
-                    TabMetadataEntity(
-                        id = tabId,
-                        spaceId = currentSpace,
-                        url = resolvedUrl,
-                        domain = resolvedDomain,
-                        title = resolvedTitle,
-                        lastActiveEpochMs = now,
-                        createdAtEpochMs = now,
-                        hasUnsentFormDraft = liveState.hasUnsentFormDraft,
-                        blockedTrackersCount = blockedCount,
-                    ),
-                )
+                tabDbMutex.withLock {
+                    if (closedTabIdSet.contains(tabId)) return@withLock
+                    database.tabMetadataDao().upsertTab(
+                        TabMetadataEntity(
+                            id = tabId,
+                            spaceId = currentSpace,
+                            url = resolvedUrl,
+                            domain = resolvedDomain,
+                            title = resolvedTitle,
+                            lastActiveEpochMs = now,
+                            createdAtEpochMs = now,
+                            hasUnsentFormDraft = liveState.hasUnsentFormDraft,
+                            blockedTrackersCount = blockedCount,
+                        ),
+                    )
+                }
             }
         }
         return tabId
@@ -759,29 +781,30 @@ class BrowserSessionViewModel(
     }
 
     fun dismissTabSwitcher(activeSpaceTabs: List<TabMetadataEntity>) {
+        val liveActiveSpaceTabs = activeSpaceTabs.filterNot { closedTabIdSet.contains(it.id) }
         if (_isPrivateAperture.value) {
             val currentPriv = _privateTabs.value
             val selId = _selectedTabId.value
             val validSelection = selId != null && currentPriv.any { it.id == selId }
             if (!validSelection) {
                 val firstPriv = currentPriv.firstOrNull()
-                activateTab(firstPriv?.id, activeSpaceTabs, dismissOverlay = true)
+                activateTab(firstPriv?.id, liveActiveSpaceTabs, dismissOverlay = true)
                 return
             } else if (getSession(selId) == null) {
                 // Wake hibernated / unloaded selected private tab instead of dismissing to blank canvas (P0-4)
-                activateTab(selId, activeSpaceTabs, dismissOverlay = true)
+                activateTab(selId, liveActiveSpaceTabs, dismissOverlay = true)
                 return
             }
         } else {
             val selId = _selectedTabId.value
-            val validSelection = selId != null && activeSpaceTabs.any { it.id == selId }
+            val validSelection = selId != null && liveActiveSpaceTabs.any { it.id == selId }
             if (!validSelection) {
-                val firstInSpace = activeSpaceTabs.firstOrNull()
-                activateTab(firstInSpace?.id, activeSpaceTabs, dismissOverlay = true)
+                val firstInSpace = liveActiveSpaceTabs.firstOrNull()
+                activateTab(firstInSpace?.id, liveActiveSpaceTabs, dismissOverlay = true)
                 return
             } else if (getSession(selId) == null) {
                 // Wake hibernated / cold-restored selected regular tab instead of dismissing to blank canvas (P0-4)
-                activateTab(selId, activeSpaceTabs, dismissOverlay = true)
+                activateTab(selId, liveActiveSpaceTabs, dismissOverlay = true)
                 return
             }
         }
@@ -813,9 +836,12 @@ class BrowserSessionViewModel(
     fun selectSpaceAndSyncTab(spaceId: String, allRegularTabs: List<TabMetadataEntity>) {
         updatePrivateApertureState(false)
         _activeSpaceId.value = spaceId
-        val spaceTabs = allRegularTabs.filter { it.spaceId == spaceId }
+        val spaceTabs = allRegularTabs.filter {
+            it.spaceId == spaceId && !closedTabIdSet.contains(it.id)
+        }
         val selId = _selectedTabId.value
         val currentBelongsToSpace = selId != null &&
+            !closedTabIdSet.contains(selId) &&
             getSession(selId)?.isPrivate != true &&
             spaceTabs.any { it.id == selId }
         if (!currentBelongsToSpace) {
@@ -848,16 +874,18 @@ class BrowserSessionViewModel(
         if (spaceId.isBlank()) return
         val now = System.currentTimeMillis()
         viewModelScope.launch(tabDbDispatcher) {
-            database.spaceDao().updateAutoTidyEnabled(
-                spaceId = spaceId,
-                enabled = enabled,
-                nowEpochMs = now,
-            )
-            if (enabled) {
-                database.tabMetadataDao().touchActiveTabsInSpace(
+            tabDbMutex.withLock {
+                database.spaceDao().updateAutoTidyEnabled(
                     spaceId = spaceId,
+                    enabled = enabled,
                     nowEpochMs = now,
                 )
+                if (enabled) {
+                    database.tabMetadataDao().touchActiveTabsInSpace(
+                        spaceId = spaceId,
+                        nowEpochMs = now,
+                    )
+                }
             }
         }
     }
@@ -875,18 +903,20 @@ class BrowserSessionViewModel(
         val now = System.currentTimeMillis()
         val id = "space-${UUID.randomUUID().toString().take(8)}"
         viewModelScope.launch(tabDbDispatcher) {
-            val existing = database.spaceDao().getAllSpacesOnce()
-            val nextSort = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
-            database.spaceDao().upsertSpace(
-                SpaceEntity(
-                    id = id,
-                    name = cleanName,
-                    ambientHex = normalizedHex,
-                    sortOrder = nextSort,
-                    updatedAtEpochMs = now,
-                    autoTidyEnabled = autoTidyEnabled,
-                ),
-            )
+            tabDbMutex.withLock {
+                val existing = database.spaceDao().getAllSpacesOnce()
+                val nextSort = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                database.spaceDao().upsertSpace(
+                    SpaceEntity(
+                        id = id,
+                        name = cleanName,
+                        ambientHex = normalizedHex,
+                        sortOrder = nextSort,
+                        updatedAtEpochMs = now,
+                        autoTidyEnabled = autoTidyEnabled,
+                    ),
+                )
+            }
         }
     }
 
@@ -903,19 +933,21 @@ class BrowserSessionViewModel(
             ?: SpaceAmbientPalette.Swatches.first().hex
         val now = System.currentTimeMillis()
         viewModelScope.launch(tabDbDispatcher) {
-            val previous = database.spaceDao().getSpaceByIdOnce(spaceId)
-            database.spaceDao().updateSpaceDetails(
-                spaceId = spaceId,
-                name = cleanName,
-                ambientHex = normalizedHex,
-                autoTidyEnabled = autoTidyEnabled,
-                nowEpochMs = now,
-            )
-            if (previous != null && !previous.autoTidyEnabled && autoTidyEnabled) {
-                database.tabMetadataDao().touchActiveTabsInSpace(
+            tabDbMutex.withLock {
+                val previous = database.spaceDao().getSpaceByIdOnce(spaceId)
+                database.spaceDao().updateSpaceDetails(
                     spaceId = spaceId,
+                    name = cleanName,
+                    ambientHex = normalizedHex,
+                    autoTidyEnabled = autoTidyEnabled,
                     nowEpochMs = now,
                 )
+                if (previous != null && !previous.autoTidyEnabled && autoTidyEnabled) {
+                    database.tabMetadataDao().touchActiveTabsInSpace(
+                        spaceId = spaceId,
+                        nowEpochMs = now,
+                    )
+                }
             }
         }
     }
@@ -925,7 +957,9 @@ class BrowserSessionViewModel(
         if (orderedSpaceIds.size < 2) return
         val now = System.currentTimeMillis()
         viewModelScope.launch(tabDbDispatcher) {
-            database.spaceDao().reorderSpaces(orderedSpaceIds, now)
+            tabDbMutex.withLock {
+                database.spaceDao().reorderSpaces(orderedSpaceIds, now)
+            }
         }
     }
 
@@ -937,38 +971,40 @@ class BrowserSessionViewModel(
         if (spaceId.isBlank()) return
         val now = System.currentTimeMillis()
         viewModelScope.launch(tabDbDispatcher) {
-            val allSpaces = database.spaceDao().getAllSpacesOnce()
-            if (allSpaces.size <= 1) return@launch
-            if (allSpaces.none { it.id == spaceId }) return@launch
-            val fallbackSpaceId = allSpaces.first { it.id != spaceId }.id
+            tabDbMutex.withLock {
+                val allSpaces = database.spaceDao().getAllSpacesOnce()
+                if (allSpaces.size <= 1) return@withLock
+                if (allSpaces.none { it.id == spaceId }) return@withLock
+                val fallbackSpaceId = allSpaces.first { it.id != spaceId }.id
 
-            database.withTransaction {
-                database.bookmarkDao().reassignSpace(
-                    fromSpaceId = spaceId,
-                    targetSpaceId = fallbackSpaceId,
-                    nowEpochMs = now,
-                )
-                database.tabMetadataDao().reassignSpace(
-                    fromSpaceId = spaceId,
-                    targetSpaceId = fallbackSpaceId,
-                )
-                database.spaceDao().deleteSpace(spaceId)
-            }
-
-            // Update in-memory tab -> Space mappings, active Space, and pending Undo record
-            for (entry in tabSpaceIds.entries) {
-                if (entry.value == spaceId) {
-                    tabSpaceIds[entry.key] = fallbackSpaceId
-                }
-            }
-            if (_activeSpaceId.value == spaceId) {
-                _activeSpaceId.value = fallbackSpaceId
-            }
-            _lastClosedTab.value?.let { closed ->
-                if (closed.meta.spaceId == spaceId) {
-                    _lastClosedTab.value = closed.copy(
-                        meta = closed.meta.copy(spaceId = fallbackSpaceId),
+                database.withTransaction {
+                    database.bookmarkDao().reassignSpace(
+                        fromSpaceId = spaceId,
+                        targetSpaceId = fallbackSpaceId,
+                        nowEpochMs = now,
                     )
+                    database.tabMetadataDao().reassignSpace(
+                        fromSpaceId = spaceId,
+                        targetSpaceId = fallbackSpaceId,
+                    )
+                    database.spaceDao().deleteSpace(spaceId)
+                }
+
+                // Update in-memory tab -> Space mappings, active Space, and pending Undo record
+                for (entry in tabSpaceIds.entries) {
+                    if (entry.value == spaceId) {
+                        tabSpaceIds[entry.key] = fallbackSpaceId
+                    }
+                }
+                if (_activeSpaceId.value == spaceId) {
+                    _activeSpaceId.value = fallbackSpaceId
+                }
+                _lastClosedTab.value?.let { closed ->
+                    if (closed.meta.spaceId == spaceId) {
+                        _lastClosedTab.value = closed.copy(
+                            meta = closed.meta.copy(spaceId = fallbackSpaceId),
+                        )
+                    }
                 }
             }
         }
@@ -977,12 +1013,15 @@ class BrowserSessionViewModel(
     /** Restores a single tidied tab back into its Space with a fresh 24-hour activity timestamp. */
     fun restoreArchivedTab(tabId: String) {
         if (tabId.isBlank()) return
+        clearTabClosed(tabId)
         val now = System.currentTimeMillis()
         viewModelScope.launch(tabDbDispatcher) {
-            database.tabMetadataDao().restoreArchivedTab(
-                tabId = tabId,
-                nowEpochMs = now,
-            )
+            tabDbMutex.withLock {
+                database.tabMetadataDao().restoreArchivedTab(
+                    tabId = tabId,
+                    nowEpochMs = now,
+                )
+            }
         }
     }
 
@@ -991,9 +1030,11 @@ class BrowserSessionViewModel(
         if (tabId.isBlank()) return
         removePreviewBitmap(tabId)
         viewModelScope.launch(tabDbDispatcher) {
-            val deleted = database.tabMetadataDao().deleteArchivedTab(tabId)
-            if (deleted > 0) {
-                thumbnailDiskCache?.delete(tabId)
+            tabDbMutex.withLock {
+                val deleted = database.tabMetadataDao().deleteArchivedTab(tabId)
+                if (deleted > 0) {
+                    thumbnailDiskCache?.delete(tabId)
+                }
             }
         }
     }
@@ -1001,12 +1042,14 @@ class BrowserSessionViewModel(
     /** Permanently clears all tidied (archived) tabs immediately without waiting for 30-day expiry. */
     fun clearAllArchivedTabs() {
         viewModelScope.launch(tabDbDispatcher) {
-            val archivedIds = database.tabMetadataDao().getArchivedTabIdsOnce()
-            if (archivedIds.isEmpty()) return@launch
-            database.tabMetadataDao().deleteAllArchivedTabs()
-            for (archivedId in archivedIds) {
-                removePreviewBitmap(archivedId)
-                thumbnailDiskCache?.delete(archivedId)
+            tabDbMutex.withLock {
+                val archivedIds = database.tabMetadataDao().getArchivedTabIdsOnce()
+                if (archivedIds.isEmpty()) return@withLock
+                database.tabMetadataDao().deleteAllArchivedTabs()
+                for (archivedId in archivedIds) {
+                    removePreviewBitmap(archivedId)
+                    thumbnailDiskCache?.delete(archivedId)
+                }
             }
         }
     }
@@ -1110,7 +1153,7 @@ class BrowserSessionViewModel(
             UUID.randomUUID().toString()
         }
 
-        closedTabIds.remove(tabId)
+        clearTabClosed(tabId)
         autoReloadJobs.remove(tabId)?.cancel()
         autoReloadPolicy.onLoadSucceeded(tabId)
 
@@ -1149,18 +1192,20 @@ class BrowserSessionViewModel(
         } else if (!reuseCurrentTab) {
             persistedNonPrivateTabIds.add(tabId)
             viewModelScope.launch(tabDbDispatcher) {
-                if (closedTabIds.contains(tabId)) return@launch
-                database.tabMetadataDao().upsertTab(
-                    TabMetadataEntity(
-                        id = tabId,
-                        spaceId = currentSpace,
-                        url = trimmedUrl,
-                        domain = domain,
-                        title = domain.ifBlank { trimmedUrl },
-                        lastActiveEpochMs = now,
-                        createdAtEpochMs = now,
-                    ),
-                )
+                tabDbMutex.withLock {
+                    if (closedTabIdSet.contains(tabId)) return@withLock
+                    database.tabMetadataDao().upsertTab(
+                        TabMetadataEntity(
+                            id = tabId,
+                            spaceId = currentSpace,
+                            url = trimmedUrl,
+                            domain = domain,
+                            title = domain.ifBlank { trimmedUrl },
+                            lastActiveEpochMs = now,
+                            createdAtEpochMs = now,
+                        ),
+                    )
+                }
             }
         }
     }
@@ -1205,6 +1250,13 @@ class BrowserSessionViewModel(
             }
             return
         }
+        // Never resurrect a tab that has already been closed (only explicit undoCloseTab/openUrlInTab clears it)
+        if (closedTabIdSet.contains(tabId)) {
+            if (dismissOverlay) {
+                _overlaySheet.value = ActiveOverlaySheet.None
+            }
+            return
+        }
 
         val now = System.currentTimeMillis()
         val privateMeta = synchronized(privateTabLock) { privateTabMap[tabId] }
@@ -1215,6 +1267,9 @@ class BrowserSessionViewModel(
                 isPrivate = true,
                 spaceId = privateMeta.spaceId,
                 createdAtEpochMs = privateMeta.createdAtEpochMs,
+                initialSavedUrl = privateMeta.url,
+                initialSavedTitle = privateMeta.title,
+                initialBlockedTrackersCount = privateMeta.blockedTrackersCount,
             )
             if (!alreadyLive) {
                 val savedBundle = hibernatedStates.remove(tabId)
@@ -1245,9 +1300,8 @@ class BrowserSessionViewModel(
             return
         }
 
-        val meta = candidateRegularTabs.firstOrNull { it.id == tabId }
+        val meta = candidateRegularTabs.firstOrNull { it.id == tabId && !closedTabIdSet.contains(it.id) }
         if (meta != null) {
-            closedTabIds.remove(meta.id)
             persistedNonPrivateTabIds.add(meta.id)
             val alreadyLive = getSession(meta.id) != null
             val session = getOrCreateRegisteredSession(
@@ -1255,6 +1309,9 @@ class BrowserSessionViewModel(
                 isPrivate = false,
                 spaceId = meta.spaceId,
                 createdAtEpochMs = meta.createdAtEpochMs,
+                initialSavedUrl = meta.url,
+                initialSavedTitle = meta.title,
+                initialBlockedTrackersCount = meta.blockedTrackersCount,
             )
             if (!alreadyLive) {
                 val savedBundle = hibernatedStates.remove(meta.id)
@@ -1274,8 +1331,10 @@ class BrowserSessionViewModel(
             hibernateExcessBackgroundSessions(keepTabId = meta.id)
             triggerLazyRecoveryOnFocus(meta.id)
             viewModelScope.launch(tabDbDispatcher) {
-                if (closedTabIds.contains(meta.id)) return@launch
-                database.tabMetadataDao().touchTab(meta.id, now)
+                tabDbMutex.withLock {
+                    if (closedTabIdSet.contains(meta.id)) return@withLock
+                    database.tabMetadataDao().touchTab(meta.id, now)
+                }
             }
             return
         }
@@ -1317,10 +1376,11 @@ class BrowserSessionViewModel(
             val nextMeta = pTabs[(currentIdx + delta).mod(pTabs.size)]
             selectTab(nextMeta.id, activeSpaceTabs, captureOutgoingPreview = false)
         } else {
-            if (activeSpaceTabs.size <= 1) return
-            val currentIdx = activeSpaceTabs.indexOfFirst { it.id == _selectedTabId.value }.coerceAtLeast(0)
-            val nextMeta = activeSpaceTabs[(currentIdx + delta).mod(activeSpaceTabs.size)]
-            selectTab(nextMeta.id, activeSpaceTabs, captureOutgoingPreview = false)
+            val liveTabs = activeSpaceTabs.filterNot { closedTabIdSet.contains(it.id) }
+            if (liveTabs.size <= 1) return
+            val currentIdx = liveTabs.indexOfFirst { it.id == _selectedTabId.value }.coerceAtLeast(0)
+            val nextMeta = liveTabs[(currentIdx + delta).mod(liveTabs.size)]
+            selectTab(nextMeta.id, liveTabs, captureOutgoingPreview = false)
         }
     }
 
@@ -1375,7 +1435,7 @@ class BrowserSessionViewModel(
             )
         }
 
-        closedTabIds.add(tabId)
+        markTabClosed(tabId)
         autoReloadJobs.remove(tabId)?.cancel()
         autoReloadPolicy.onTabClosed(tabId)
         lastRendererCrashAtMs.remove(tabId)
@@ -1387,6 +1447,7 @@ class BrowserSessionViewModel(
         removePreviewBitmap(tabId)
         FocalMediaBridge.clearIfOwnedBy(tabId)
 
+        val inTabSwitcher = _overlaySheet.value == ActiveOverlaySheet.TabSwitcher
         val wasPrivate = removePrivateTabInMemory(tabId) || disposedSession?.isPrivate == true
         if (wasPrivate) {
             val remainingPrivate = _privateTabs.value
@@ -1395,18 +1456,39 @@ class BrowserSessionViewModel(
             }
             if (_selectedTabId.value == tabId) {
                 val nextId = remainingPrivate.firstOrNull()?.id
-                activateTab(nextId, activeSpaceTabs, dismissOverlay = false)
+                if (inTabSwitcher) {
+                    // Defer waking hibernated replacement tab until the user selects a card or exits TabSwitcher
+                    _selectedTabId.value = nextId
+                    FocalMediaBridge.onSelectedTabChanged(nextId)
+                    syncForegroundSession(nextId)
+                    refreshActiveAutoReloadUiState()
+                } else {
+                    activateTab(nextId, activeSpaceTabs, dismissOverlay = false)
+                }
             }
         } else {
             persistedNonPrivateTabIds.remove(tabId)
             viewModelScope.launch(tabDbDispatcher) {
-                database.tabMetadataDao().deleteTab(tabId)
-                thumbnailDiskCache?.delete(tabId)
+                tabDbMutex.withLock {
+                    database.tabMetadataDao().deleteTab(tabId)
+                    thumbnailDiskCache?.delete(tabId)
+                }
             }
             if (_selectedTabId.value == tabId) {
-                val remainingRegular = activeSpaceTabs.filter { it.id != tabId }
+                val remainingRegular = activeSpaceTabs.filter {
+                    it.id != tabId && !closedTabIdSet.contains(it.id)
+                }
                 val nextId = remainingRegular.firstOrNull()?.id
-                activateTab(nextId, remainingRegular, dismissOverlay = false)
+                if (inTabSwitcher) {
+                    // Defer waking/touching hibernated replacement tab while TabSwitcher is open so closing
+                    // cards never reloads background pages, clobbers titles, or reorders the deck under the finger.
+                    _selectedTabId.value = nextId
+                    FocalMediaBridge.onSelectedTabChanged(nextId)
+                    syncForegroundSession(nextId)
+                    refreshActiveAutoReloadUiState()
+                } else {
+                    activateTab(nextId, remainingRegular, dismissOverlay = false)
+                }
             }
         }
     }
@@ -1428,12 +1510,15 @@ class BrowserSessionViewModel(
         _lastClosedTab.value = null
         val meta = record.meta
         val now = System.currentTimeMillis()
-        closedTabIds.remove(meta.id)
+        clearTabClosed(meta.id)
         val session = getOrCreateRegisteredSession(
             tabId = meta.id,
             isPrivate = record.isPrivate,
             spaceId = meta.spaceId,
             createdAtEpochMs = meta.createdAtEpochMs,
+            initialSavedUrl = meta.url,
+            initialSavedTitle = meta.title,
+            initialBlockedTrackersCount = meta.blockedTrackersCount,
         )
         val restoredHistory = record.savedNavigationState?.let { savedBundle ->
             runCatching { session.restoreNavigationState(savedBundle) }.getOrDefault(false)
@@ -1459,14 +1544,16 @@ class BrowserSessionViewModel(
             _activeSpaceId.value = meta.spaceId
             updatePrivateApertureState(false)
             viewModelScope.launch(tabDbDispatcher) {
-                if (closedTabIds.contains(meta.id)) return@launch
-                database.tabMetadataDao().upsertTab(
-                    meta.copy(
-                        lastActiveEpochMs = now,
-                        isArchived = false,
-                        archivedAtEpochMs = null,
-                    ),
-                )
+                tabDbMutex.withLock {
+                    if (closedTabIdSet.contains(meta.id)) return@withLock
+                    database.tabMetadataDao().upsertTab(
+                        meta.copy(
+                            lastActiveEpochMs = now,
+                            isArchived = false,
+                            archivedAtEpochMs = null,
+                        ),
+                    )
+                }
             }
         }
         _selectedTabId.value = meta.id
@@ -1571,7 +1658,7 @@ class BrowserSessionViewModel(
         targetSpaceId: String,
         activeSpaceTabs: List<TabMetadataEntity>,
     ) {
-        if (targetSpaceId.isBlank() || _isPrivateAperture.value) return
+        if (targetSpaceId.isBlank() || _isPrivateAperture.value || closedTabIdSet.contains(tabId)) return
         val isPrivateTab = synchronized(privateTabLock) { privateTabMap.containsKey(tabId) } ||
             getSession(tabId)?.isPrivate == true
         if (isPrivateTab) return
@@ -1584,12 +1671,14 @@ class BrowserSessionViewModel(
         tabSpaceIds[tabId] = targetSpaceId
         persistedNonPrivateTabIds.add(tabId)
         viewModelScope.launch(tabDbDispatcher) {
-            if (closedTabIds.contains(tabId)) return@launch
-            database.tabMetadataDao().moveTabToSpace(
-                tabId = tabId,
-                targetSpaceId = targetSpaceId,
-                nowEpochMs = now,
-            )
+            tabDbMutex.withLock {
+                if (closedTabIdSet.contains(tabId)) return@withLock
+                database.tabMetadataDao().moveTabToSpace(
+                    tabId = tabId,
+                    targetSpaceId = targetSpaceId,
+                    nowEpochMs = now,
+                )
+            }
         }
         // Preserve `_selectedTabId` on the moved tab so tapping "View" or returning from
         // Bookmarks/Back lands on the tab the user just organized instead of an unseen old tab.
@@ -1626,10 +1715,11 @@ class BrowserSessionViewModel(
         browserEngine.clearEphemeralData()
 
         updatePrivateApertureState(false)
-        val fallbackId = fallbackRegularTabs.firstOrNull()?.id
+        val liveFallbackRegularTabs = fallbackRegularTabs.filterNot { closedTabIdSet.contains(it.id) }
+        val fallbackId = liveFallbackRegularTabs.firstOrNull()?.id
         activateTab(
             tabId = fallbackId,
-            candidateRegularTabs = fallbackRegularTabs,
+            candidateRegularTabs = liveFallbackRegularTabs,
             dismissOverlay = true,
         )
     }
@@ -1679,6 +1769,9 @@ class BrowserSessionViewModel(
         isPrivate: Boolean,
         spaceId: String,
         createdAtEpochMs: Long,
+        initialSavedUrl: String? = null,
+        initialSavedTitle: String? = null,
+        initialBlockedTrackersCount: Int = 0,
     ): EngineSession {
         synchronized(sessionLock) {
             sessionMap[tabId]?.let { return it }
@@ -1694,6 +1787,9 @@ class BrowserSessionViewModel(
                 session = created,
                 fixedSpaceId = spaceId,
                 fixedCreatedAtMs = createdAtEpochMs,
+                initialSavedUrl = initialSavedUrl,
+                initialSavedTitle = initialSavedTitle,
+                initialBlockedTrackersCount = initialBlockedTrackersCount,
             )
             return created
         }
@@ -1763,6 +1859,9 @@ class BrowserSessionViewModel(
         session: EngineSession,
         fixedSpaceId: String,
         fixedCreatedAtMs: Long,
+        initialSavedUrl: String? = null,
+        initialSavedTitle: String? = null,
+        initialBlockedTrackersCount: Int = 0,
     ): Job {
         return viewModelScope.launch {
             // 1. Track media across ALL live sessions with Private Aperture redaction flag (P1-3, P1-11)
@@ -1829,6 +1928,9 @@ class BrowserSessionViewModel(
             if (session.isPrivate) {
                 // 3a. Private Aperture metadata stays strictly in RAM (P0-3)
                 launch {
+                    var preservedUrl = initialSavedUrl?.trim().orEmpty()
+                    var preservedTitle = initialSavedTitle?.trim().orEmpty()
+                    var preservedBlocked = initialBlockedTrackersCount.coerceAtLeast(0)
                     combine(
                         session.state,
                         session.telemetry.map { it.blockedTrackersInSession }.distinctUntilChanged(),
@@ -1845,35 +1947,56 @@ class BrowserSessionViewModel(
                         .distinctUntilChanged()
                         .debounce(200L)
                         .collect { proj ->
-                            if (closedTabIds.contains(fixedTabId)) return@collect
+                            if (closedTabIdSet.contains(fixedTabId)) return@collect
+                            if (preservedUrl.isNotBlank() && !urlsReferToSameDocument(proj.url, preservedUrl)) {
+                                preservedUrl = ""
+                                preservedTitle = ""
+                                preservedBlocked = 0
+                            }
+                            val resolvedTitle = resolvePreservedTitle(
+                                proj = proj,
+                                preservedTitle = preservedTitle,
+                            ).also { resolved ->
+                                if (!isGenericDomainTitle(resolved, proj.domain, proj.url)) {
+                                    preservedTitle = resolved
+                                    preservedUrl = proj.url
+                                }
+                            }
+                            val resolvedBlocked = maxOf(proj.blockedTrackersCount, preservedBlocked)
                             upsertPrivateTabInMemory(
                                 tabId = fixedTabId,
                                 spaceId = tabSpaceIds[fixedTabId] ?: fixedSpaceId,
                                 url = proj.url,
                                 domain = proj.domain,
-                                title = proj.title.ifBlank { proj.domain.ifBlank { proj.url } },
+                                title = resolvedTitle,
                                 nowEpochMs = System.currentTimeMillis(),
                                 hasUnsentFormDraft = proj.hasUnsentFormDraft,
-                                blockedTrackersCount = proj.blockedTrackersCount,
+                                blockedTrackersCount = resolvedBlocked,
                             )
                         }
                 }
             } else {
-                // 3b. Immediate dirty-form guard sync serialized on tabDbDispatcher
+                // 3b. Immediate dirty-form guard sync serialized via tabDbMutex
                 launch(tabDbDispatcher) {
                     session.state
                         .map { it.hasUnsentFormDraft }
                         .distinctUntilChanged()
                         .drop(1)
                         .collect { dirty ->
-                            if (!closedTabIds.contains(fixedTabId) && persistedNonPrivateTabIds.contains(fixedTabId)) {
-                                database.tabMetadataDao().updateUnsentFormDraft(fixedTabId, dirty)
+                            tabDbMutex.withLock {
+                                if (!closedTabIdSet.contains(fixedTabId) && persistedNonPrivateTabIds.contains(fixedTabId)) {
+                                    database.tabMetadataDao().updateUnsentFormDraft(fixedTabId, dirty)
+                                }
                             }
                         }
                 }
 
-                // 3c. Serialized debounced Room upsert bound to fixedTabId (cannot resurrect closed tabs, P0-3)
+                // 3c. Strictly serialized debounced Room upsert bound to fixedTabId (cannot resurrect closed tabs
+                //     or clobber saved title/tracker count while a woken hibernated tab reloads the same URL)
                 launch(tabDbDispatcher) {
+                    var preservedUrl = initialSavedUrl?.trim().orEmpty()
+                    var preservedTitle = initialSavedTitle?.trim().orEmpty()
+                    var preservedBlocked = initialBlockedTrackersCount.coerceAtLeast(0)
                     combine(
                         session.state,
                         session.telemetry.map { it.blockedTrackersInSession }.distinctUntilChanged(),
@@ -1890,24 +2013,85 @@ class BrowserSessionViewModel(
                         .distinctUntilChanged()
                         .debounce(500L)
                         .collect { proj ->
-                            if (closedTabIds.contains(fixedTabId)) return@collect
-                            persistedNonPrivateTabIds.add(fixedTabId)
-                            database.tabMetadataDao().upsertTab(
-                                TabMetadataEntity(
-                                    id = fixedTabId,
-                                    spaceId = tabSpaceIds[fixedTabId] ?: fixedSpaceId,
-                                    url = proj.url,
-                                    domain = proj.domain,
-                                    title = proj.title.ifBlank { proj.domain.ifBlank { proj.url } },
-                                    lastActiveEpochMs = System.currentTimeMillis(),
-                                    createdAtEpochMs = fixedCreatedAtMs,
-                                    hasUnsentFormDraft = proj.hasUnsentFormDraft,
-                                    blockedTrackersCount = proj.blockedTrackersCount,
-                                ),
-                            )
+                            if (preservedUrl.isNotBlank() && !urlsReferToSameDocument(proj.url, preservedUrl)) {
+                                preservedUrl = ""
+                                preservedTitle = ""
+                                preservedBlocked = 0
+                            }
+                            val resolvedTitle = resolvePreservedTitle(
+                                proj = proj,
+                                preservedTitle = preservedTitle,
+                            ).also { resolved ->
+                                if (!isGenericDomainTitle(resolved, proj.domain, proj.url)) {
+                                    preservedTitle = resolved
+                                    preservedUrl = proj.url
+                                }
+                            }
+                            val resolvedBlocked = maxOf(proj.blockedTrackersCount, preservedBlocked)
+                            tabDbMutex.withLock {
+                                if (closedTabIdSet.contains(fixedTabId)) return@withLock
+                                persistedNonPrivateTabIds.add(fixedTabId)
+                                database.tabMetadataDao().upsertTab(
+                                    TabMetadataEntity(
+                                        id = fixedTabId,
+                                        spaceId = tabSpaceIds[fixedTabId] ?: fixedSpaceId,
+                                        url = proj.url,
+                                        domain = proj.domain,
+                                        title = resolvedTitle,
+                                        lastActiveEpochMs = System.currentTimeMillis(),
+                                        createdAtEpochMs = fixedCreatedAtMs,
+                                        hasUnsentFormDraft = proj.hasUnsentFormDraft,
+                                        blockedTrackersCount = resolvedBlocked,
+                                    ),
+                                )
+                            }
                         }
                 }
             }
+        }
+    }
+
+    private fun urlsReferToSameDocument(urlA: String, urlB: String): Boolean {
+        val normA = normalizeDocumentKey(urlA)
+        val normB = normalizeDocumentKey(urlB)
+        return normA.isNotBlank() && normA == normB
+    }
+
+    private fun normalizeDocumentKey(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        return runCatching {
+            val uri = Uri.parse(trimmed)
+            val host = uri.host?.lowercase()?.removePrefix("www.").orEmpty()
+            val path = uri.encodedPath.orEmpty().trimEnd('/')
+            val query = uri.encodedQuery?.let { "?$it" }.orEmpty()
+            if (host.isNotBlank()) "$host$path$query" else trimmed.trimEnd('/')
+        }.getOrDefault(trimmed.trimEnd('/'))
+    }
+
+    private fun isGenericDomainTitle(candidate: String, domain: String, url: String): Boolean {
+        val clean = candidate.trim()
+        if (clean.isBlank()) return true
+        val normDomain = domain.trim().removePrefix("www.")
+        val stripped = clean
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+            .trimEnd('/')
+        return clean.equals(domain, ignoreCase = true) ||
+            clean.equals(url, ignoreCase = true) ||
+            (normDomain.isNotBlank() && stripped.equals(normDomain, ignoreCase = true))
+    }
+
+    private fun resolvePreservedTitle(
+        proj: TabPersistenceProjection,
+        preservedTitle: String,
+    ): String {
+        val incoming = proj.title.trim()
+        return when {
+            !isGenericDomainTitle(incoming, proj.domain, proj.url) -> incoming
+            preservedTitle.isNotBlank() -> preservedTitle
+            else -> incoming.ifBlank { proj.domain.ifBlank { proj.url } }
         }
     }
 

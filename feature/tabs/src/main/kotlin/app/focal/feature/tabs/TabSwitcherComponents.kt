@@ -596,8 +596,8 @@ internal fun TabDeckCard(
                     density = density,
                 )
                 val liftY = swipeUpLiftProvider(tab.id)
-                val dragDismissFraction = (-liftY / dismissThresholdPx).coerceIn(0f, 1.4f)
-                val effectiveScale = visuals.scale * (1f - dragDismissFraction * 0.05f)
+                val dragDismissFraction = (-liftY / dismissThresholdPx).coerceIn(0f, 2.2f)
+                val effectiveScale = visuals.scale * (1f - dragDismissFraction.coerceAtMost(1.4f) * 0.05f)
 
                 translationX = visuals.translationX
                 translationY = visuals.translationY + liftY
@@ -605,7 +605,8 @@ internal fun TabDeckCard(
                 scaleY = effectiveScale
                 rotationY = visuals.rotationY
                 cameraDistance = 14f * density
-                val baseAlpha = visuals.alpha * (1f - dragDismissFraction * 0.55f).coerceIn(0.15f, 1f)
+                val liftAlpha = (1f - dragDismissFraction * 0.62f).coerceIn(0f, 1f)
+                val baseAlpha = visuals.alpha * liftAlpha
                 alpha = if (isThisTabBeingDragged) baseAlpha * 0.24f else baseAlpha
             },
     ) {

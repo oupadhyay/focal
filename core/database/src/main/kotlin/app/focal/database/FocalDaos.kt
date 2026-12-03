@@ -124,6 +124,15 @@ interface TabMetadataDao {
     )
     fun observeAllActiveTabs(): Flow<List<TabMetadataEntity>>
 
+    @Query(
+        """
+        SELECT * FROM tab_metadata
+        WHERE isArchived = 0
+        ORDER BY lastActiveEpochMs DESC
+        """,
+    )
+    suspend fun getAllActiveTabsOnce(): List<TabMetadataEntity>
+
     @Query("SELECT id FROM tab_metadata WHERE isArchived = 1")
     fun observeArchivedTabIds(): Flow<List<String>>
 

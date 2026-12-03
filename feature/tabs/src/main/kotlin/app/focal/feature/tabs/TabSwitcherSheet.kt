@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -186,7 +187,6 @@ fun TabSwitcherSheet(
     val latestOnMoveTabToSpace = rememberUpdatedState(onMoveTabToSpace)
     val latestOnCloseTab = rememberUpdatedState(onCloseTab)
     val latestIsDraggingTab = rememberUpdatedState(activeTabDrag != null)
-    val latestOnDismissUndoCloseTab = rememberUpdatedState(onDismissUndoCloseTab)
 
     LaunchedEffect(activeSpaceId, isPrivateAperture) {
         activeTabDrag = null
@@ -196,13 +196,6 @@ fun TabSwitcherSheet(
         if (movedBanner != null) {
             delay(2_400L)
             movedBanner = null
-        }
-    }
-
-    LaunchedEffect(lastClosedTabTitle) {
-        if (lastClosedTabTitle != null) {
-            delay(4_500L)
-            latestOnDismissUndoCloseTab.value()
         }
     }
 
@@ -575,12 +568,16 @@ fun TabSwitcherSheet(
             } else {
                 key(activeSpaceId, isPrivateAperture) {
                     val deckTabs = remember(displayedTabs) { displayedTabs.reversed() }
+                    val deckTabIds = remember(deckTabs) { deckTabs.map { it.id } }
                     val initialIdx = remember(activeSpaceId, isPrivateAperture) {
                         val match = deckTabs.indexOfFirst { it.id == selectedTabId }
                         if (match >= 0) match else (deckTabs.size - 1).coerceAtLeast(0)
                     }
                     val focusAnim = remember(activeSpaceId, isPrivateAperture) {
                         Animatable(initialIdx.toFloat())
+                    }
+                    var focusedTabId by remember(activeSpaceId, isPrivateAperture) {
+                        mutableStateOf(deckTabs.getOrNull(initialIdx)?.id)
                     }
                     val swipeUpLiftAnim = remember(activeSpaceId, isPrivateAperture) {
                         Animatable(0f)
@@ -596,20 +593,48 @@ fun TabSwitcherSheet(
                     val fallbackStepPx = with(density) { 180.dp.toPx() }
                     val cardHorizontalPaddingPx = with(density) { 48.dp.roundToPx() }
 
-                    // Sync focus smoothly if deck shrinks/reorders without fighting active drags
-                    LaunchedEffect(deckTabs.size) {
-                        val maxFocus = (deckTabs.size - 1).coerceAtLeast(0).toFloat()
-                        val clamped = focusAnim.value.coerceIn(0f, maxFocus)
-                        if (!interactionState.isGestureActive && clamped != focusAnim.value) {
-                            interactionState.activeDeckAnimJob?.cancel()
-                            interactionState.activeDeckAnimJob = scope.launch {
-                                focusAnim.animateTo(
-                                    targetValue = clamped,
-                                    animationSpec = spring(
-                                        stiffness = 380f,
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                    ),
-                                )
+                    // Flush any committed off-screen swipe-up close if the user switches space or leaves TabSwitcher mid-animation
+                    DisposableEffect(activeSpaceId, isPrivateAperture) {
+                        onDispose {
+                            interactionState.pendingSwipeCloseFlush?.invoke()
+                        }
+                    }
+
+                    // Keep focus anchored to the user's focused tab across reorders, settle smoothly after close,
+                    // and reset swipe-up lift state only AFTER the closed tab leaves deckTabs (zero snap-back flash).
+                    LaunchedEffect(deckTabIds) {
+                        val currentSwipeTarget = swipeUpTargetTabIdState.value
+                        if (currentSwipeTarget != null && currentSwipeTarget !in deckTabIds) {
+                            interactionState.activeLiftAnimJob?.cancel()
+                            swipeUpTargetTabIdState.value = null
+                            swipeUpLiftAnim.snapTo(0f)
+                            if (interactionState.pendingSwipeCloseTabId == currentSwipeTarget) {
+                                interactionState.pendingSwipeCloseTabId = null
+                                interactionState.pendingSwipeCloseFlush = null
+                            }
+                        }
+
+                        if (!interactionState.isGestureActive && deckTabIds.isNotEmpty()) {
+                            val maxFocus = (deckTabIds.size - 1).coerceAtLeast(0).toFloat()
+                            val preservedIdx = focusedTabId?.let { id -> deckTabIds.indexOf(id) } ?: -1
+                            val targetFocus = if (preservedIdx >= 0) {
+                                preservedIdx.toFloat()
+                            } else {
+                                val clampedIdx = focusAnim.value.roundToInt().coerceIn(0, deckTabIds.lastIndex)
+                                focusedTabId = deckTabIds[clampedIdx]
+                                clampedIdx.toFloat().coerceIn(0f, maxFocus)
+                            }
+                            if ((targetFocus - focusAnim.value).absoluteValue > 0.01f) {
+                                interactionState.activeDeckAnimJob?.cancel()
+                                interactionState.activeDeckAnimJob = scope.launch {
+                                    focusAnim.animateTo(
+                                        targetValue = targetFocus,
+                                        animationSpec = spring(
+                                            stiffness = 380f,
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
@@ -666,10 +691,11 @@ fun TabSwitcherSheet(
                                         onTapCard = {
                                             if (interactionState.suppressNextCardClick) {
                                                 interactionState.suppressNextCardClick = false
-                                            } else if (activeTabDrag == null) {
+                                            } else if (activeTabDrag == null && interactionState.pendingSwipeCloseTabId != tab.id) {
                                                 if (pageIndex == frontCardIndex) {
                                                     onSelectTab(tab.id)
                                                 } else {
+                                                    focusedTabId = tab.id
                                                     interactionState.activeDeckAnimJob?.cancel()
                                                     interactionState.activeDeckAnimJob = scope.launch {
                                                         focusAnim.animateTo(
@@ -689,6 +715,7 @@ fun TabSwitcherSheet(
                                         },
                                         onLongPressDragStart = { rootPos ->
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            interactionState.pendingSwipeCloseFlush?.invoke()
                                             interactionState.activeLiftAnimJob?.cancel()
                                             swipeUpTargetTabIdState.value = null
                                             interactionState.activeLiftAnimJob = scope.launch(
@@ -768,6 +795,7 @@ fun TabSwitcherSheet(
                                 interactionState.cardWidthPx = (size.width - cardHorizontalPaddingPx * 2)
                                     .coerceAtLeast(1)
                                     .toFloat()
+                                interactionState.cardHeightPx = size.height.coerceAtLeast(1).toFloat()
                             }
                             .pointerInput(activeSpaceId, isPrivateAperture) {
                                 val velocityTracker = VelocityTracker()
@@ -780,7 +808,18 @@ fun TabSwitcherSheet(
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     if (latestIsDraggingTab.value) return@awaitEachGesture
-                                    val currentDeckTabs = latestDeckTabs.value
+                                    // Flush any in-flight off-screen swipe-up exit so rapid-fire closing stays instant
+                                    val flushedClosingId = interactionState.pendingSwipeCloseTabId
+                                    if (flushedClosingId != null) {
+                                        interactionState.pendingSwipeCloseFlush?.invoke()
+                                    }
+                                    val currentDeckTabs = latestDeckTabs.value.let { list ->
+                                        if (flushedClosingId != null) {
+                                            list.filterNot { it.id == flushedClosingId }
+                                        } else {
+                                            list
+                                        }
+                                    }
                                     if (currentDeckTabs.isEmpty()) return@awaitEachGesture
 
                                     val wasActivelyFlinging = focusAnim.isRunning &&
@@ -920,7 +959,8 @@ fun TabSwitcherSheet(
                                     when (dragMode) {
                                         DeckDragMode.HORIZONTAL_SCRUB -> {
                                             val stepPx = resolveStepPx()
-                                            val maxFocus = (latestDeckTabs.value.size - 1)
+                                            val latestTabs = latestDeckTabs.value
+                                            val maxFocus = (latestTabs.size - 1)
                                                 .coerceAtLeast(0)
                                                 .toFloat()
                                             val vx = if (gestureCancelled) {
@@ -935,6 +975,7 @@ fun TabSwitcherSheet(
                                                 stepPx = stepPx,
                                                 maxFocus = maxFocus,
                                             )
+                                            focusedTabId = latestTabs.getOrNull(targetIndex)?.id
                                             val rawVelFocus = (-vx / stepPx).coerceIn(-24f, 24f)
                                             val atLowerEdgePushingOut =
                                                 targetIndex == 0 && focusAnim.value <= 0f && rawVelFocus < 0f
@@ -972,15 +1013,55 @@ fun TabSwitcherSheet(
                                                 anchorTabId != null &&
                                                 projectedUpwardPx >= dismissThresholdPx
                                             ) {
+                                                val closingId = anchorTabId
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                interactionState.activeLiftAnimJob?.cancel()
-                                                swipeUpTargetTabIdState.value = null
-                                                interactionState.activeLiftAnimJob = scope.launch(
-                                                    start = CoroutineStart.UNDISPATCHED,
-                                                ) {
-                                                    swipeUpLiftAnim.snapTo(0f)
+                                                val exitTargetY = -(
+                                                    interactionState.cardHeightPx.takeIf { it > 1f }
+                                                        ?: (dismissThresholdPx * 4.5f)
+                                                    ) * 1.18f
+                                                var closeDispatched = false
+                                                fun dispatchCloseOnce() {
+                                                    if (closeDispatched) return
+                                                    closeDispatched = true
+                                                    if (interactionState.pendingSwipeCloseTabId == closingId) {
+                                                        interactionState.pendingSwipeCloseTabId = null
+                                                        interactionState.pendingSwipeCloseFlush = null
+                                                    }
+                                                    latestOnCloseTab.value(closingId)
                                                 }
-                                                latestOnCloseTab.value(anchorTabId)
+                                                interactionState.pendingSwipeCloseTabId = closingId
+                                                interactionState.pendingSwipeCloseFlush = {
+                                                    interactionState.activeLiftAnimJob?.cancel()
+                                                    dispatchCloseOnce()
+                                                    if (swipeUpTargetTabIdState.value == closingId) {
+                                                        swipeUpTargetTabIdState.value = null
+                                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                            swipeUpLiftAnim.snapTo(0f)
+                                                        }
+                                                    }
+                                                }
+                                                interactionState.activeLiftAnimJob?.cancel()
+                                                interactionState.activeLiftAnimJob = scope.launch {
+                                                    try {
+                                                        swipeUpLiftAnim.animateTo(
+                                                            targetValue = exitTargetY,
+                                                            animationSpec = tween(
+                                                                durationMillis = 140,
+                                                                easing = FastOutSlowInEasing,
+                                                            ),
+                                                        )
+                                                    } finally {
+                                                        // Card has smoothly exited off-screen at alpha 0f; close now
+                                                        // without snapping back to y = 0f.
+                                                        dispatchCloseOnce()
+                                                    }
+                                                    // Safety reset if caller does not remove the tab from activeTabs
+                                                    delay(180L)
+                                                    if (swipeUpTargetTabIdState.value == closingId) {
+                                                        swipeUpTargetTabIdState.value = null
+                                                        swipeUpLiftAnim.snapTo(0f)
+                                                    }
+                                                }
                                             } else {
                                                 val closingId = anchorTabId
                                                 interactionState.activeLiftAnimJob?.cancel()
@@ -997,11 +1078,28 @@ fun TabSwitcherSheet(
                                                     }
                                                 }
                                             }
+                                            // If this vertical gesture interrupted a horizontal fling, settle focus cleanly
+                                            val nearestFocus = focusAnim.value.roundToInt()
+                                                .coerceIn(0, (latestDeckTabs.value.size - 1).coerceAtLeast(0))
+                                            if ((nearestFocus - focusAnim.value).absoluteValue > 0.01f) {
+                                                interactionState.activeDeckAnimJob?.cancel()
+                                                interactionState.activeDeckAnimJob = scope.launch {
+                                                    focusAnim.animateTo(
+                                                        targetValue = nearestFocus.toFloat(),
+                                                        animationSpec = spring(
+                                                            stiffness = 380f,
+                                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                                        ),
+                                                    )
+                                                }
+                                            }
                                         }
                                         DeckDragMode.UNDECIDED -> {
                                             if (wasActivelyFlinging && !gestureCancelled) {
-                                                val maxIdx = (latestDeckTabs.value.size - 1).coerceAtLeast(0)
+                                                val latestTabs = latestDeckTabs.value
+                                                val maxIdx = (latestTabs.size - 1).coerceAtLeast(0)
                                                 val nearest = focusAnim.value.roundToInt().coerceIn(0, maxIdx)
+                                                focusedTabId = latestTabs.getOrNull(nearest)?.id
                                                 interactionState.activeDeckAnimJob?.cancel()
                                                 interactionState.activeDeckAnimJob = scope.launch {
                                                     focusAnim.animateTo(
@@ -1021,6 +1119,7 @@ fun TabSwitcherSheet(
                         val cardWidthPx = (constraints.maxWidth - cardHorizontalPaddingPx * 2).coerceAtLeast(0)
                         val cardHeightPx = constraints.maxHeight.coerceAtLeast(0)
                         interactionState.cardWidthPx = cardWidthPx.coerceAtLeast(1).toFloat()
+                        interactionState.cardHeightPx = cardHeightPx.coerceAtLeast(1).toFloat()
                         val cardConstraints = Constraints.fixed(width = cardWidthPx, height = cardHeightPx)
                         val indexedPlaceables = measurables.map { measurable ->
                             val idx = (measurable.layoutId as? Int) ?: 0

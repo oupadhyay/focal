@@ -31,6 +31,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.focal.adblock.NativeAdblockController
@@ -2425,6 +2426,92 @@ class FocalComposeUiHarnessTest {
         }
         composeRule.waitForIdle()
         assertTrue("Fast downward flick on LinkPeekSheet grabber should dismiss", dismissed)
+    }
+
+    @Test
+    fun tabSwitcher_swipeUpClose_dismissesFrontCardAndFocusesAdjacentTab() {
+        val now = 1_763_400_000_000L
+        val spaces = persistentListOf(
+            SpaceEntity("personal", "Personal", "#F4725E", 0, now),
+            SpaceEntity("work", "Work", "#94A3B8", 1, now),
+        )
+        val initialTabs = listOf(
+            TabMetadataEntity(
+                id = "tab-top",
+                spaceId = "personal",
+                url = "https://diabrowser.com/parallax",
+                domain = "diabrowser.com",
+                title = "Impossible Translations",
+                lastActiveEpochMs = now,
+                createdAtEpochMs = now - 10_000L,
+            ),
+            TabMetadataEntity(
+                id = "tab-mid",
+                spaceId = "personal",
+                url = "https://ugmonk.com/analog",
+                domain = "ugmonk.com",
+                title = "Analog Daily Focus Kit",
+                lastActiveEpochMs = now - 60_000L,
+                createdAtEpochMs = now - 70_000L,
+            ),
+            TabMetadataEntity(
+                id = "tab-old",
+                spaceId = "personal",
+                url = "https://google.com",
+                domain = "google.com",
+                title = "Google",
+                lastActiveEpochMs = now - 120_000L,
+                createdAtEpochMs = now - 130_000L,
+            ),
+        )
+        val closedIds = mutableListOf<String>()
+        var tappedTabId: String? = null
+
+        composeRule.setContent {
+            var tabs by remember { mutableStateOf(initialTabs) }
+            var selectedId by remember { mutableStateOf("tab-top") }
+            FocalTheme(darkGlass = true) {
+                TabSwitcherSheet(
+                    activeTabs = tabs.toImmutableList(),
+                    archivedTabs = persistentListOf(),
+                    selectedTabId = selectedId,
+                    spaces = spaces,
+                    activeSpaceId = "personal",
+                    tabCountBySpace = persistentMapOf("personal" to tabs.size),
+                    nowEpochMs = now,
+                    onSelectTab = { tappedTabId = it },
+                    onCloseTab = { id ->
+                        closedIds += id
+                        tabs = tabs.filterNot { it.id == id }
+                        if (selectedId == id) {
+                            selectedId = tabs.firstOrNull()?.id.orEmpty()
+                        }
+                    },
+                    onRestoreArchivedTab = {},
+                    onNewSearch = {},
+                    onDone = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("front_tab_card").performTouchInput {
+            swipeUp(
+                startY = height * 0.78f,
+                endY = height * 0.08f,
+                durationMillis = 120L,
+            )
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("tab-top"), closedIds)
+        composeRule.onAllNodesWithText("Impossible Translations").let { nodes ->
+            assertTrue("Closed card must no longer be present in deck", nodes.fetchSemanticsNodes().isEmpty())
+        }
+        // Tapping the newly focused front card must select the adjacent surviving tab ("tab-mid")
+        composeRule.onNodeWithTag("front_tab_card").performClick()
+        composeRule.waitForIdle()
+        assertEquals("tab-mid", tappedTabId)
     }
 
     @Test
