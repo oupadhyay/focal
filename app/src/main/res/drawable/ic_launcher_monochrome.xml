@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pure single-color Material You monochrome silhouette (arcs + central focal point) -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M31,31 C45.5,43.5 45.5,64.5 31,77 C39.5,63 39.5,45 31,31 Z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M77,31 C62.5,43.5 62.5,64.5 77,77 C68.5,63 68.5,45 77,31 Z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M54,49.2 A4.8,4.8 0 1,1 53.99,49.2 Z" />
+</vector>

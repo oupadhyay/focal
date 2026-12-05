@@ -299,7 +299,7 @@ jobs:
         run: |
           npm ci
           npm test
-          zip -r ../focal-bridge-extension.zip manifest.json dist src/popup.html src/popup.css
+          zip -r ../focal-bridge-extension.zip manifest.json dist icons src/popup.html src/popup.css
 
       - name: Build & test Stateless E2EE Sync Relay
         working-directory: sync-relay

@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Focal Press Kit — Logos, Screenshots &amp; Fact Sheet</title>
+  <meta name="description" content="Official press kit for Focal Browser: vector Hourglass Pinch Lens logos, high-res Android screenshots, fact sheet, and reviewer's guide." />
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <style>
+    @font-face {
+      font-family: 'AlloVar';
+      src: url('../assets/fonts/AlloVar.woff2') format('woff2');
+      font-weight: 100 900;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: 'SwitzerVar';
+      src: url('../assets/fonts/SwitzerVar.woff2') format('woff2');
+      font-weight: 100 900;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { -webkit-font-smoothing: antialiased; }
+    body {
+      background: #F8F7F4;
+      color: #161618;
+      font-family: 'SwitzerVar', -apple-system, sans-serif;
+      font-size: 16px;
+      line-height: 1.56;
+    }
+    .font-display {
+      font-family: 'AlloVar', -apple-system, sans-serif;
+      font-variation-settings: 'ROND' 0, 'opsz' 30;
+      font-feature-settings: 'tnum' 1, 'calt' 1, 'ss01' 1;
+    }
+    .font-ui {
+      font-family: 'AlloVar', -apple-system, sans-serif;
+      font-variation-settings: 'ROND' 0, 'opsz' 14;
+      font-feature-settings: 'tnum' 1, 'calt' 1, 'ss01' 1;
+    }
+    .mono {
+      font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+
+    .nav {
+      padding: 20px 28px;
+      max-width: 1176px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgba(22, 22, 24, 0.08);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: #161618;
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+    }
+    .pill-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: #161618;
+      color: #F8F7F4;
+      border-radius: 999px;
+      padding: 10px 20px;
+      font-size: 13.5px;
+      font-weight: 500;
+      text-decoration: none;
+    }
+    .pill-soft {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #FFFFFF;
+      color: #161618;
+      border: 1px solid rgba(22, 22, 24, 0.13);
+      border-radius: 999px;
+      padding: 7px 14px;
+      font-size: 12.5px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .pill-soft:hover { background: #F1F0EC; }
+
+    .hero {
+      padding: 72px 0 56px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 28px;
+    }
+    .hero h1 {
+      font-size: clamp(2.5rem, 5vw, 4rem);
+      font-weight: 500;
+      letter-spacing: -0.038em;
+      line-height: 1.02;
+      margin-top: 10px;
+    }
+    .hero p {
+      margin-top: 14px;
+      color: rgba(22, 22, 24, 0.62);
+      max-width: 520px;
+    }
+
+    section.band {
+      padding: 64px 0;
+      border-top: 1px solid rgba(22, 22, 24, 0.08);
+    }
+    .band-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 28px;
+    }
+    .band-head h2 {
+      font-size: 26px;
+      font-weight: 500;
+      letter-spacing: -0.028em;
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 24px;
+    }
+    .card {
+      background: #FFFFFF;
+      border: 1px solid rgba(22, 22, 24, 0.08);
+      border-radius: 24px;
+      padding: 28px;
+    }
+    .copy-block {
+      padding: 16px 0;
+      border-bottom: 1px solid rgba(22, 22, 24, 0.07);
+    }
+    .copy-block:last-child { border-bottom: none; padding-bottom: 0; }
+    .copy-block:first-child { padding-top: 0; }
+    .copy-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .copy-label { font-size: 12px; color: rgba(22, 22, 24, 0.48); text-transform: uppercase; letter-spacing: 0.06em; }
+    .copy-text { font-size: 14.5px; color: #161618; line-height: 1.56; }
+
+    dl.facts { font-size: 14px; }
+    dl.facts div {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 11px 0;
+      border-bottom: 1px solid rgba(22, 22, 24, 0.07);
+    }
+    dl.facts div:last-child { border-bottom: none; }
+    dl.facts dt { color: rgba(22, 22, 24, 0.52); }
+    dl.facts dd { text-align: right; font-weight: 500; }
+
+    .logo-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .logo-tile {
+      border-radius: 22px;
+      border: 1px solid rgba(22, 22, 24, 0.08);
+      overflow: hidden;
+      background: #FFFFFF;
+      display: flex;
+      flex-direction: column;
+    }
+    .logo-preview {
+      height: 164px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .logo-meta {
+      padding: 14px 16px;
+      border-top: 1px solid rgba(22, 22, 24, 0.07);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+    }
+    .logo-links { display: flex; gap: 10px; font-size: 12px; }
+    .logo-links a { color: #161618; font-weight: 600; text-decoration: none; }
+    .logo-links a:hover { text-decoration: underline; }
+
+    .shot-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .shot-card {
+      background: #FFFFFF;
+      border: 1px solid rgba(22, 22, 24, 0.08);
+      border-radius: 22px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      text-decoration: none;
+      color: #161618;
+      transition: transform 150ms ease;
+    }
+    .shot-card:hover { transform: translateY(-2px); }
+    .shot-card img {
+      width: 100%;
+      aspect-ratio: 412 / 915;
+      object-fit: cover;
+      border-radius: 14px;
+      background: #0A0B0D;
+      display: block;
+    }
+    .shot-cap {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12.5px;
+      padding: 0 4px 2px;
+    }
+
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .step-card {
+      background: #FFFFFF;
+      border: 1px solid rgba(22, 22, 24, 0.08);
+      border-radius: 20px;
+      padding: 22px;
+    }
+    .step-card h3 { font-size: 16px; font-weight: 600; margin: 6px 0; }
+    .step-card p { font-size: 14px; color: rgba(22, 22, 24, 0.62); }
+
+    footer {
+      border-top: 1px solid rgba(22, 22, 24, 0.08);
+      padding: 36px 0 52px;
+      font-size: 13px;
+      color: rgba(22, 22, 24, 0.56);
+    }
+
+    @media (max-width: 960px) {
+      .two-col { grid-template-columns: 1fr; }
+      .logo-grid, .shot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .steps { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <a href="../" class="brand font-display">
+      <svg width="28" height="28" viewBox="0 0 108 108" aria-hidden="true">
+        <rect x="2" y="2" width="104" height="104" rx="26" fill="#121316"/>
+        <path d="M28 21 Q54 25 80 21 C63 39 63 69 80 87 Q54 83 28 87 C45 69 45 39 28 21 Z" fill="rgba(255,255,255,0.13)"/>
+        <path d="M20 21 C42 39 42 69 20 87 C33 67 33 41 20 21 Z" fill="#F5F6F8"/>
+        <path d="M88 21 C66 39 66 69 88 87 C75 67 75 41 88 21 Z" fill="#F5F6F8"/>
+        <circle cx="54" cy="54" r="6.5" fill="#FFFFFF"/>
+      </svg>
+      <span>Focal</span>
+      <span class="mono" style="font-size:12px; color:rgba(22,22,24,0.48); font-weight:400;">/ press</span>
+    </a>
+    <a href="focal-press-kit.zip" download class="pill-cta font-ui">Download All (.zip)</a>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div>
+        <div class="mono" style="font-size:12px; color:rgba(22,22,24,0.5);">FOCAL V0.1.96 · MEDIA &amp; REVIEWER RESOURCES</div>
+        <h1 class="font-display">Focal Press Kit</h1>
+        <p>Verified facts, copy-ready descriptions, vector Hourglass Pinch Lens marks, and full-resolution native Android captures.</p>
+      </div>
+      <div style="display:flex; gap:10px; flex-wrap:wrap;">
+        <a href="focal-press-kit.zip" download class="pill-cta font-ui">Download focal-press-kit.zip</a>
+        <a href="https://github.com/oupadhyay/focal/releases/latest" class="pill-soft font-ui">Latest APK (9.38 MB)</a>
+      </div>
+    </section>
+
+    <section class="band">
+      <div class="band-head">
+        <h2 class="font-display">Boilerplates &amp; Fact Sheet</h2>
+        <span id="copy-status" class="mono" style="font-size:12px; color:rgba(22,22,24,0.5);">Click Copy on any block</span>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <div class="copy-block">
+            <div class="copy-top">
+              <span class="copy-label mono">One-Liner</span>
+              <button class="pill-soft font-ui" onclick="copyText('cp-one')">Copy</button>
+            </div>
+            <p id="cp-one" class="copy-text">Focal is a 9.38 MB open-source Android browser built with 120Hz optical smoked glass, Rust adblocking, and zero telemetry.</p>
+          </div>
+          <div class="copy-block">
+            <div class="copy-top">
+              <span class="copy-label mono">50-Word Description</span>
+              <button class="pill-soft font-ui" onclick="copyText('cp-short')">Copy</button>
+            </div>
+            <p id="cp-short" class="copy-text">Focal is a fast, privacy-first native Android browser built with Kotlin, Jetpack Compose, AGSL shaders, and Brave’s Rust adblocker. Weighing 9.38 MB, it pairs thumb-arc 120Hz gestures, pinch-to-summarize grounded AI, and zero-account end-to-end encrypted desktop sync — with zero accounts, zero analytics SDKs, and Apache-2.0 open source.</p>
+          </div>
+          <div class="copy-block">
+            <div class="copy-top">
+              <span class="copy-label mono">Dec 22 Arc Search Angle</span>
+              <button class="pill-soft font-ui" onclick="copyText('cp-arc')">Copy</button>
+            </div>
+            <p id="cp-arc" class="copy-text">With Arc Search leaving Google Play on December 22, 2026 — and most new indie browsers launching Mac- and iOS-only — Focal gives Android users a calm, gesture-first home built natively for 120Hz displays, complete with Pinch-to-Summarize, Spaces, built-in Rust adblocking, and QR-paired desktop continuity with Chrome, Brave, Firefox, or Zen.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <dl class="facts">
+            <div><dt>Release</dt><dd class="mono">v0.1.96 (Dec 2026)</dd></div>
+            <div><dt>APK Size</dt><dd class="mono">9.38 MiB (arm64-v8a)</dd></div>
+            <div><dt>Stack</dt><dd>Kotlin · Compose · AGSL · Rust</dd></div>
+            <div><dt>License</dt><dd>Free · Apache-2.0</dd></div>
+            <div><dt>Telemetry</dt><dd>0 SDKs · Sec-GPC: 1</dd></div>
+            <div><dt>AI</dt><dd>On-device first + BYOK free</dd></div>
+            <div><dt>Sync</dt><dd>QR + SAS E2EE (AES-256-GCM)</dd></div>
+            <div><dt>Source</dt><dd class="mono">github.com/oupadhyay/focal</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section class="band">
+      <div class="band-head">
+        <h2 class="font-display">Hourglass Pinch Lens Logos</h2>
+        <span class="mono" style="font-size:12px; color:rgba(22,22,24,0.5);">SVG + 1024px PNG · Do not stretch or add drop glows</span>
+      </div>
+      <div class="logo-grid">
+        <div class="logo-tile">
+          <div class="logo-preview" style="background:#F3F2EE;"><img src="assets/logos/focal-icon-obsidian.svg" width="88" height="88" alt="Focal Obsidian icon" /></div>
+          <div class="logo-meta">
+            <span class="font-ui">Obsidian</span>
+            <span class="logo-links mono"><a href="assets/logos/focal-icon-obsidian.svg" download>SVG</a><a href="assets/logos/focal-icon-obsidian-1024.png" download>PNG</a></span>
+          </div>
+        </div>
+        <div class="logo-tile">
+          <div class="logo-preview" style="background:#141519;"><img src="assets/logos/focal-icon-alabaster.svg" width="88" height="88" alt="Focal Alabaster icon" /></div>
+          <div class="logo-meta">
+            <span class="font-ui">Alabaster</span>
+            <span class="logo-links mono"><a href="assets/logos/focal-icon-alabaster.svg" download>SVG</a><a href="assets/logos/focal-icon-alabaster-1024.png" download>PNG</a></span>
+          </div>
+        </div>
+        <div class="logo-tile">
+          <div class="logo-preview" style="background:#ECEBE6;"><img src="assets/logos/focal-icon-monochrome.svg" width="76" height="76" alt="Focal Monochrome icon" /></div>
+          <div class="logo-meta">
+            <span class="font-ui">Monochrome</span>
+            <span class="logo-links mono"><a href="assets/logos/focal-icon-monochrome.svg" download>SVG</a></span>
+          </div>
+        </div>
+        <div class="logo-tile">
+          <div class="logo-preview" style="background:#121316;"><img src="assets/logos/focal-wordmark-light.svg" width="150" height="44" alt="Focal Wordmark" /></div>
+          <div class="logo-meta">
+            <span class="font-ui">Wordmarks</span>
+            <span class="logo-links mono"><a href="assets/logos/focal-wordmark-dark.svg" download>Dark</a><a href="assets/logos/focal-wordmark-light.svg" download>Light</a></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="band">
+      <div class="band-head">
+        <h2 class="font-display">Native Android Screenshots</h2>
+        <span class="mono" style="font-size:12px; color:rgba(22,22,24,0.5);">Click any capture to download full 1236×2745 PNG</span>
+      </div>
+      <div class="shot-grid">
+        <a class="shot-card" href="assets/screenshots/01-hero-light.png" download>
+          <img src="../assets/screenshots/01-hero-light.webp" alt="Alabaster Light bottom bar" />
+          <div class="shot-cap"><span class="font-ui">01 · Alabaster Bar</span><span class="mono">PNG</span></div>
+        </a>
+        <a class="shot-card" href="assets/screenshots/02-hero-dark.png" download>
+          <img src="../assets/screenshots/02-hero-dark.webp" alt="Smoked OLED + Media3" />
+          <div class="shot-cap"><span class="font-ui">02 · OLED + Media</span><span class="mono">PNG</span></div>
+        </a>
+        <a class="shot-card" href="assets/screenshots/03-page-assistant.png" download>
+          <img src="../assets/screenshots/03-page-assistant.webp" alt="Grounded AI Summary" />
+          <div class="shot-cap"><span class="font-ui">03 · Grounded AI</span><span class="mono">PNG</span></div>
+        </a>
+        <a class="shot-card" href="assets/screenshots/04-spaces-sync.png" download>
+          <img src="../assets/screenshots/04-spaces-sync.webp" alt="Spaces & Synced Devices" />
+          <div class="shot-cap"><span class="font-ui">04 · Spaces &amp; Sync</span><span class="mono">PNG</span></div>
+        </a>
+        <a class="shot-card" href="assets/screenshots/05-tab-deck.png" download>
+          <img src="../assets/screenshots/05-tab-deck.webp" alt="120Hz Tab Switcher Deck" />
+          <div class="shot-cap"><span class="font-ui">05 · 120Hz Deck</span><span class="mono">PNG</span></div>
+        </a>
+        <a class="shot-card" href="assets/screenshots/06-search-chip.png" download>
+          <img src="../assets/screenshots/06-search-chip.webp" alt="Double-Space Search Chip" />
+          <div class="shot-cap"><span class="font-ui">06 · Search Chips</span><span class="mono">PNG</span></div>
+        </a>
+        <a class="shot-card" href="assets/screenshots/07-site-settings.png" download>
+          <img src="../assets/screenshots/07-site-settings.webp" alt="Site Settings & Rust Adblock" />
+          <div class="shot-cap"><span class="font-ui">07 · Rust Adblock</span><span class="mono">PNG</span></div>
+        </a>
+      </div>
+    </section>
+
+    <section class="band">
+      <div class="band-head">
+        <h2 class="font-display">5-Minute Reviewer’s Guide</h2>
+        <a href="assets/00-fact-sheet-and-reviewers-guide.md" download class="pill-soft font-ui">Download Markdown</a>
+      </div>
+      <div class="steps">
+        <div class="step-card">
+          <div class="mono" style="font-size:12px; color:rgba(22,22,24,0.45);">01 · SEARCH &amp; GLASS</div>
+          <h3 class="font-display">Zero-jump launch &amp; chips</h3>
+          <p>Install the 9.38 MB APK. Type <span class="mono">gh  </span> or <span class="mono">180 lbs in kg</span> right above the keyboard, then open light and dark articles to watch the 180ms glass fade.</p>
+        </div>
+        <div class="step-card">
+          <div class="mono" style="font-size:12px; color:rgba(22,22,24,0.45);">02 · GESTURES &amp; AI</div>
+          <h3 class="font-display">Pinch, flick, and zap</h3>
+          <p>Pinch two fingers inward on any essay for grounded <span class="mono">§</span> citations, flick through the 120Hz Tab Deck, or open <span class="mono">··· → Hide Elements</span> to zap nagging popups.</p>
+        </div>
+        <div class="step-card">
+          <div class="mono" style="font-size:12px; color:rgba(22,22,24,0.45);">03 · PRIVACY &amp; BRIDGE</div>
+          <h3 class="font-display">Private Aperture &amp; QR Sync</h3>
+          <p>Tap <span class="mono">◎</span> for an ephemeral RAM-only session, or scan the QR from the desktop MV3 extension to sync live tabs over AES-256-GCM without an account.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap" style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:16px;">
+      <span class="font-display" style="color:#161618; font-weight:600;">Focal Browser · Apache-2.0</span>
+      <a href="../" style="color:rgba(22,22,24,0.62); text-decoration:none;">← Back to Focal</a>
+    </div>
+  </footer>
+
+  <script>
+    function copyText(id) {
+      const text = document.getElementById(id).textContent.trim();
+      if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+      const st = document.getElementById('copy-status');
+      st.textContent = 'Copied to clipboard';
+      setTimeout(() => { st.textContent = 'Click Copy on any block'; }, 1600);
+    }
+  </script>
+</body>
+</html>

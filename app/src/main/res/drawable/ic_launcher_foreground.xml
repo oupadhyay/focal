@@ -4,20 +4,22 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Outer subtle smoked glass rim -->
+    <!-- Subtle frosted smoked-glass hourglass body (inscribed inside 66dp circular safe zone) -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M54,31A23,23 0 1,1 53.99,31Z"
-        android:strokeWidth="2.5"
-        android:strokeColor="#66F5F6F8" />
-    <!-- Crisp inner optical focal aperture ring -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,41A13,13 0 1,1 53.99,41Z"
-        android:strokeWidth="3.5"
-        android:strokeColor="#F5F6F8" />
-    <!-- Specular focal dot -->
+        android:fillColor="#24F5F6F8"
+        android:pathData="M36.5,31 Q54,34 71.5,31 C60.5,43.5 60.5,64.5 71.5,77 Q54,74 36.5,77 C47.5,64.5 47.5,43.5 36.5,31 Z"
+        android:strokeWidth="1.0"
+        android:strokeColor="#38F5F6F8" />
+    <!-- Left tapered biconcave optical lens arc -->
     <path
         android:fillColor="#F5F6F8"
-        android:pathData="M54,51.5A2.5,2.5 0 1,1 53.99,51.5Z" />
+        android:pathData="M31,31 C45.5,43.5 45.5,64.5 31,77 C39.5,63 39.5,45 31,31 Z" />
+    <!-- Right tapered biconcave optical lens arc -->
+    <path
+        android:fillColor="#F5F6F8"
+        android:pathData="M77,31 C62.5,43.5 62.5,64.5 77,77 C68.5,63 68.5,45 77,31 Z" />
+    <!-- Crisp central focal point -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,49.5 A4.5,4.5 0 1,1 53.99,49.5 Z" />
 </vector>

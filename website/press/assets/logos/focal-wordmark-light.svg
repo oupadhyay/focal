@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 68" width="240" height="68">
+  <g transform="translate(6,6) scale(0.5185)">
+    <rect x="2" y="2" width="104" height="104" rx="26" fill="#1A1C22" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.8"/>
+    <path d="M28 21 Q54 25 80 21 C63 39 63 69 80 87 Q54 83 28 87 C45 69 45 39 28 21 Z" fill="#FFFFFF" fill-opacity="0.14"/>
+    <path d="M20 21 C42 39 42 69 20 87 C33 67 33 41 20 21 Z" fill="#F5F6F8"/>
+    <path d="M88 21 C66 39 66 69 88 87 C75 67 75 41 88 21 Z" fill="#F5F6F8"/>
+    <circle cx="54" cy="54" r="6.4" fill="#FFFFFF"/>
+  </g>
+  <text x="80" y="47" fill="#F5F6F8" font-family="AlloVar, -apple-system, BlinkMacSystemFont, sans-serif" font-size="38" font-weight="600" letter-spacing="-1.2">Focal</text>
+</svg>

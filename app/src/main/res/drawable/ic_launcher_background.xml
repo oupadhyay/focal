@@ -4,10 +4,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Deep smoked OLED obsidian field -->
     <path
-        android:fillColor="#0B0C0F"
+        android:fillColor="#0A0B0E"
         android:pathData="M0,0h108v108h-108z" />
+    <!-- Subtle inner optical lens bevel plate -->
     <path
-        android:fillColor="#16181E"
-        android:pathData="M54,14A40,40 0 1,1 53.99,14Z" />
+        android:fillColor="#14161C"
+        android:pathData="M54,15A39,39 0 1,1 53.99,15Z" />
 </vector>
