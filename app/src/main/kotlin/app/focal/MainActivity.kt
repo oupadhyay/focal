@@ -145,15 +145,20 @@ class MainActivity : ComponentActivity() {
                         vto.removeOnDrawListener(this)
                     }
                 }
-                // Wait until RenderThread commits Frame 1 to SurfaceFlinger before hydrating Compose
+                // Wait strictly until RenderThread finishes rasterizing Frame 1 and commits it
+                // to SurfaceFlinger, then double-post so ViewRootImpl.reportDrawFinished() always
+                // signals ActivityTaskManager (TTID) BEFORE Compose hydration starts.
                 val decorVto = window.decorView.viewTreeObserver
                 if (decorVto.isAlive) {
                     decorVto.registerFrameCommitCallback {
-                        mainHandler.post(attachComposeRunnable)
+                        mainHandler.post {
+                            mainHandler.post(attachComposeRunnable)
+                        }
                     }
                 }
-                // Fallback for headless/software canvases that do not dispatch hardware frame commits
-                mainHandler.postDelayed(attachComposeRunnable, 32L)
+                // Safety fallback strictly for software/Robolectric canvases that never emit
+                // hardware FrameCommitCallbacks (must exceed cold EGL init so it never preempts Frame 1).
+                mainHandler.postDelayed(attachComposeRunnable, 450L)
             }
         }
         pendingFirstFrameDrawListener = listener

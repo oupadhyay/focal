@@ -124,6 +124,11 @@ internal class FocalInstantLaunchShellView(
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
         setBackgroundColor(palette.canvasBg)
+        // Absorb initial window focus so Frame 1 never blocks on EditText Editor/SpellChecker/IMM
+        // IPC; tapping searchInput still focuses immediately and captures every keystroke.
+        isFocusable = true
+        isFocusableInTouchMode = true
+        descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
 
         // 52% dimmed scrim matching SearchSheet.kt
         val scrimView = View(context).apply {
@@ -403,7 +408,6 @@ internal class FocalInstantLaunchShellView(
             style = Paint.Style.STROKE
             strokeWidth = borderWidthPx
         }
-        private val clipPath = Path()
         private val rect = RectF()
         private val borderRect = RectF()
         private val borderColor0 = borderSpecularColor
@@ -420,8 +424,6 @@ internal class FocalInstantLaunchShellView(
                 bounds.right - halfStroke,
                 bounds.bottom - halfStroke,
             )
-            clipPath.reset()
-            clipPath.addRoundRect(rect, cornerRadiusPx, cornerRadiusPx, Path.Direction.CW)
 
             val h = rect.height().coerceAtLeast(1f)
             borderPaint.shader = LinearGradient(
@@ -446,13 +448,18 @@ internal class FocalInstantLaunchShellView(
         }
 
         override fun draw(canvas: Canvas) {
-            val save = canvas.save()
-            canvas.clipPath(clipPath)
-            canvas.drawRect(rect, fillPaint)
+            canvas.drawRoundRect(rect, cornerRadiusPx, cornerRadiusPx, fillPaint)
             if (sheenTopAlpha > 0 && sheenHeightPx > 0f) {
-                canvas.drawRect(rect.left, rect.top, rect.right, rect.top + sheenHeightPx, sheenPaint)
+                canvas.drawRoundRect(
+                    rect.left + cornerRadiusPx * 0.35f,
+                    rect.top,
+                    rect.right - cornerRadiusPx * 0.35f,
+                    rect.top + sheenHeightPx,
+                    sheenHeightPx,
+                    sheenHeightPx,
+                    sheenPaint,
+                )
             }
-            canvas.restoreToCount(save)
             canvas.drawRoundRect(borderRect, cornerRadiusPx, cornerRadiusPx, borderPaint)
         }
 
