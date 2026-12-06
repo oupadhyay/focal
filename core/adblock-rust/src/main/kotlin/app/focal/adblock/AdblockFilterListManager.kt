@@ -2,10 +2,13 @@ package app.focal.adblock
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -18,6 +21,7 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Metadata for an enabled or available community/custom Adblock Plus / uBlock filter list.
@@ -71,20 +75,42 @@ sealed interface FilterListFetchResponse {
  */
 class AdblockFilterListManager internal constructor(
     private val prefs: SharedPreferences?,
-    private val listsDir: File,
-    private val datCacheFile: File,
+    private val listsDirProvider: (() -> File)?,
+    private val datCacheFileProvider: (() -> File)?,
     private val onCompileRules: suspend (combinedRulesText: String, datCacheFile: File) -> Boolean,
     private val fetcher: FilterListFetcher = DefaultHttpsFilterListFetcher,
     private val nowProvider: () -> Long = { System.currentTimeMillis() },
+    private val prefsProvider: (() -> SharedPreferences)? = null,
+    private val appContext: Context? = null,
+    private val explicitDatCacheFile: File? = null,
 ) {
+    internal constructor(
+        prefs: SharedPreferences?,
+        listsDir: File,
+        datCacheFile: File,
+        onCompileRules: suspend (combinedRulesText: String, datCacheFile: File) -> Boolean,
+        fetcher: FilterListFetcher = DefaultHttpsFilterListFetcher,
+        nowProvider: () -> Long = { System.currentTimeMillis() },
+    ) : this(
+        prefs = prefs,
+        listsDirProvider = { listsDir },
+        datCacheFileProvider = { datCacheFile },
+        onCompileRules = onCompileRules,
+        fetcher = fetcher,
+        nowProvider = nowProvider,
+        prefsProvider = null,
+        appContext = null,
+        explicitDatCacheFile = datCacheFile,
+    )
+
     constructor(
         context: Context,
         adblockController: NativeAdblockController,
-        datCacheFile: File = File(context.applicationContext.cacheDir, NativeAdblockController.VERSIONED_CACHE_FILENAME),
+        datCacheFile: File? = null,
     ) : this(
-        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
-        listsDir = File(context.applicationContext.filesDir, "adblock_filter_lists"),
-        datCacheFile = datCacheFile,
+        prefs = null,
+        listsDirProvider = null,
+        datCacheFileProvider = null,
         onCompileRules = { rulesText, cacheFile ->
             adblockController.reloadAndPersistCustomRules(
                 rulesText = rulesText,
@@ -92,11 +118,74 @@ class AdblockFilterListManager internal constructor(
                 includeStarterRules = true,
             )
         },
+        prefsProvider = null,
+        appContext = context.applicationContext,
+        explicitDatCacheFile = datCacheFile,
     )
 
+    private val hasDeferredPrefsSource: Boolean = prefs == null && (prefsProvider != null || appContext != null)
+
+    private val resolvedPrefs: SharedPreferences? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        prefs
+            ?: runCatching { prefsProvider?.invoke() }.getOrNull()
+            ?: runCatching { appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }.getOrNull()
+    }
+    private val listsDir: File by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        listsDirProvider?.invoke()
+            ?: File(requireNotNull(appContext).filesDir, "adblock_filter_lists")
+    }
+    private val datCacheFile: File by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        explicitDatCacheFile
+            ?: datCacheFileProvider?.invoke()
+            ?: File(requireNotNull(appContext).cacheDir, NativeAdblockController.VERSIONED_CACHE_FILENAME)
+    }
+
     private val mutex = Mutex()
-    private val _state = MutableStateFlow(loadPersistedState())
-    val state: StateFlow<AdblockFilterListsState> = _state.asStateFlow()
+    private val persistedStateHydrated = AtomicBoolean(!hasDeferredPrefsSource)
+    private val hydrationScheduled = AtomicBoolean(!hasDeferredPrefsSource)
+    private val _state = MutableStateFlow(
+        if (prefs != null) {
+            loadPersistedState(prefs)
+        } else {
+            buildUiState(DEFAULT_BUILT_IN_LISTS, isUpdating = false, lastRefreshEpochMs = 0L)
+        },
+    )
+    private val _stateAsFlow: StateFlow<AdblockFilterListsState> = _state.asStateFlow()
+
+    val state: StateFlow<AdblockFilterListsState>
+        get() {
+            scheduleBackgroundHydrationIfNeeded()
+            return _stateAsFlow
+        }
+
+    /**
+     * Hydrates persisted filter-list state from [SharedPreferences] on [Dispatchers.IO] at most
+     * once so `Application.onCreate()` never performs synchronous disk I/O on the main thread.
+     */
+    suspend fun ensureLoaded() {
+        if (persistedStateHydrated.get()) return
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                hydratePersistedStateLocked()
+            }
+        }
+    }
+
+    private fun scheduleBackgroundHydrationIfNeeded() {
+        if (!persistedStateHydrated.get() && hydrationScheduled.compareAndSet(false, true)) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                ensureLoaded()
+            }
+        }
+    }
+
+    private fun hydratePersistedStateLocked() {
+        hydrationScheduled.set(true)
+        if (persistedStateHydrated.compareAndSet(false, true)) {
+            val loadedPrefs = resolvedPrefs ?: return
+            _state.value = loadPersistedState(loadedPrefs)
+        }
+    }
 
     /**
      * Validates and adds a user-supplied custom HTTPS filter list URL.
@@ -109,6 +198,7 @@ class AdblockFilterListManager internal constructor(
                 )
 
             mutex.withLock {
+                hydratePersistedStateLocked()
                 val current = _state.value.lists
                 val customCount = current.count { !it.isBuiltIn }
                 if (customCount >= MAX_CUSTOM_LISTS) {
@@ -144,6 +234,7 @@ class AdblockFilterListManager internal constructor(
     suspend fun setListEnabled(listId: String, enabled: Boolean): Boolean =
         withContext(Dispatchers.IO) {
             mutex.withLock {
+                hydratePersistedStateLocked()
                 val current = _state.value.lists
                 if (current.none { it.id == listId }) return@withLock false
                 val updated = current.map { entry ->
@@ -161,6 +252,7 @@ class AdblockFilterListManager internal constructor(
     suspend fun removeCustomList(listId: String): Boolean =
         withContext(Dispatchers.IO) {
             mutex.withLock {
+                hydratePersistedStateLocked()
                 val current = _state.value.lists
                 val target = current.firstOrNull { it.id == listId && !it.isBuiltIn } ?: return@withLock false
                 runCatching { listBodyFile(target.id).delete() }
@@ -180,6 +272,7 @@ class AdblockFilterListManager internal constructor(
     suspend fun refreshEnabledLists(): FilterListRefreshSummary =
         withContext(Dispatchers.IO) {
             mutex.withLock {
+                hydratePersistedStateLocked()
                 val initialLists = _state.value.lists
                 _state.value = _state.value.copy(isUpdating = true, lastError = null)
 
@@ -293,9 +386,9 @@ class AdblockFilterListManager internal constructor(
         return File(listsDir, "$safeId.txt")
     }
 
-    private fun loadPersistedState(): AdblockFilterListsState {
-        val raw = prefs?.getString(KEY_LISTS_SERIALIZED, null)
-        val lastRefresh = prefs?.getLong(KEY_LAST_REFRESH_MS, 0L) ?: 0L
+    private fun loadPersistedState(targetPrefs: SharedPreferences? = resolvedPrefs): AdblockFilterListsState {
+        val raw = targetPrefs?.getString(KEY_LISTS_SERIALIZED, null)
+        val lastRefresh = targetPrefs?.getLong(KEY_LAST_REFRESH_MS, 0L) ?: 0L
         val entries = if (raw.isNullOrBlank()) {
             DEFAULT_BUILT_IN_LISTS
         } else {
@@ -305,7 +398,7 @@ class AdblockFilterListManager internal constructor(
     }
 
     private fun persistEntries(entries: List<AdblockFilterListEntry>, lastRefreshEpochMs: Long) {
-        prefs?.edit()
+        resolvedPrefs?.edit()
             ?.putString(KEY_LISTS_SERIALIZED, serializeEntries(entries))
             ?.putLong(KEY_LAST_REFRESH_MS, lastRefreshEpochMs)
             ?.apply()
@@ -388,6 +481,13 @@ class AdblockFilterListManager internal constructor(
                 url = "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext",
                 isBuiltIn = true,
                 isEnabled = true,
+            ),
+            AdblockFilterListEntry(
+                id = "easylist_cookie",
+                name = "EasyList Cookie",
+                url = "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
+                isBuiltIn = true,
+                isEnabled = false,
             ),
         )
 

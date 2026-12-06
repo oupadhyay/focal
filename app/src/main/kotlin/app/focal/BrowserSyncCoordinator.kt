@@ -13,6 +13,7 @@ import app.focal.sync.SyncConnectionStatus
 import app.focal.sync.SyncRelaySessionManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +22,8 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -28,7 +31,7 @@ import kotlinx.coroutines.launch
  * ViewModel-owned coordinator managing E2EE Spaces/Bookmarks snapshots, Desktop presence tab
  * broadcasting, and SAS-verified pairing confirmation flows.
  */
-@OptIn(FlowPreview::class)
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 internal class BrowserSyncCoordinator(
     private val scope: CoroutineScope,
     private val database: FocalDatabase,
@@ -198,13 +201,21 @@ internal class BrowserSyncCoordinator(
      */
     private fun observeOutboundPresenceTabs() {
         scope.launch(Dispatchers.IO) {
-            combine(
-                syncManager.state.map { it.status to it.deviceName }.distinctUntilChanged(),
-                database.tabMetadataDao().observeAllActiveTabs(),
-                selectedTabIdFlow,
-            ) { (status, deviceName), activeTabs, currentSelectedId ->
-                Triple(status to deviceName, activeTabs, currentSelectedId)
-            }
+            syncManager.state
+                .map { it.status to it.deviceName }
+                .distinctUntilChanged()
+                .flatMapLatest { (status, deviceName) ->
+                    if (status != SyncConnectionStatus.CONNECTED) {
+                        emptyFlow()
+                    } else {
+                        combine(
+                            database.tabMetadataDao().observeAllActiveTabs(),
+                            selectedTabIdFlow,
+                        ) { activeTabs, currentSelectedId ->
+                            Triple(deviceName, activeTabs, currentSelectedId)
+                        }
+                    }
+                }
                 .debounce(600L)
                 .catch { err ->
                     if (err !is IllegalStateException ||
@@ -213,9 +224,8 @@ internal class BrowserSyncCoordinator(
                         throw err
                     }
                 }
-                .collect { (statusAndName, activeTabs, currentSelectedId) ->
-                    val (status, deviceName) = statusAndName
-                    if (status != SyncConnectionStatus.CONNECTED) return@collect
+                .collect { (deviceName, activeTabs, currentSelectedId) ->
+                    if (syncManager.state.value.status != SyncConnectionStatus.CONNECTED) return@collect
                     val presenceItems = activeTabs.take(24).map { tab ->
                         PresenceTabItem(
                             id = tab.id,
@@ -239,13 +249,21 @@ internal class BrowserSyncCoordinator(
      */
     private fun observeOutboundSpacesSnapshots() {
         scope.launch(Dispatchers.IO) {
-            combine(
-                syncManager.state.map { it.status }.distinctUntilChanged(),
-                database.spaceDao().observeSpaces(),
-                database.bookmarkDao().observeAllBookmarks(),
-            ) { status, spaces, bookmarks ->
-                Triple(status, spaces, bookmarks)
-            }
+            syncManager.state
+                .map { it.status }
+                .distinctUntilChanged()
+                .flatMapLatest { status ->
+                    if (status != SyncConnectionStatus.CONNECTED) {
+                        emptyFlow()
+                    } else {
+                        combine(
+                            database.spaceDao().observeSpaces(),
+                            database.bookmarkDao().observeAllBookmarks(),
+                        ) { spaces, bookmarks ->
+                            spaces to bookmarks
+                        }
+                    }
+                }
                 .debounce(800L)
                 .catch { err ->
                     if (err !is IllegalStateException ||
@@ -254,8 +272,8 @@ internal class BrowserSyncCoordinator(
                         throw err
                     }
                 }
-                .collect { (status, spaces, bookmarks) ->
-                    if (status != SyncConnectionStatus.CONNECTED || spaces.isEmpty()) return@collect
+                .collect { (spaces, bookmarks) ->
+                    if (syncManager.state.value.status != SyncConnectionStatus.CONNECTED || spaces.isEmpty()) return@collect
                     val models = buildSpaceSyncModels(spaces, bookmarks)
                     if (models != lastPublishedSpacesModels) {
                         if (syncManager.publishSpacesSnapshot(models)) {

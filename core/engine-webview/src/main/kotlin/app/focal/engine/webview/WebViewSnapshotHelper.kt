@@ -44,6 +44,8 @@ import kotlin.math.roundToInt
  */
 internal object WebViewSnapshotHelper {
 
+    const val THUMBNAIL_MAX_WIDTH_PX: Int = 360
+    const val HISTORY_PREVIEW_MAX_WIDTH_PX: Int = 360
     private const val MAX_STITCHED_PIXELS: Long = 16_000_000L // ~64 MB peak ARGB_8888 safety cap
     private const val MAX_STITCH_TILES: Int = 18
     private const val TILE_SETTLE_DELAY_MS: Long = 90L
@@ -57,7 +59,9 @@ internal object WebViewSnapshotHelper {
         Handler(thread.looper)
     }
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler: Handler by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        Handler(Looper.getMainLooper())
+    }
 
     fun findHostWindow(context: Context): Window? {
         var current: Context? = context
@@ -82,7 +86,7 @@ internal object WebViewSnapshotHelper {
      */
     fun captureViewportThumbnailAsync(
         webView: WebView,
-        maxWidthPx: Int,
+        maxWidthPx: Int = THUMBNAIL_MAX_WIDTH_PX,
         scope: CoroutineScope,
         canCapture: () -> Boolean,
         isAlive: () -> Boolean = { true },
@@ -92,14 +96,14 @@ internal object WebViewSnapshotHelper {
             onResult(null)
             return
         }
-        val viewW = webView.width
-        val viewH = webView.height
-        if (viewW <= 0 || viewH <= 0) {
+        if (!webView.isAttachedToWindow || webView.width <= 0 || webView.height <= 0) {
             onResult(null)
             return
         }
+        val viewW = webView.width
+        val viewH = webView.height
 
-        val safeMaxW = maxWidthPx.coerceIn(180, 1080)
+        val safeMaxW = maxWidthPx.coerceIn(180, THUMBNAIL_MAX_WIDTH_PX)
         val scale = (safeMaxW.toFloat() / viewW.toFloat()).coerceAtMost(1f)
         val targetW = (viewW * scale).roundToInt().coerceAtLeast(1)
         val targetH = (viewH * scale).roundToInt().coerceAtLeast(1)
@@ -475,14 +479,14 @@ internal object WebViewSnapshotHelper {
 
     fun captureSoftwareFallback(
         webView: WebView,
-        maxWidthPx: Int,
+        maxWidthPx: Int = THUMBNAIL_MAX_WIDTH_PX,
         config: Bitmap.Config = Bitmap.Config.RGB_565,
     ): Bitmap? {
+        if (!webView.isAttachedToWindow || webView.width <= 0 || webView.height <= 0) return null
         val viewW = webView.width
         val viewH = webView.height
-        if (viewW <= 0 || viewH <= 0) return null
         return runCatching {
-            val safeMaxW = maxWidthPx.coerceIn(180, 1080)
+            val safeMaxW = maxWidthPx.coerceIn(180, THUMBNAIL_MAX_WIDTH_PX)
             val scale = (safeMaxW.toFloat() / viewW.toFloat()).coerceAtMost(1f)
             val targetW = (viewW * scale).toInt().coerceAtLeast(1)
             val targetH = (viewH * scale).toInt().coerceAtLeast(1)

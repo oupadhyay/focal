@@ -254,6 +254,14 @@ interface BrowserEngine {
     /** Releases standby pooled engine resources under Android memory pressure or backgrounding. */
     fun trimMemory() {}
 
+    /**
+     * Releases standby pooled engine resources according to Android's
+     * [android.content.ComponentCallbacks2] trim [level].
+     */
+    fun trimMemory(level: Int) {
+        trimMemory()
+    }
+
     /** Wipes ephemeral cookies, `localStorage`, IndexedDB, and HTTP cache for Private Aperture `◎`. */
     fun clearEphemeralData()
 
@@ -314,6 +322,7 @@ interface EngineSession {
     fun setGlobalPrivacyControl(enabled: Boolean) {}
     fun setDeAmpEnabled(enabled: Boolean) {}
     fun setPasskeysEnabled(enabled: Boolean) {}
+    fun setBlockCookieBanners(enabled: Boolean) {}
     fun setBottomChromeInsetPx(insetPx: Int) {}
     fun setPullToRefreshEnabled(enabled: Boolean) {}
     fun setExternalAppNavigationInterceptor(interceptor: ((ExternalAppNavigationRequest) -> Boolean)?) {}

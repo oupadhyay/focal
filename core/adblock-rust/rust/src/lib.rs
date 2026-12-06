@@ -133,6 +133,165 @@ pub const STARTER_FILTER_RULES: &[&str] = &[
     "##iframe[src*=\"doubleclick.net\"]",
 ];
 
+/// Curated, high-precision Consent Management Platform (CMP) & cookie-banner filter rules.
+///
+/// Compiled once into a dedicated immutable `cookie_engine` inside [`FocalAdblockEngine`] so
+/// toggling `include_cookie_banners` is strictly `O(1)` without recompiling `.dat` snapshots.
+///
+/// Safety & performance invariants:
+/// - Every network rule is strictly scoped with `$third-party` so visiting first-party CMP vendor
+///   sites (e.g. `onetrust.com`, `cookiebot.com`, `iubenda.com`) is never broken.
+/// - Every cosmetic rule is an `O(1)` `#id` or unique CMP `.class` selector (zero `:has()`,
+///   zero `*`, zero attribute-substring selectors) to preserve Focal's 120Hz pre-paint budget.
+pub const COOKIE_STARTER_RULES: &[&str] = &[
+    // --- OneTrust / Optanon / CookiePro ($third-party) ---
+    "||cdn.cookielaw.org^$third-party",
+    "||cdn-ukwest.onetrust.com^$third-party",
+    "||cdn-apac.onetrust.com^$third-party",
+    "||cdn-emea.onetrust.com^$third-party",
+    "||cdn.onetrust.com^$third-party",
+    "||geolocation.onetrust.com^$third-party",
+    "||privacyportal.onetrust.com^$third-party",
+    "||optanon.blob.core.windows.net^$third-party",
+    "||cookie-cdn.cookiepro.com^$third-party",
+    "||cookiepro.blob.core.windows.net^$third-party",
+    // --- Cookiebot ($third-party) ---
+    "||consent.cookiebot.com^$third-party",
+    "||consentcdn.cookiebot.com^$third-party",
+    "||consent.cookiebot.eu^$third-party",
+    "||consentcdn.cookiebot.eu^$third-party",
+    // --- Didomi ($third-party) ---
+    "||sdk.privacy-center.org^$third-party",
+    "||api.privacy-center.org^$third-party",
+    "||cdn.privacy-center.org^$third-party",
+    "||cdn.didomi.io^$third-party",
+    // --- Quantcast Choice / InMobi CMP ($third-party) ---
+    "||cmp.quantcast.com^$third-party",
+    "||quantcast.mgr.consensu.org^$third-party",
+    "||choice.inmobi.com^$third-party",
+    "||cmp.inmobi.com^$third-party",
+    // --- TrustArc / TRUSTe ($third-party) ---
+    "||consent.trustarc.com^$third-party",
+    "||consent-pref.trustarc.com^$third-party",
+    "||consent-st.trustarc.com^$third-party",
+    "||choices.trustarc.com^$third-party",
+    "||choices.truste.com^$third-party",
+    // --- Sourcepoint ($third-party) ---
+    "||cdn.privacy-mgmt.com^$third-party",
+    "||mms.sp-prod.net^$third-party",
+    "||wrapper-api.sp-prod.net^$third-party",
+    "||ccpa.sp-prod.net^$third-party",
+    "||sourcepoint.mgr.consensu.org^$third-party",
+    // --- Usercentrics ($third-party) ---
+    "||app.usercentrics.eu^$third-party",
+    "||web.cmp.usercentrics.eu^$third-party",
+    "||privacy-proxy.usercentrics.eu^$third-party",
+    "||api.usercentrics.eu^$third-party",
+    "||aggregator.service.usercentrics.eu^$third-party",
+    "||v1.api.service.cmp.usercentrics.eu^$third-party",
+    // --- CookieYes ($third-party) ---
+    "||cdn-cookieyes.com^$third-party",
+    "||client.cookieyes.com^$third-party",
+    "||log.cookieyes.com^$third-party",
+    "||directory.cookieyes.com^$third-party",
+    // --- Osano ($third-party) ---
+    "||cmp.osano.com^$third-party",
+    "||tattle.api.osano.com^$third-party",
+    // --- Iubenda ($third-party) ---
+    "||cdn.iubenda.com/cs/$third-party",
+    "||cs.iubenda.com^$third-party",
+    "||idb.iubenda.com^$third-party",
+    // --- Termly ($script,third-party) ---
+    "||app.termly.io/embed.min.js$script,third-party",
+    "||app.termly.io/resource-blocker/$script,third-party",
+    // --- Transcend ($third-party) ---
+    "||transcend-cdn.com/cm/$third-party",
+    "||cdn.transcend.io/cm/$third-party",
+    // --- Ketch ($third-party) ---
+    "||global.ketchcdn.com^$third-party",
+    "||cdn.ketchjs.com^$third-party",
+    // --- Civic Cookie Control ($third-party) ---
+    "||cc.cdn.civiccomputing.com^$third-party",
+    "||apikeys.civiccomputing.com^$third-party",
+    // --- CookieScript ($third-party) ---
+    "||cdn.cookie-script.com^$third-party",
+    "||geo.cookie-script.com^$third-party",
+    "||report.cookie-script.com^$third-party",
+    // --- Axeptio ($third-party) ---
+    "||static.axept.io^$third-party",
+    "||client.axept.io^$third-party",
+    "||api.axept.io^$third-party",
+    // --- ConsentManager ($third-party) ---
+    "||consentmanager.net^$third-party",
+    "||cdn.consentmanager.net^$third-party",
+    "||delivery.consentmanager.net^$third-party",
+    "||consentmanager.mgr.consensu.org^$third-party",
+    // --- Google Funding Choices ($third-party) ---
+    "||fundingchoicesmessages.google.com^$third-party",
+    "||fundingchoices.google.com^$third-party",
+    // --- Klaro / Complianz / Borlabs / Tarteaucitron & Major Third-Party CMP Scripts ---
+    "||cdn.kiprotect.com/klaro/$script,third-party",
+    "||cdn.jsdelivr.net/npm/klaro^$script,third-party",
+    "||unpkg.com/klaro^$script,third-party",
+    "||complianz.io/wp-content/plugins/complianz-gdpr/$script,third-party",
+    "||cdn.complianz.io^$script,third-party",
+    "||cdn.borlabs.io^$script,third-party",
+    "||tarteaucitron.io/load.js$script,third-party",
+    "||cdn.jsdelivr.net/npm/tarteaucitronjs^$script,third-party",
+    "||cdnjs.cloudflare.com/ajax/libs/tarteaucitronjs/$script,third-party",
+    "||cdn.jsdelivr.net/npm/cookieconsent^$script,third-party",
+    "||cdnjs.cloudflare.com/ajax/libs/cookieconsent/$script,third-party",
+    "||cdnjs.cloudflare.com/ajax/libs/cookieconsent2/$script,third-party",
+    "||cdn.cookiefirst.com^$third-party",
+    "||consent.cookiefirst.com^$third-party",
+    "||consent.trustcommander.net^$third-party",
+    "||cdn.trustcommander.net^$third-party",
+    "||cmp.uniconsent.com^$third-party",
+    "||consent.cookiehub.net^$third-party",
+    // --- O(1) Pre-Paint Cosmetic Hide Rules (Unique CMP #id and .class only) ---
+    "###onetrust-consent-sdk",
+    "###onetrust-banner-sdk",
+    "###onetrust-pc-sdk",
+    "##.onetrust-pc-dark-filter",
+    "###CybotCookiebotDialog",
+    "###CybotCookiebotDialogBodyUnderlay",
+    "###didomi-host",
+    "###didomi-popup",
+    "###didomi-notice",
+    "##.didomi-popup-backdrop",
+    "##.qc-cmp2-container",
+    "##.qc-cmp2-ui",
+    "###truste-consent-track",
+    "###consent_blackbar",
+    "##.truste_overlay",
+    "##.truste_box_overlay",
+    "###usercentrics-root",
+    "##.cky-consent-container",
+    "##.cky-overlay",
+    "###cmplz-cookiebanner-container",
+    "##.cmplz-cookiebanner",
+    "##.cmplz-overlay",
+    "###klaro",
+    "##.osano-cm-window",
+    "##.osano-cm-dialog",
+    "###iubenda-cs-banner",
+    "##.fc-consent-root",
+    "##.fc-dialog-overlay",
+    "###cookie-law-info-bar",
+    "###cookiescript_injected",
+    "###cookiescript_injected_wrapper",
+    "###BorlabsCookieBox",
+    "##.cc-window",
+    "###axeptio_overlay",
+    "###tarteaucitronRoot",
+    "###tarteaucitronAlertBig",
+    "###cmpwrapper",
+    "###cmpbox",
+    "###ccc-notify",
+    "###moove_gdpr_cookie_info_bar",
+];
+
+
 /// Outcome of evaluating a subresource or navigation URL against [`FocalAdblockEngine`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BlockDecision {
@@ -192,8 +351,14 @@ struct EngineState {
 /// Safe to share across WebView's concurrent background network I/O threads (`Send + Sync`).
 /// Network and cosmetic queries acquire a shared read lock on the inner [`adblock::Engine`],
 /// while `.dat` or custom-rule hot reloads swap the [`EngineState`] under a brief write lock.
+///
+/// A dedicated immutable `cookie_engine` built once from [`COOKIE_STARTER_RULES`] lets callers
+/// toggle cookie-banner blocking in `O(1)` per query without recompiling `.dat` snapshots.
 pub struct FocalAdblockEngine {
     state: RwLock<EngineState>,
+    cookie_engine: Engine,
+    cookie_generic_classes: Vec<String>,
+    cookie_generic_ids: Vec<String>,
     blocked_count: AtomicU64,
 }
 
@@ -213,9 +378,15 @@ impl FocalAdblockEngine {
     /// Creates a new [`FocalAdblockEngine`] from custom Adblock Plus / uBlock rules, optionally
     /// layered on top of [`STARTER_FILTER_RULES`].
     pub fn from_rules(custom_rules: &[&str], include_starter: bool) -> Self {
-        let state = build_engine_state(custom_rules, include_starter);
+        let allow_small_standalone_probes =
+            !include_starter && custom_rules.len() <= MAX_STANDALONE_CUSTOM_PROBE_RULES;
+        let state = build_engine_state(custom_rules, include_starter, allow_small_standalone_probes);
+        let (cookie_engine, cookie_generic_classes, cookie_generic_ids) = build_cookie_engine();
         Self {
             state: RwLock::new(state),
+            cookie_engine,
+            cookie_generic_classes,
+            cookie_generic_ids,
             blocked_count: AtomicU64::new(0),
         }
     }
@@ -232,12 +403,16 @@ impl FocalAdblockEngine {
         engine.use_resources(default_redirect_resources());
 
         let (generic_classes, generic_ids) = extract_generic_class_id_probes(STARTER_FILTER_RULES);
+        let (cookie_engine, cookie_generic_classes, cookie_generic_ids) = build_cookie_engine();
         Ok(Self {
             state: RwLock::new(EngineState {
                 engine,
                 generic_classes,
                 generic_ids,
             }),
+            cookie_engine,
+            cookie_generic_classes,
+            cookie_generic_ids,
             blocked_count: AtomicU64::new(0),
         })
     }
@@ -277,8 +452,12 @@ impl FocalAdblockEngine {
     }
 
     /// Rebuilds and hot-swaps the active engine with `custom_rules` (and optionally starter rules).
+    ///
+    /// Pre-paint generic class/ID probes remain strictly bounded to [`STARTER_FILTER_RULES`] so
+    /// loading large community filter lists (EasyList/EasyPrivacy) never emits thousands of
+    /// generic selectors on every navigation.
     pub fn reload_with_rules(&self, custom_rules: &[&str], include_starter: bool) {
-        let next_state = build_engine_state(custom_rules, include_starter);
+        let next_state = build_engine_state(custom_rules, include_starter, false);
         let mut guard = self
             .state
             .write()
@@ -286,7 +465,8 @@ impl FocalAdblockEngine {
         *guard = next_state;
     }
 
-    /// Evaluates whether a network subresource or navigation request should be blocked.
+    /// Evaluates whether a network subresource or navigation request should be blocked
+    /// (with cookie-banner CMP blocking enabled by default).
     ///
     /// - `req_url`: Full URL of the network request (e.g. `https://doubleclick.net/ad.js`).
     /// - `source_url`: Document / frame origin initiating the request (used for `$third-party` and `$domain=`).
@@ -297,7 +477,20 @@ impl FocalAdblockEngine {
         source_url: &str,
         resource_type: &str,
     ) -> BlockDecision {
-        let trimmed_req = req_url.trim();
+        self.check_network_request_with_options(req_url, source_url, resource_type, true)
+    }
+
+    /// Evaluates whether a network subresource or navigation request should be blocked,
+    /// optionally evaluating Focal's dedicated CMP/cookie-banner engine when `include_cookie_banners`
+    /// is `true`.
+    pub fn check_network_request_with_options(
+        &self,
+        request_url: &str,
+        source_url: &str,
+        resource_type: &str,
+        include_cookie_banners: bool,
+    ) -> BlockDecision {
+        let trimmed_req = request_url.trim();
         if trimmed_req.is_empty() || !is_supported_network_scheme(trimmed_req) {
             return BlockDecision::allow();
         }
@@ -310,7 +503,7 @@ impl FocalAdblockEngine {
             return BlockDecision::allow();
         };
 
-        let result = {
+        let main_result = {
             let guard = self
                 .state
                 .read()
@@ -318,37 +511,66 @@ impl FocalAdblockEngine {
             guard.engine.check_network_request(&request)
         };
 
-        let matched = result.should_block();
-        if matched {
+        if main_result.should_block() {
             self.blocked_count.fetch_add(1, Ordering::Relaxed);
+            return BlockDecision {
+                matched: true,
+                important: main_result.important,
+                redirect_body: main_result.redirect,
+                has_exception: main_result.exception.is_some(),
+            };
+        }
+
+        // Honor explicit `@@` allowlist exceptions in the primary engine before checking CMP rules.
+        if include_cookie_banners && main_result.exception.is_none() {
+            let cookie_result = self.cookie_engine.check_network_request(&request);
+            if cookie_result.should_block() {
+                self.blocked_count.fetch_add(1, Ordering::Relaxed);
+                return BlockDecision {
+                    matched: true,
+                    important: cookie_result.important,
+                    redirect_body: cookie_result.redirect,
+                    has_exception: cookie_result.exception.is_some(),
+                };
+            }
         }
 
         BlockDecision {
-            matched,
-            important: result.important,
-            redirect_body: if matched { result.redirect } else { None },
-            has_exception: result.exception.is_some(),
+            matched: false,
+            important: main_result.important,
+            redirect_body: None,
+            has_exception: main_result.exception.is_some(),
         }
     }
 
-    /// Computes pre-paint CSS hide rules for `url`, formatted as one rule per line:
-    /// `selector { display: none !important; }`
+    /// Computes pre-paint CSS hide rules for `url` (including cookie-banner hide rules), formatted
+    /// as one rule per line: `selector { display: none !important; }`
     ///
     /// Isolating each selector into its own CSS rule guarantees that an exotic selector
     /// unsupported by an older System WebView never invalidates sibling selectors in the sheet.
     pub fn cosmetic_css_for_url(&self, url: &str) -> String {
+        self.cosmetic_css_for_url_with_options(url, true)
+    }
+
+    /// Computes pre-paint CSS hide rules for `url`, optionally including curated O(1) cookie-banner
+    /// CMP hide selectors when `include_cookie_banners` is `true`.
+    pub fn cosmetic_css_for_url_with_options(
+        &self,
+        url: &str,
+        include_cookie_banners: bool,
+    ) -> String {
         let trimmed = url.trim();
         if trimmed.is_empty() || !is_http_or_https(trimmed) {
             return String::new();
         }
 
-        let selectors: BTreeSet<String> = {
+        let (mut combined, main_generichide, main_exceptions) = {
             let guard = self
                 .state
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let resources = guard.engine.url_cosmetic_resources(trimmed);
-            let mut combined: BTreeSet<String> = resources
+            let mut set: BTreeSet<String> = resources
                 .hide_selectors
                 .into_iter()
                 .filter(|s| !s.trim().is_empty())
@@ -362,14 +584,51 @@ impl FocalAdblockEngine {
                 );
                 for sel in generic_matches {
                     if !sel.trim().is_empty() {
+                        set.insert(sel);
+                    }
+                }
+            }
+            (set, resources.generichide, resources.exceptions)
+        };
+
+        if include_cookie_banners && !main_generichide {
+            let cookie_resources = self.cookie_engine.url_cosmetic_resources(trimmed);
+            for sel in cookie_resources.hide_selectors {
+                if !sel.trim().is_empty() && !main_exceptions.contains(&sel) {
+                    combined.insert(sel);
+                }
+            }
+            if !cookie_resources.generichide {
+                let cookie_matches = if main_exceptions.is_empty() {
+                    self.cookie_engine.hidden_class_id_selectors(
+                        &self.cookie_generic_classes,
+                        &self.cookie_generic_ids,
+                        &cookie_resources.exceptions,
+                    )
+                } else if cookie_resources.exceptions.is_empty() {
+                    self.cookie_engine.hidden_class_id_selectors(
+                        &self.cookie_generic_classes,
+                        &self.cookie_generic_ids,
+                        &main_exceptions,
+                    )
+                } else {
+                    let mut merged_exceptions = cookie_resources.exceptions;
+                    merged_exceptions.extend(main_exceptions);
+                    self.cookie_engine.hidden_class_id_selectors(
+                        &self.cookie_generic_classes,
+                        &self.cookie_generic_ids,
+                        &merged_exceptions,
+                    )
+                };
+                for sel in cookie_matches {
+                    if !sel.trim().is_empty() {
                         combined.insert(sel);
                     }
                 }
             }
-            combined
-        };
+        }
 
-        format_hide_selectors_css(selectors.iter().map(String::as_str))
+        format_hide_selectors_css(combined.iter().map(String::as_str))
     }
 
     /// Queries additional generic CSS hide selectors dynamically when DOM classes/IDs are observed.
@@ -382,6 +641,18 @@ impl FocalAdblockEngine {
         url: &str,
         classes: &[&str],
         ids: &[&str],
+    ) -> Vec<String> {
+        self.hidden_class_id_selectors_with_options(url, classes, ids, true)
+    }
+
+    /// Queries generic CSS hide selectors for observed DOM `classes` and `ids` on `url`,
+    /// optionally merging matching CMP selectors when `include_cookie_banners` is `true`.
+    pub fn hidden_class_id_selectors_with_options(
+        &self,
+        url: &str,
+        classes: &[&str],
+        ids: &[&str],
+        include_cookie_banners: bool,
     ) -> Vec<String> {
         let trimmed = url.trim();
         if trimmed.is_empty() || !is_http_or_https(trimmed) {
@@ -401,7 +672,7 @@ impl FocalAdblockEngine {
             return Vec::new();
         }
 
-        let raw_selectors = {
+        let (raw_selectors, main_exceptions) = {
             let guard = self
                 .state
                 .read()
@@ -410,15 +681,51 @@ impl FocalAdblockEngine {
             if resources.generichide {
                 return Vec::new();
             }
-            guard
-                .engine
-                .hidden_class_id_selectors(&clean_classes, &clean_ids, &resources.exceptions)
+            let matched = guard.engine.hidden_class_id_selectors(
+                &clean_classes,
+                &clean_ids,
+                &resources.exceptions,
+            );
+            (matched, resources.exceptions)
         };
 
-        let deduped: BTreeSet<String> = raw_selectors
+        let mut deduped: BTreeSet<String> = raw_selectors
             .into_iter()
             .filter(|s| !s.trim().is_empty())
             .collect();
+
+        if include_cookie_banners {
+            let cookie_resources = self.cookie_engine.url_cosmetic_resources(trimmed);
+            if !cookie_resources.generichide {
+                let cookie_selectors = if main_exceptions.is_empty() {
+                    self.cookie_engine.hidden_class_id_selectors(
+                        &clean_classes,
+                        &clean_ids,
+                        &cookie_resources.exceptions,
+                    )
+                } else if cookie_resources.exceptions.is_empty() {
+                    self.cookie_engine.hidden_class_id_selectors(
+                        &clean_classes,
+                        &clean_ids,
+                        &main_exceptions,
+                    )
+                } else {
+                    let mut merged_exceptions = cookie_resources.exceptions;
+                    merged_exceptions.extend(main_exceptions);
+                    self.cookie_engine.hidden_class_id_selectors(
+                        &clean_classes,
+                        &clean_ids,
+                        &merged_exceptions,
+                    )
+                };
+                for sel in cookie_selectors {
+                    if !sel.trim().is_empty() {
+                        deduped.insert(sel);
+                    }
+                }
+            }
+        }
+
         deduped.into_iter().collect()
     }
 
@@ -430,7 +737,27 @@ impl FocalAdblockEngine {
         classes: &[&str],
         ids: &[&str],
     ) -> String {
-        let selectors = self.hidden_class_id_selectors(url, classes, ids);
+        let selectors = self.hidden_class_id_selectors_with_options(url, classes, ids, true);
+        format_hide_selectors_css(selectors.iter().map(String::as_str))
+    }
+
+    /// Computes newline-delimited `selector { display: none !important; }` rules for observed
+    /// DOM `classes` and `ids` on `url`, optionally including cookie-banner CMP hide rules.
+    pub fn cosmetic_css_for_classes_and_ids_with_options(
+        &self,
+        url: &str,
+        classes: &[String],
+        ids: &[String],
+        include_cookie_banners: bool,
+    ) -> String {
+        let class_refs: Vec<&str> = classes.iter().map(String::as_str).collect();
+        let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let selectors = self.hidden_class_id_selectors_with_options(
+            url,
+            &class_refs,
+            &id_refs,
+            include_cookie_banners,
+        );
         format_hide_selectors_css(selectors.iter().map(String::as_str))
     }
 
@@ -447,30 +774,52 @@ impl FocalAdblockEngine {
     }
 }
 
-fn build_engine_state(custom_rules: &[&str], include_starter: bool) -> EngineState {
+/// Upper bound on standalone (`include_starter = false`) custom rulesets eligible for eager
+/// pre-paint class/ID probing; larger lists and all `reload_with_rules` calls probe strictly
+/// [`STARTER_FILTER_RULES`] so community lists never flood pre-paint CSS.
+const MAX_STANDALONE_CUSTOM_PROBE_RULES: usize = 64;
+
+fn build_engine_state(
+    custom_rules: &[&str],
+    include_starter: bool,
+    allow_small_standalone_probes: bool,
+) -> EngineState {
     let mut filter_set = FilterSet::new(false);
-    let mut all_rules_for_probes: Vec<&str> = Vec::new();
 
     if include_starter {
         let starter_list = STARTER_FILTER_RULES.join("\n");
         filter_set.add_filter_list(starter_list, ParseOptions::default());
-        all_rules_for_probes.extend_from_slice(STARTER_FILTER_RULES);
     }
     if !custom_rules.is_empty() {
         let custom_list = custom_rules.join("\n");
         filter_set.add_filter_list(custom_list, ParseOptions::default());
-        all_rules_for_probes.extend_from_slice(custom_rules);
     }
 
     let mut engine = Engine::new_with_filter_set(filter_set);
     engine.use_resources(default_redirect_resources());
 
-    let (generic_classes, generic_ids) = extract_generic_class_id_probes(&all_rules_for_probes);
+    // CRITICAL PERF INVARIANT: extract pre-paint generic class/ID probes ONLY from
+    // `STARTER_FILTER_RULES` (never dumping 10,000+ generic EasyList selectors during
+    // `reload_with_rules`), preserving small standalone test rulesets when `include_starter == false`.
+    let (generic_classes, generic_ids) = if allow_small_standalone_probes {
+        extract_generic_class_id_probes(custom_rules)
+    } else {
+        extract_generic_class_id_probes(STARTER_FILTER_RULES)
+    };
     EngineState {
         engine,
         generic_classes,
         generic_ids,
     }
+}
+
+fn build_cookie_engine() -> (Engine, Vec<String>, Vec<String>) {
+    let mut filter_set = FilterSet::new(false);
+    filter_set.add_filter_list(COOKIE_STARTER_RULES.join("\n"), ParseOptions::default());
+    let mut engine = Engine::new_with_filter_set(filter_set);
+    engine.use_resources(default_redirect_resources());
+    let (generic_classes, generic_ids) = extract_generic_class_id_probes(COOKIE_STARTER_RULES);
+    (engine, generic_classes, generic_ids)
 }
 
 /// Extracts leading class (`##.foo`) and ID (`###bar`) tokens from generic cosmetic rules so
@@ -1013,5 +1362,280 @@ mod tests {
                 ""
             );
         }
+    }
+
+    #[test]
+    fn cookie_starter_rules_meet_precision_and_selector_invariants() {
+        assert!(
+            (110..=130).contains(&COOKIE_STARTER_RULES.len()),
+            "Expected 110..=130 curated CMP rules, found {}",
+            COOKIE_STARTER_RULES.len()
+        );
+
+        let mut seen = BTreeSet::new();
+        let mut cosmetic_count = 0usize;
+        let mut network_count = 0usize;
+
+        for &rule in COOKIE_STARTER_RULES {
+            assert!(
+                seen.insert(rule),
+                "Duplicate rule in COOKIE_STARTER_RULES: {rule}"
+            );
+            assert!(
+                adblock::lists::parse_filter(rule, false, ParseOptions::default()).is_ok(),
+                "COOKIE_STARTER_RULES entry failed to parse in adblock crate: {rule}"
+            );
+            assert!(!rule.contains(":has("), "Disallowed :has() selector: {rule}");
+            assert!(!rule.contains('*'), "Disallowed wildcard selector: {rule}");
+            assert!(
+                !rule.contains('['),
+                "Disallowed attribute selector in COOKIE_STARTER_RULES: {rule}"
+            );
+
+            if let Some(rest) = rule.strip_prefix("###") {
+                cosmetic_count += 1;
+                assert_eq!(
+                    take_css_ident(rest),
+                    rest,
+                    "Cosmetic ID rule must be a single O(1) #id token: {rule}"
+                );
+            } else if let Some(rest) = rule.strip_prefix("##.") {
+                cosmetic_count += 1;
+                assert_eq!(
+                    take_css_ident(rest),
+                    rest,
+                    "Cosmetic class rule must be a single O(1) .class token: {rule}"
+                );
+            } else {
+                network_count += 1;
+                assert!(
+                    rule.contains("third-party"),
+                    "CMP network rule must be scoped with $third-party: {rule}"
+                );
+            }
+        }
+
+        assert!(
+            (30..=45).contains(&cosmetic_count),
+            "Expected ~30-40 cosmetic CMP rules, found {cosmetic_count}"
+        );
+        assert!(
+            network_count >= 75,
+            "Expected >= 75 third-party CMP network rules, found {network_count}"
+        );
+    }
+
+    #[test]
+    fn cookie_banner_network_blocking_respects_third_party_scoping_and_toggle() {
+        let engine = FocalAdblockEngine::new();
+
+        let third_party_cmp_requests = [
+            (
+                "https://cdn.cookielaw.org/scripttemplates/otSDKStub.js",
+                "https://news.example.com/article",
+                "script",
+            ),
+            (
+                "https://cdn-ukwest.onetrust.com/scripttemplates/202601.1.0/otBannerSdk.js",
+                "https://shop.example.co.uk/",
+                "script",
+            ),
+            (
+                "https://consent.cookiebot.com/uc.js?cbid=1234",
+                "https://blog.example.org/post",
+                "script",
+            ),
+            (
+                "https://sdk.privacy-center.org/loader.js",
+                "https://media.example.fr/",
+                "script",
+            ),
+            (
+                "https://cmp.quantcast.com/choice/abc/example.com/choice.js",
+                "https://forum.example.com/",
+                "script",
+            ),
+            (
+                "https://cdn.iubenda.com/cs/iubenda_cs.js",
+                "https://recipes.example.it/",
+                "script",
+            ),
+            (
+                "https://app.termly.io/embed.min.js",
+                "https://saas.example.io/",
+                "script",
+            ),
+            (
+                "https://transcend-cdn.com/cm/1234/airgap.js",
+                "https://fintech.example.com/",
+                "script",
+            ),
+            (
+                "https://fundingchoicesmessages.google.com/i/pub-1234",
+                "https://publisher.example.com/",
+                "script",
+            ),
+            (
+                "https://cdn.kiprotect.com/klaro/v0.7/klaro.js",
+                "https://docs.example.de/",
+                "script",
+            ),
+        ];
+
+        for (req, src, rtype) in third_party_cmp_requests {
+            let blocked = engine.check_network_request_with_options(req, src, rtype, true);
+            assert!(
+                blocked.matched,
+                "Expected third-party CMP request {req} to be blocked when include_cookie_banners=true"
+            );
+
+            let allowed_when_toggled_off =
+                engine.check_network_request_with_options(req, src, rtype, false);
+            assert!(
+                !allowed_when_toggled_off.matched,
+                "Expected third-party CMP request {req} to be allowed when include_cookie_banners=false"
+            );
+        }
+
+        // First-party requests on CMP vendor domains must NEVER be blocked!
+        let first_party_cmp_requests = [
+            (
+                "https://cdn-ukwest.onetrust.com/scripttemplates/otSDKStub.js",
+                "https://www.onetrust.com/products/cookie-consent/",
+                "script",
+            ),
+            (
+                "https://cdn.cookielaw.org/scripttemplates/otSDKStub.js",
+                "https://www.cookielaw.org/docs/",
+                "script",
+            ),
+            (
+                "https://consent.cookiebot.com/uc.js",
+                "https://www.cookiebot.com/en/",
+                "script",
+            ),
+            (
+                "https://app.termly.io/embed.min.js",
+                "https://app.termly.io/dashboard",
+                "script",
+            ),
+        ];
+
+        for (req, src, rtype) in first_party_cmp_requests {
+            let decision = engine.check_network_request_with_options(req, src, rtype, true);
+            assert!(
+                !decision.matched,
+                "First-party CMP request {req} on {src} must NOT be blocked"
+            );
+        }
+
+        // Explicit `@@` allowlist exception in the primary engine (e.g., from an enabled community
+        // list or custom override matching a rule) takes precedence over `cookie_engine`.
+        let custom_allowlist = FocalAdblockEngine::from_rules(
+            &[
+                "||cdn.cookielaw.org^$third-party",
+                "@@||cdn.cookielaw.org^$domain=trusted-bank.example.com",
+            ],
+            true,
+        );
+        let allowlisted = custom_allowlist.check_network_request_with_options(
+            "https://cdn.cookielaw.org/scripttemplates/otSDKStub.js",
+            "https://trusted-bank.example.com/login",
+            "script",
+            true,
+        );
+        assert!(!allowlisted.matched);
+        assert!(allowlisted.has_exception);
+    }
+
+    #[test]
+    fn cosmetic_css_with_options_toggles_cookie_banner_selectors_and_respects_exceptions() {
+        let engine = FocalAdblockEngine::from_rules(
+            &[
+                "allow-onetrust.example.com#@##onetrust-consent-sdk",
+                "@@||cleanview.example.com^$generichide",
+            ],
+            true,
+        );
+
+        let with_cookies =
+            engine.cosmetic_css_for_url_with_options("https://news.example.com/", true);
+        assert!(with_cookies.contains("#onetrust-consent-sdk { display: none !important; }"));
+        assert!(with_cookies.contains("#CybotCookiebotDialog { display: none !important; }"));
+        assert!(with_cookies.contains(".qc-cmp2-container { display: none !important; }"));
+        assert!(with_cookies.contains(".ad-slot { display: none !important; }"));
+
+        let without_cookies =
+            engine.cosmetic_css_for_url_with_options("https://news.example.com/", false);
+        assert!(!without_cookies.contains("#onetrust-consent-sdk"));
+        assert!(!without_cookies.contains("#CybotCookiebotDialog"));
+        assert!(!without_cookies.contains(".qc-cmp2-container"));
+        assert!(without_cookies.contains(".ad-slot { display: none !important; }"));
+
+        // Main-engine #@##onetrust-consent-sdk exception suppresses it even from cookie_engine
+        let excepted = engine
+            .cosmetic_css_for_url_with_options("https://allow-onetrust.example.com/", true);
+        assert!(!excepted.contains("#onetrust-consent-sdk"));
+        assert!(excepted.contains("#CybotCookiebotDialog { display: none !important; }"));
+
+        // $generichide disables both ad and cookie generic cosmetic rules
+        let generichide =
+            engine.cosmetic_css_for_url_with_options("https://cleanview.example.com/", true);
+        assert!(!generichide.contains("#onetrust-consent-sdk"));
+        assert!(!generichide.contains(".ad-slot"));
+
+        // Dynamic class/ID lookup respects include_cookie_banners toggle
+        let classes = vec!["qc-cmp2-container".to_string(), "benign-box".to_string()];
+        let ids = vec!["onetrust-banner-sdk".to_string()];
+        let dynamic_with = engine.cosmetic_css_for_classes_and_ids_with_options(
+            "https://news.example.com/",
+            &classes,
+            &ids,
+            true,
+        );
+        assert!(dynamic_with.contains(".qc-cmp2-container { display: none !important; }"));
+        assert!(dynamic_with.contains("#onetrust-banner-sdk { display: none !important; }"));
+
+        let dynamic_without = engine.cosmetic_css_for_classes_and_ids_with_options(
+            "https://news.example.com/",
+            &classes,
+            &ids,
+            false,
+        );
+        assert_eq!(dynamic_without, "");
+    }
+
+    #[test]
+    fn reload_with_rules_never_dumps_community_generic_selectors_into_pre_paint_probes() {
+        let engine = FocalAdblockEngine::new();
+        let bulk_rules_owned: Vec<String> = (0..1_200)
+            .map(|i| format!("##.easylist-bulk-generic-{i}"))
+            .collect();
+        let bulk_rule_refs: Vec<&str> = bulk_rules_owned.iter().map(String::as_str).collect();
+
+        engine.reload_with_rules(&bulk_rule_refs, true);
+
+        // Pre-paint CSS must stay strictly bounded to starter rules (never 1,200 bulk selectors!)
+        let pre_paint = engine.cosmetic_css_for_url_with_options("https://example.org/", false);
+        assert!(pre_paint.contains(".ad-slot { display: none !important; }"));
+        assert!(!pre_paint.contains(".easylist-bulk-generic-0"));
+        assert!(!pre_paint.contains(".easylist-bulk-generic-999"));
+        assert!(
+            pre_paint.lines().count() < 50,
+            "Pre-paint CSS unexpectedly bloated to {} rules",
+            pre_paint.lines().count()
+        );
+
+        // Dynamic DOM observation still matches those 1,200 bulk selectors on demand!
+        let dynamic = engine.cosmetic_css_for_classes_and_ids_with_options(
+            "https://example.org/",
+            &["easylist-bulk-generic-777".to_string()],
+            &[],
+            false,
+        );
+        assert_eq!(
+            dynamic,
+            ".easylist-bulk-generic-777 { display: none !important; }"
+        );
     }
 }

@@ -279,6 +279,7 @@ class FocalWaveNextTest {
         vm.setGlobalPrivacyControl(true)
         vm.setDeAmpEnabled(true)
         vm.setPasskeysEnabled(false)
+        vm.setBlockCookieBanners(false)
 
         // 1. Foreground promotion reuses exact same EngineSession with zero extra loadUrl() calls
         val peekSession = vm.createLinkPeekSession("https://news.ycombinator.com", isPrivate = false) as WaveTestSession
@@ -286,6 +287,7 @@ class FocalWaveNextTest {
         assertEquals(true, peekSession.gpcEnabled)
         assertEquals(true, peekSession.deAmpEnabled)
         assertEquals(false, peekSession.passkeysEnabled)
+        assertEquals(false, peekSession.blockCookieBannersEnabled)
 
         val fgTabId = vm.promoteLinkPeekSession(
             session = peekSession,
@@ -313,13 +315,16 @@ class FocalWaveNextTest {
         assertFalse(bgPeek.foregroundState)
         assertEquals(listOf("https://lwn.net"), bgPeek.loadedUrls)
 
-        // 3. Toggling De-AMP and Passkeys updates all live sessions immediately
+        // 3. Toggling De-AMP, Passkeys, and Cookie Banner Blocking updates all live sessions immediately
         vm.setDeAmpEnabled(false)
         vm.setPasskeysEnabled(true)
+        vm.setBlockCookieBanners(true)
         assertEquals(false, peekSession.deAmpEnabled)
         assertEquals(true, peekSession.passkeysEnabled)
+        assertEquals(true, peekSession.blockCookieBannersEnabled)
         assertEquals(false, bgPeek.deAmpEnabled)
         assertEquals(true, bgPeek.passkeysEnabled)
+        assertEquals(true, bgPeek.blockCookieBannersEnabled)
     }
 
     @Test
@@ -622,6 +627,7 @@ class FocalWaveNextTest {
                 globalPrivacyControlEnabled = false,
                 deAmpEnabled = false,
                 passkeysEnabled = false,
+                blockCookieBanners = false,
             ),
         ).also { createdViewModels += it }
 
@@ -630,6 +636,7 @@ class FocalWaveNextTest {
         assertFalse(session.gpcEnabled)
         assertFalse(session.deAmpEnabled)
         assertFalse(session.passkeysEnabled)
+        assertFalse(session.blockCookieBannersEnabled)
     }
 
     private fun createViewModel(): BrowserSessionViewModel = BrowserSessionViewModel(
@@ -691,6 +698,8 @@ class FocalWaveNextTest {
             private set
         var passkeysEnabled: Boolean = true
             private set
+        var blockCookieBannersEnabled: Boolean = true
+            private set
         var savedBundleToReturn: Bundle? = null
         var saveNavStateCalls: Int = 0
         var restoreNavStateCalls: Int = 0
@@ -720,6 +729,10 @@ class FocalWaveNextTest {
 
         override fun setPasskeysEnabled(enabled: Boolean) {
             passkeysEnabled = enabled
+        }
+
+        override fun setBlockCookieBanners(enabled: Boolean) {
+            blockCookieBannersEnabled = enabled
         }
 
         override fun saveNavigationState(): Bundle? {

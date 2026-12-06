@@ -71,7 +71,10 @@ half4 main(float2 fragCoord) {
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private class HourglassShaderHolder {
-    private val shader: RuntimeShader = RuntimeShader(HOURGLASS_PINCH_AGSL)
+    private val shader: RuntimeShader by lazy(LazyThreadSafetyMode.NONE) {
+        RuntimeShader(HOURGLASS_PINCH_AGSL)
+    }
+    private var shaderInitFailed: Boolean = false
     private var cachedWidth: Float = -1f
     private var cachedHeight: Float = -1f
     private var cachedProgress: Float = -1f
@@ -86,7 +89,8 @@ private class HourglassShaderHolder {
         centerY: Float,
         density: Float,
         blurRadiusPx: Float,
-    ): androidx.compose.ui.graphics.RenderEffect {
+    ): androidx.compose.ui.graphics.RenderEffect? {
+        if (shaderInitFailed) return null
         val current = cachedEffect
         if (
             current != null &&
@@ -99,11 +103,18 @@ private class HourglassShaderHolder {
             return current
         }
 
-        shader.setFloatUniform("resolution", width, height)
-        shader.setFloatUniform("pinchProgress", progress)
-        shader.setFloatUniform("pinchCenterY", centerY)
+        val activeShader = try {
+            shader
+        } catch (_: Throwable) {
+            shaderInitFailed = true
+            return null
+        }
 
-        val warpEffect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
+        activeShader.setFloatUniform("resolution", width, height)
+        activeShader.setFloatUniform("pinchProgress", progress)
+        activeShader.setFloatUniform("pinchCenterY", centerY)
+
+        val warpEffect = AndroidRenderEffect.createRuntimeShaderEffect(activeShader, "content")
         val blurEffect = AndroidRenderEffect.createBlurEffect(
             blurRadiusPx,
             blurRadiusPx,
@@ -196,7 +207,7 @@ fun Modifier.hourglassPinchEffect(
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && api33Holder != null) {
             val blurRadius = (p * 22.dp.toPx()).coerceAtLeast(0.5f)
-            renderEffect = api33Holder.obtainRenderEffect(
+            val effect = api33Holder.obtainRenderEffect(
                 width = w,
                 height = h,
                 progress = p,
@@ -204,9 +215,18 @@ fun Modifier.hourglassPinchEffect(
                 density = density,
                 blurRadiusPx = blurRadius,
             )
-            scaleX = 1f
-            scaleY = 1f
-            alpha = (1f - p * 0.18f).coerceIn(0.6f, 1f)
+            if (effect != null) {
+                renderEffect = effect
+                scaleX = 1f
+                scaleY = 1f
+                alpha = (1f - p * 0.18f).coerceIn(0.6f, 1f)
+            } else {
+                val strength = p * (1f - 0.35f * p)
+                renderEffect = null
+                scaleX = 1f - strength * 0.18f
+                scaleY = 1f - strength * 0.08f
+                alpha = (1f - p * 0.32f).coerceIn(0.5f, 1f)
+            }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && api31BlurHolder != null) {
             // API 31–32 fallback: hardware RenderEffect blur + anisotropic inward waist squeeze
             val strength = p * (1f - 0.35f * p)

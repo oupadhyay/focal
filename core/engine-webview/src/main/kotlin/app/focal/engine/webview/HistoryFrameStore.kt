@@ -39,7 +39,7 @@ class HistoryFrameStore(
         get() = ring.forwardSize
 
     companion object {
-        const val DEFAULT_MAX_ENTRIES: Int = 3
+        const val DEFAULT_MAX_ENTRIES: Int = 1
     }
 }
 

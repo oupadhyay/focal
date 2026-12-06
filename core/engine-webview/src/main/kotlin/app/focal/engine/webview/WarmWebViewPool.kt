@@ -3,6 +3,7 @@ package app.focal.engine.webview
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.MutableContextWrapper
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -17,7 +18,9 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.webkit.WebViewStartUpConfig
 import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -33,15 +36,12 @@ import java.util.concurrent.atomic.AtomicInteger
 class WarmWebViewPool(
     context: Context,
     private val targetPoolSize: Int = 1,
+    private val activeSessionCountProvider: () -> Int = { 0 },
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val warmupExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread({
-            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
-            runnable.run()
-        }, "focal-webview-warmup").apply { isDaemon = true }
-    }
+    @Volatile
+    private var warmupExecutor: ExecutorService? = null
     private val prefetchCallbackExecutor = Executor { command -> command.run() }
 
     @androidx.annotation.OptIn(Profile.ExperimentalUrlPrefetch::class)
@@ -55,11 +55,25 @@ class WarmWebViewPool(
     }
 
     private val pool = ArrayDeque<WebView>(targetPoolSize)
+    private val supportedFeatureCache = ConcurrentHashMap<String, Boolean>()
     private val poolGeneration = AtomicInteger(0)
     private val scheduledGeneration = AtomicInteger(-1)
     private val providerWarmupScheduled = AtomicBoolean(false)
     private val providerWarmed = AtomicBoolean(false)
+    private val chromiumInitialized = AtomicBoolean(false)
     private val shutDown = AtomicBoolean(false)
+
+    private fun shouldReplenish(): Boolean =
+        !shutDown.get() && activeSessionCountProvider() < MAX_ACTIVE_SESSIONS_FOR_STANDBY
+
+    internal fun isFeatureSupportedCached(feature: String): Boolean {
+        supportedFeatureCache[feature]?.let { return it }
+        val supported = runCatching { WebViewFeature.isFeatureSupported(feature) }.getOrDefault(false)
+        if (chromiumInitialized.get()) {
+            supportedFeatureCache[feature] = supported
+        }
+        return supported
+    }
 
     /**
      * Cold-launch provider warmup: loads Chromium's WebView APK & native binaries strictly on a
@@ -74,25 +88,45 @@ class WarmWebViewPool(
 
         mainHandler.postDelayed({
             if (shutDown.get() || !providerWarmed.compareAndSet(false, true)) return@postDelayed
-            try {
-                val config = WebViewStartUpConfig.Builder(warmupExecutor)
-                    .setShouldRunUiThreadStartUpTasks(false)
-                    .build()
-                WebViewCompat.startUpWebView(config) {
-                    // Background Chromium package & native binary warmup finished with zero UI-thread stall.
-                    if (onWarmupComplete != null && !shutDown.get()) {
+            val executor = Executors.newSingleThreadExecutor { runnable ->
+                Thread({
+                    runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+                    runnable.run()
+                }, "focal-webview-warmup").apply { isDaemon = true }
+            }
+            warmupExecutor = executor
+
+            val finishWarmup = { startupSucceeded: Boolean ->
+                if (startupSucceeded) {
+                    chromiumInitialized.set(true)
+                }
+                runCatching { executor.shutdown() }
+                if (warmupExecutor === executor) {
+                    warmupExecutor = null
+                }
+                if (!shutDown.get()) {
+                    if (shouldReplenish()) {
+                        scheduleIdleWarmup(delayMs = INITIAL_WARMUP_DELAY_MS)
+                    }
+                    if (onWarmupComplete != null) {
                         mainHandler.post {
                             if (!shutDown.get()) onWarmupComplete()
                         }
                     }
                 }
+            }
+
+            try {
+                val config = WebViewStartUpConfig.Builder(executor)
+                    .setShouldRunUiThreadStartUpTasks(false)
+                    .build()
+                WebViewCompat.startUpWebView(config) {
+                    // Background Chromium package & native binary warmup finished with zero UI-thread stall.
+                    finishWarmup(true)
+                }
             } catch (_: Throwable) {
                 // Headless JVM / older WebView APKs fall back cleanly to on-demand WebView creation
-                if (onWarmupComplete != null && !shutDown.get()) {
-                    mainHandler.post {
-                        if (!shutDown.get()) onWarmupComplete()
-                    }
-                }
+                finishWarmup(false)
             }
         }, PROVIDER_WARMUP_DELAY_MS)
     }
@@ -108,7 +142,7 @@ class WarmWebViewPool(
         if (shutDown.get()) return
         val trimmed = url.trim()
         if (!trimmed.startsWith("https://", ignoreCase = true)) return
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROFILE_URL_PREFETCH)) return
+        if (!isFeatureSupportedCached(WebViewFeature.PROFILE_URL_PREFETCH)) return
 
         val task = Runnable {
             if (shutDown.get()) return@Runnable
@@ -133,10 +167,11 @@ class WarmWebViewPool(
 
     /**
      * Replenishes the standby `WebView` pool on an idle main-looper slot once Chromium has
-     * already been initialized by a live tab (subsequent inflations take `< 15ms`).
+     * already been initialized (subsequent inflations take `< 15ms`), while skipping standby
+     * creation once two or more live sessions already exist.
      */
     fun scheduleIdleWarmup(delayMs: Long = REPLENISH_WARMUP_DELAY_MS) {
-        if (shutDown.get()) return
+        if (!shouldReplenish()) return
         val expectedGen = poolGeneration.get()
         while (true) {
             val currentScheduled = scheduledGeneration.get()
@@ -145,7 +180,7 @@ class WarmWebViewPool(
         }
 
         mainHandler.postDelayed({
-            if (shutDown.get() || poolGeneration.get() != expectedGen || pool.size >= targetPoolSize) {
+            if (!shouldReplenish() || poolGeneration.get() != expectedGen || pool.size >= targetPoolSize) {
                 scheduledGeneration.compareAndSet(expectedGen, -1)
                 return@postDelayed
             }
@@ -155,13 +190,13 @@ class WarmWebViewPool(
 
     private fun enqueueIdleInflateOnMain(expectedGen: Int) {
         mainHandler.post {
-            if (shutDown.get() || poolGeneration.get() != expectedGen || pool.size >= targetPoolSize) {
+            if (!shouldReplenish() || poolGeneration.get() != expectedGen || pool.size >= targetPoolSize) {
                 scheduledGeneration.compareAndSet(expectedGen, -1)
                 return@post
             }
             Looper.myQueue().addIdleHandler {
                 scheduledGeneration.compareAndSet(expectedGen, -1)
-                if (!shutDown.get() && poolGeneration.get() == expectedGen && pool.size < targetPoolSize) {
+                if (shouldReplenish() && poolGeneration.get() == expectedGen && pool.size < targetPoolSize) {
                     var standby: WebView? = null
                     try {
                         WebViewCompat.getCurrentWebViewPackage(appContext)
@@ -169,14 +204,19 @@ class WarmWebViewPool(
                             wrapper = MutableContextWrapper(appContext),
                             isPrivate = false,
                         )
-                        // Re-check generation after inflation so an in-flight prewarm from an older
-                        // generation (e.g., concurrent trimPool() or shutdown()) is destroyed instead
-                        // of inserted into the pool.
-                        if (shutDown.get() || poolGeneration.get() != expectedGen || pool.size >= targetPoolSize) {
+                        // Re-check generation and replenish eligibility after inflation so an in-flight
+                        // prewarm from an older generation (e.g., concurrent trimPool() or shutdown())
+                        // is destroyed instead of inserted into the pool.
+                        if (!shouldReplenish() || poolGeneration.get() != expectedGen || pool.size >= targetPoolSize) {
                             runCatching { standby.destroy() }
                         } else {
-                            // Keep idle standby WebView paused until handed to a live tab
+                            // Keep idle standby WebView paused and renderer-waived until handed to a live tab
                             runCatching { standby.onPause() }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                runCatching {
+                                    standby.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+                                }
+                            }
                             pool.addLast(standby)
                         }
                     } catch (_: Throwable) {
@@ -232,8 +272,15 @@ class WarmWebViewPool(
                     wrapper.baseContext = unwrappedHost
                 }
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching {
+                    warm.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                }
+            }
             runCatching { warm.onResume() }
-            scheduleIdleWarmup(delayMs = REPLENISH_WARMUP_DELAY_MS)
+            if (shouldReplenish()) {
+                scheduleIdleWarmup(delayMs = REPLENISH_WARMUP_DELAY_MS)
+            }
             return warm
         }
         providerWarmed.set(true)
@@ -241,7 +288,14 @@ class WarmWebViewPool(
             wrapper = MutableContextWrapper(unwrappedHost),
             isPrivate = false,
         )
-        scheduleIdleWarmup(delayMs = REPLENISH_WARMUP_DELAY_MS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                fresh.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
+        }
+        if (shouldReplenish()) {
+            scheduleIdleWarmup(delayMs = REPLENISH_WARMUP_DELAY_MS)
+        }
         return fresh
     }
 
@@ -268,6 +322,7 @@ class WarmWebViewPool(
         isPrivate: Boolean = false,
     ): WebView {
         return FocalWebView(wrapper).apply {
+            chromiumInitialized.set(true)
             // Programmatic WebViews lack XML resource IDs, which causes Android's default AUTO
             // heuristic to skip OS Autofill unless explicitly marked IMPORTANT_FOR_AUTOFILL_YES.
             importantForAutofill = if (isPrivate) {
@@ -301,27 +356,23 @@ class WarmWebViewPool(
                 }
 
                 // Privacy hardening: disable Google SafeBrowsing telemetry (replaced by local adblock-rust)
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
+                if (isFeatureSupportedCached(WebViewFeature.SAFE_BROWSING_ENABLE)) {
                     runCatching { WebSettingsCompat.setSafeBrowsingEnabled(this, false) }
                 }
 
-                // Instant back/forward restoration via Chromium BFCache (disabled for Private Aperture
-                // so private pages are never retained in BFCache memory across navigations).
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.BACK_FORWARD_CACHE)) {
-                    runCatching { WebSettingsCompat.setBackForwardCacheEnabled(this, !isPrivate) }
+                // Disable Chromium BFCache so navigated-away documents do not pin frozen
+                // renderer heaps in memory across mobile sessions.
+                if (isFeatureSupportedCached(WebViewFeature.BACK_FORWARD_CACHE)) {
+                    runCatching { WebSettingsCompat.setBackForwardCacheEnabled(this, false) }
                 }
 
-                // Chromium Speculative Loading (prerender hints) — disabled for Private Aperture so
-                // speculative prefetch/prerender never leaks or retains private browsing state.
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.SPECULATIVE_LOADING)) {
+                // Disable Chromium Speculative Loading (prerender) so hidden renderer pages are
+                // never pre-allocated in the background.
+                if (isFeatureSupportedCached(WebViewFeature.SPECULATIVE_LOADING)) {
                     runCatching {
                         WebSettingsCompat.setSpeculativeLoadingStatus(
                             this,
-                            if (isPrivate) {
-                                WebSettingsCompat.SPECULATIVE_LOADING_DISABLED
-                            } else {
-                                WebSettingsCompat.SPECULATIVE_LOADING_PRERENDER_ENABLED
-                            },
+                            WebSettingsCompat.SPECULATIVE_LOADING_DISABLED,
                         )
                     }
                 }
@@ -341,7 +392,8 @@ class WarmWebViewPool(
             poolGeneration.incrementAndGet()
             scheduledGeneration.set(-1)
             mainHandler.removeCallbacksAndMessages(null)
-            warmupExecutor.shutdownNow()
+            runCatching { warmupExecutor?.shutdownNow() }
+            warmupExecutor = null
             mainHandler.post {
                 while (pool.isNotEmpty()) {
                     runCatching { pool.pollFirst()?.destroy() }
@@ -352,6 +404,8 @@ class WarmWebViewPool(
 
     companion object {
         private const val PROVIDER_WARMUP_DELAY_MS = 750L
+        private const val INITIAL_WARMUP_DELAY_MS = 250L
         private const val REPLENISH_WARMUP_DELAY_MS = 400L
+        private const val MAX_ACTIVE_SESSIONS_FOR_STANDBY = 2
     }
 }

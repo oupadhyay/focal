@@ -8,6 +8,7 @@ import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.util.LruCache
 import androidx.compose.runtime.Immutable
 import java.net.URI
 import java.util.Locale
@@ -82,6 +83,13 @@ internal data class SanitizedExternalIntent(
 object ExternalAppLinkResolver {
 
     private const val BROWSER_CACHE_TTL_MS = 60_000L
+    private const val RESOLVE_CACHE_TTL_MS = 60_000L
+    private const val RESOLVE_CACHE_MAX_ENTRIES = 128
+
+    private data class CachedResolveResult(
+        val resolution: ExternalAppResolution?,
+        val cachedAtMs: Long,
+    )
 
     private val BLOCKED_EXTERNAL_SCHEMES: Set<String> = setOf(
         "javascript",
@@ -118,6 +126,8 @@ object ExternalAppLinkResolver {
 
     @Volatile
     private var cachedBrowserPackagesAtMs: Long = 0L
+
+    private val resolveCache = LruCache<String, CachedResolveResult>(RESOLVE_CACHE_MAX_ENTRIES)
 
     fun extractScheme(rawUrl: String): String? {
         val trimmed = rawUrl.trim()
@@ -318,7 +328,55 @@ object ExternalAppLinkResolver {
         context: Context,
         rawUrl: String,
     ): ExternalAppResolution? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return null
         val ownPackage = context.packageName
+        val cacheKey = buildResolveCacheKey(ownPackage, trimmed)
+        val nowMs = SystemClock.uptimeMillis()
+        val cached = resolveCache.get(cacheKey)
+        if (cached != null && (nowMs - cached.cachedAtMs) in 0L until RESOLVE_CACHE_TTL_MS) {
+            return cached.resolution
+        }
+        val resolved = resolveForUrlUncached(
+            context = context,
+            ownPackage = ownPackage,
+            rawUrl = trimmed,
+        )
+        resolveCache.put(
+            cacheKey,
+            CachedResolveResult(
+                resolution = resolved,
+                cachedAtMs = nowMs,
+            ),
+        )
+        return resolved
+    }
+
+    private fun buildResolveCacheKey(ownPackage: String, trimmedUrl: String): String {
+        val scheme = extractScheme(trimmedUrl)
+        if (scheme == "http" || scheme == "https") {
+            val schemeEnd = trimmedUrl.indexOf("://")
+            if (schemeEnd > 0) {
+                val afterScheme = trimmedUrl.substring(schemeEnd + 3)
+                val pathStart = afterScheme.indexOfAny(charArrayOf('/', '?', '#'))
+                val normalized = if (pathStart < 0) {
+                    "$scheme://${afterScheme.lowercase(Locale.ROOT)}"
+                } else {
+                    val authority = afterScheme.substring(0, pathStart).lowercase(Locale.ROOT)
+                    val tail = afterScheme.substring(pathStart)
+                    "$scheme://$authority$tail"
+                }
+                return "$ownPackage|$normalized"
+            }
+        }
+        return "$ownPackage|$trimmedUrl"
+    }
+
+    private fun resolveForUrlUncached(
+        context: Context,
+        ownPackage: String,
+        rawUrl: String,
+    ): ExternalAppResolution? {
         val scheme = extractScheme(rawUrl) ?: return null
         val browserPackagesForIntent = if (scheme == "intent") {
             getBrowserPackages(context)
@@ -475,6 +533,7 @@ object ExternalAppLinkResolver {
     internal fun invalidateBrowserCacheForTests() {
         cachedBrowserPackages = emptySet()
         cachedBrowserPackagesAtMs = 0L
+        resolveCache.evictAll()
     }
 
     private fun getBrowserPackages(context: Context): Set<String> {

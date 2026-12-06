@@ -1,17 +1,37 @@
 # Focal Android Browser — ART Baseline Profile (Hot Startup + 120Hz Core Runtime)
 # Compiled by AGP into assets/dexopt/baseline.prof for install-time AOT compilation.
 
-# App cold startup & root coordinator
+# App cold startup, root coordinator & overlay router
 Lapp/focal/FocalApplication;
 HSPLapp/focal/FocalApplication;->**(**)**
 Lapp/focal/MainActivity;
 HSPLapp/focal/MainActivity;->**(**)**
 Lapp/focal/MainActivityKt;
 HSPLapp/focal/MainActivityKt;->**(**)**
+Lapp/focal/MainActivityKt$*;
+HSPLapp/focal/MainActivityKt$*;->**(**)**
 Lapp/focal/BrowserSessionViewModel;
 HSPLapp/focal/BrowserSessionViewModel;->**(**)**
+Lapp/focal/BrowserSessionViewModel$*;
+HSPLapp/focal/BrowserSessionViewModel$*;->**(**)**
+Lapp/focal/FocalOverlaySheetRouterKt;
+HSPLapp/focal/FocalOverlaySheetRouterKt;->**(**)**
+Lapp/focal/FocalOverlaySheetRouterKt$*;
+HSPLapp/focal/FocalOverlaySheetRouterKt$*;->**(**)**
+Lapp/focal/ActiveOverlaySheet;
+Lapp/focal/ActiveOverlaySheet$*;
+Lapp/focal/FocalAdaptiveLayoutKt;
+HSPLapp/focal/FocalAdaptiveLayoutKt;->**(**)**
+Lapp/focal/FocalWindowPosture;
+HSPLapp/focal/FocalWindowPosture;->**(**)**
+Lapp/focal/ExternalAppLinkResolver;
+HSPLapp/focal/ExternalAppLinkResolver;->**(**)**
+Lapp/focal/BrowserSyncCoordinator;
+HSPLapp/focal/BrowserSyncCoordinator;->**(**)**
+Lapp/focal/AndroidNetworkConnectivityMonitor;
+HSPLapp/focal/AndroidNetworkConnectivityMonitor;->**(**)**
 
-# Core Design System, Adaptive Glass, Favicons & Shaders
+# Core Design System, Theme, Typography, Settings, Adaptive Glass, Favicons & Shaders
 Lapp/focal/design/**;
 HSPLapp/focal/design/**;->**(**)**
 
@@ -22,6 +42,8 @@ Lapp/focal/engine/webview/WarmWebViewPool;
 HSPLapp/focal/engine/webview/WarmWebViewPool;->**(**)**
 Lapp/focal/engine/webview/WebViewBrowserEngine;
 HSPLapp/focal/engine/webview/WebViewBrowserEngine;->**(**)**
+Lapp/focal/engine/webview/FocalWebView;
+HSPLapp/focal/engine/webview/FocalWebView;->**(**)**
 Lapp/focal/engine/webview/WebViewSession;
 HSPLapp/focal/engine/webview/WebViewSession;->**(**)**
 Lapp/focal/engine/webview/WebViewSession$*;
@@ -40,9 +62,31 @@ Lapp/focal/feature/search/**;
 HSPLapp/focal/feature/search/**;->**(**)**
 Lapp/focal/feature/browser/BrowserViewportScreenKt;
 HSPLapp/focal/feature/browser/BrowserViewportScreenKt;->**(**)**
+Lapp/focal/feature/browser/BrowserViewportScreenKt$*;
+HSPLapp/focal/feature/browser/BrowserViewportScreenKt$*;->**(**)**
 Lapp/focal/feature/browser/FocalBottomBarKt;
 HSPLapp/focal/feature/browser/FocalBottomBarKt;->**(**)**
+Lapp/focal/feature/browser/FocalBottomBarKt$*;
+HSPLapp/focal/feature/browser/FocalBottomBarKt$*;->**(**)**
 Lapp/focal/feature/tabs/TabSwitcherSheetKt;
 HSPLapp/focal/feature/tabs/TabSwitcherSheetKt;->**(**)**
 Lapp/focal/feature/tabs/TabDeckPhysics;
 HSPLapp/focal/feature/tabs/TabDeckPhysics;->**(**)**
+
+# Hot AndroidX Activity, Compose, Lifecycle & Room Cold-Start Packages
+Landroidx/activity/**;
+HSPLandroidx/activity/**;->**(**)**
+Landroidx/compose/runtime/**;
+HSPLandroidx/compose/runtime/**;->**(**)**
+Landroidx/compose/ui/platform/**;
+HSPLandroidx/compose/ui/platform/**;->**(**)**
+Landroidx/compose/ui/node/**;
+HSPLandroidx/compose/ui/node/**;->**(**)**
+Landroidx/compose/foundation/layout/**;
+HSPLandroidx/compose/foundation/layout/**;->**(**)**
+Landroidx/compose/foundation/text/**;
+HSPLandroidx/compose/foundation/text/**;->**(**)**
+Landroidx/lifecycle/**;
+HSPLandroidx/lifecycle/**;->**(**)**
+Landroidx/room/**;
+HSPLandroidx/room/**;->**(**)**

@@ -242,12 +242,18 @@ object FocalReleaseVersionMath {
  * Stores strictly two fields (`last_check_epoch_ms` and `dismissed_tag_name`) — zero URLs or
  * browsing history, never modified inside Private Aperture (`◎`).
  */
-class FocalUpdateCheckStore internal constructor(
-    private val prefs: SharedPreferences,
+class FocalUpdateCheckStore private constructor(
+    private val prefsProvider: () -> SharedPreferences,
 ) {
-    constructor(context: Context) : this(
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
-    )
+    private val prefs: SharedPreferences by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        prefsProvider()
+    }
+
+    internal constructor(prefs: SharedPreferences) : this({ prefs })
+
+    constructor(context: Context) : this({
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    })
 
     fun readLastCheckEpochMs(): Long = prefs.getLong(KEY_LAST_CHECK_MS, 0L)
 

@@ -626,11 +626,15 @@ private fun SettingsRootHub(
 
     val privacySummary = remember(
         settings.globalPrivacyControlEnabled,
+        settings.blockCookieBanners,
         settings.biometricPrivateLockEnabled,
         biometricAvailable,
     ) {
         buildString {
             append(if (settings.globalPrivacyControlEnabled) "GPC on" else "GPC off")
+            if (settings.blockCookieBanners) {
+                append(" · Cookie shield")
+            }
             if (biometricAvailable && settings.biometricPrivateLockEnabled) {
                 append(" · Private lock")
             }

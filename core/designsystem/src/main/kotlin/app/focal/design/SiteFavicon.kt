@@ -87,7 +87,7 @@ object FaviconCache {
     private const val FAVICONS_DIR_NAME = "favicons"
     private const val MAX_MEMORY_ENTRIES = 128
     private const val MAX_DISK_CACHE_FILES = 250
-    private const val MAX_HOST_FLOW_ENTRIES = 256
+    private const val MAX_HOST_FLOW_ENTRIES = MAX_MEMORY_ENTRIES
     private const val MAX_CONCURRENT_NETWORK_FETCHES = 4
     private const val MAX_ICON_DIMENSION_PX = 96
     private const val MAX_DOWNLOAD_BYTES = 512 * 1024
@@ -114,9 +114,13 @@ object FaviconCache {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedIcon>?): Boolean {
             if (size > MAX_MEMORY_ENTRIES) {
                 val evictedHost = eldest?.key
+                val evictedBitmap = eldest?.value?.bitmap
                 if (evictedHost != null) {
                     val flow = hostFlows[evictedHost]
                     if (flow != null && flow.subscriptionCount.value == 0) {
+                        if (flow.value === evictedBitmap) {
+                            flow.value = null
+                        }
                         hostFlows.remove(evictedHost, flow)
                     }
                 }
@@ -336,6 +340,7 @@ object FaviconCache {
             if (flow.subscriptionCount.value == 0) {
                 val isInMemory = synchronized(memoryCache) { memoryCache.containsKey(host) }
                 if (!isInMemory) {
+                    flow.value = null
                     hostFlows.remove(host, flow)
                 }
             }
@@ -458,7 +463,7 @@ object FaviconCache {
 
         if (!allowNetworkFetch) return null
 
-        val inFlightKey = explicitCacheKey ?: host
+        val inFlightKey = host
         val deferred = inFlightByHost.computeIfAbsent(inFlightKey) {
             scope.async {
                 try {

@@ -151,4 +151,51 @@ class AmpAndFilterListTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun filterListManager_includesDisabledEasyListCookieBuiltInAndDefersPrefsProviderOutOfConstructor() = runBlocking {
+        val defaults = AdblockFilterListManager.DEFAULT_BUILT_IN_LISTS
+        assertEquals(3, defaults.count { it.isEnabled })
+
+        val cookieList = defaults.firstOrNull { it.id == "easylist_cookie" }
+        assertNotNull(cookieList)
+        assertEquals("EasyList Cookie", cookieList!!.name)
+        assertEquals("https://secure.fanboy.co.nz/fanboy-cookiemonster.txt", cookieList.url)
+        assertTrue(cookieList.isBuiltIn)
+        assertFalse(cookieList.isEnabled)
+
+        val tempDir = Files.createTempDirectory("focal-lazy-prefs-test").toFile()
+        try {
+            var prefsLookupCount = 0
+            val manager = AdblockFilterListManager(
+                prefs = null,
+                listsDirProvider = { File(tempDir, "lists") },
+                datCacheFileProvider = { File(tempDir, NativeAdblockController.VERSIONED_CACHE_FILENAME) },
+                onCompileRules = { _, _ -> true },
+                prefsProvider = {
+                    prefsLookupCount++
+                    throw UnsupportedOperationException("Simulated headless SharedPreferences unavailable")
+                },
+            )
+            // Constructing AdblockFilterListManager must NOT touch SharedPreferences synchronously!
+            assertEquals(0, prefsLookupCount)
+
+            // Hydrating off main thread invokes prefsProvider lazily and safely recovers on failure
+            manager.ensureLoaded()
+            assertEquals(1, prefsLookupCount)
+            assertEquals(defaults.size, manager.state.value.lists.size)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ampUrlCleaner_handlesUppercaseAmpAndUsqpFastPath() {
+        val upper = AmpUrlCleaner.deampUrl(
+            "https://publisher.example.com/story?id=5&AMP=1&USQP=mq331AQK",
+        )
+        assertTrue(upper.wasDeAmped)
+        assertEquals("amp_query", upper.wrapperKind)
+        assertEquals("https://publisher.example.com/story?id=5", upper.url)
+    }
 }

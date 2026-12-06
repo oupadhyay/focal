@@ -18,6 +18,9 @@ class FocalSettingsStoreTest {
         assertTrue(settings.fullHideBottomBarOnScroll)
         assertTrue(settings.autoCheckUpdatesEnabled)
         assertEquals(ExternalAppLinksMode.ASK, settings.externalAppLinksMode)
+        assertTrue(settings.deAmpEnabled)
+        assertTrue(settings.passkeysEnabled)
+        assertTrue(settings.blockCookieBanners)
     }
 
     @Test
@@ -141,9 +144,14 @@ class FocalSettingsStoreTest {
             fullHideBottomBarOnScroll = false,
             autoCheckUpdatesEnabled = false,
             externalAppLinksMode = ExternalAppLinksMode.ALWAYS,
+            deAmpEnabled = false,
+            passkeysEnabled = false,
+            blockCookieBanners = false,
         )
         store.write(updated)
-        assertEquals(updated, store.read())
+        val restored = store.read()
+        assertEquals(updated, restored)
+        assertFalse(restored.blockCookieBanners)
     }
 
     private class InMemorySharedPreferences : SharedPreferences {

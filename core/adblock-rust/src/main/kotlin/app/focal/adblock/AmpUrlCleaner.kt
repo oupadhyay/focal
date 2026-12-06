@@ -37,8 +37,7 @@ object AmpUrlCleaner {
         if (trimmed.isEmpty()) return DeAmpResult(rawUrl, false)
 
         // Zero-allocation fast path: skip URLs that cannot match any AMP host or query flag
-        val lower = trimmed.lowercase(Locale.US)
-        if (!lower.contains("amp") && !lower.contains("usqp=")) {
+        if (!trimmed.contains("amp", ignoreCase = true) && !trimmed.contains("usqp=", ignoreCase = true)) {
             return DeAmpResult(trimmed, false)
         }
 

@@ -87,11 +87,38 @@ object RustAdblockBridge {
     ): Array<String?>?
 
     /**
+     * Fast-path V2 network check accepting an integer [resourceTypeCode] (eliminating 1 of 3
+     * UTF-8 JNI string allocations per subresource) and an [includeCookieBanners] toggle.
+     *
+     * Returns `null` when allowed (zero JNI heap allocation on the common allow path), or a
+     * compact string when blocked (`"0"`, `"1"`, `"0|<redirectBody>"`, or `"1|<redirectBody>"`).
+     */
+    @JvmStatic
+    external fun nativeCheckNetworkRequestV2(
+        handle: Long,
+        requestUrl: String,
+        sourceUrl: String,
+        resourceTypeCode: Int,
+        includeCookieBanners: Boolean,
+    ): String?
+
+    /**
      * Returns pre-paint CSS hide selectors (`selector { display: none !important; }`) for `url`,
      * or `null` if a JNI panic/allocation fallback occurred.
      */
     @JvmStatic
     external fun nativeGetCosmeticCss(enginePtr: Long, url: String): String?
+
+    /**
+     * Returns pre-paint CSS hide selectors (`selector { display: none !important; }`) for [url],
+     * optionally including curated cookie-banner CMP rules when [includeCookieBanners] is `true`.
+     */
+    @JvmStatic
+    external fun nativeCosmeticCssForUrlWithOptions(
+        handle: Long,
+        url: String,
+        includeCookieBanners: Boolean,
+    ): String
 
     /**
      * Evaluates generic cosmetic hide rules against tab-separated DOM `class` and `id` tokens on
@@ -106,6 +133,19 @@ object RustAdblockBridge {
     ): String?
 
     /**
+     * Evaluates generic cosmetic hide rules against DOM [classes] and [ids] observed on [url],
+     * optionally including curated cookie-banner CMP rules when [includeCookieBanners] is `true`.
+     */
+    @JvmStatic
+    external fun nativeCosmeticCssForClassesAndIdsWithOptions(
+        handle: Long,
+        url: String,
+        classes: Array<String>,
+        ids: Array<String>,
+        includeCookieBanners: Boolean,
+    ): String
+
+    /**
      * Strips 95+ known tracking query parameters from `rawUrl`.
      * Returns `[cleanUrl, strippedParam1, strippedParam2, ...]`, or `null` on JNI fallback.
      */
@@ -115,4 +155,53 @@ object RustAdblockBridge {
     /** Returns cumulative atomic blocked network count for `enginePtr`. */
     @JvmStatic
     external fun nativeGetBlockedCount(enginePtr: Long): Long
+
+    const val RESOURCE_TYPE_OTHER: Int = 0
+    const val RESOURCE_TYPE_SCRIPT: Int = 1
+    const val RESOURCE_TYPE_IMAGE: Int = 2
+    const val RESOURCE_TYPE_STYLESHEET: Int = 3
+    const val RESOURCE_TYPE_XMLHTTPREQUEST: Int = 4
+    const val RESOURCE_TYPE_SUBDOCUMENT: Int = 5
+    const val RESOURCE_TYPE_DOCUMENT: Int = 6
+    const val RESOURCE_TYPE_FONT: Int = 7
+    const val RESOURCE_TYPE_MEDIA: Int = 8
+    const val RESOURCE_TYPE_WEBSOCKET: Int = 9
+    const val RESOURCE_TYPE_PING: Int = 10
+    const val RESOURCE_TYPE_OBJECT: Int = 11
+    const val RESOURCE_TYPE_FETCH: Int = 12
+
+    /**
+     * Zero-allocation case-insensitive mapping from content-policy string to the integer
+     * `resourceTypeCode` expected by [nativeCheckNetworkRequestV2] (`jni_bridge.rs`).
+     */
+    fun resourceTypeToCode(resourceType: String): Int {
+        val len = resourceType.length
+        if (len == 0) return RESOURCE_TYPE_OTHER
+        return when {
+            resourceType.equals("script", ignoreCase = true) -> RESOURCE_TYPE_SCRIPT
+            resourceType.equals("image", ignoreCase = true) ||
+                resourceType.equals("imageset", ignoreCase = true) -> RESOURCE_TYPE_IMAGE
+            resourceType.equals("stylesheet", ignoreCase = true) ||
+                resourceType.equals("css", ignoreCase = true) -> RESOURCE_TYPE_STYLESHEET
+            resourceType.equals("xmlhttprequest", ignoreCase = true) ||
+                resourceType.equals("xhr", ignoreCase = true) -> RESOURCE_TYPE_XMLHTTPREQUEST
+            resourceType.equals("subdocument", ignoreCase = true) ||
+                resourceType.equals("sub_frame", ignoreCase = true) ||
+                resourceType.equals("iframe", ignoreCase = true) -> RESOURCE_TYPE_SUBDOCUMENT
+            resourceType.equals("document", ignoreCase = true) ||
+                resourceType.equals("main_frame", ignoreCase = true) -> RESOURCE_TYPE_DOCUMENT
+            resourceType.equals("font", ignoreCase = true) -> RESOURCE_TYPE_FONT
+            resourceType.equals("media", ignoreCase = true) -> RESOURCE_TYPE_MEDIA
+            resourceType.equals("websocket", ignoreCase = true) -> RESOURCE_TYPE_WEBSOCKET
+            resourceType.equals("ping", ignoreCase = true) ||
+                resourceType.equals("beacon", ignoreCase = true) -> RESOURCE_TYPE_PING
+            resourceType.equals("object", ignoreCase = true) ||
+                resourceType.equals("object_subrequest", ignoreCase = true) -> RESOURCE_TYPE_OBJECT
+            resourceType.equals("fetch", ignoreCase = true) -> RESOURCE_TYPE_FETCH
+            else -> {
+                val trimmed = resourceType.trim()
+                if (trimmed.length != len) resourceTypeToCode(trimmed) else RESOURCE_TYPE_OTHER
+            }
+        }
+    }
 }

@@ -81,6 +81,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -263,16 +264,6 @@ internal fun FocalOverlaySheetRouter(
                     ActiveOverlaySheet.None -> Unit
 
                     ActiveOverlaySheet.Search -> {
-                        val searchHistory by remember(database, isPrivateAperture) {
-                            if (isPrivateAperture) {
-                                flowOf(emptyList())
-                            } else {
-                                database.historyDao().observeRecentHistory(limit = 200)
-                            }
-                        }.collectAsStateWithLifecycle(initialValue = emptyList())
-                        val immutableSearchHistory = remember(searchHistory) {
-                            searchHistory.toImmutableList()
-                        }
                         val prefillQuery = if (
                             pendingNewTabInSearch ||
                             activeSession?.isPrivate != isPrivateAperture
@@ -280,6 +271,26 @@ internal fun FocalOverlaySheetRouter(
                             ""
                         } else {
                             activeSessionState?.url?.takeIf { it != "about:blank" }.orEmpty()
+                        }
+                        // Avoid a 200-row Room history scan on Frame 1 before the user starts typing
+                        var historyReady by remember(isPrivateAperture, prefillQuery.isNotEmpty()) {
+                            mutableStateOf(prefillQuery.isNotEmpty())
+                        }
+                        LaunchedEffect(isPrivateAperture, historyReady) {
+                            if (!isPrivateAperture && !historyReady) {
+                                delay(300L)
+                                historyReady = true
+                            }
+                        }
+                        val searchHistory by remember(database, isPrivateAperture, historyReady) {
+                            if (isPrivateAperture || !historyReady) {
+                                flowOf(emptyList())
+                            } else {
+                                database.historyDao().observeRecentHistory(limit = 200)
+                            }
+                        }.collectAsStateWithLifecycle(initialValue = emptyList())
+                        val immutableSearchHistory = remember(searchHistory) {
+                            searchHistory.toImmutableList()
                         }
                         SearchSheet(
                             initialQuery = prefillQuery,
@@ -1049,6 +1060,7 @@ internal fun FocalOverlaySheetRouter(
                             adblockController = adblockController,
                             imageUrl = currentOverlay.imageUrl,
                             gpcEnabled = browserSettings.globalPrivacyControlEnabled,
+                            blockCookieBanners = browserSettings.blockCookieBanners,
                             peekSession = peekSession,
                             wasDeAmped = wasDeAmped,
                             onPromoteSession = { livePeekSession, openInBackground ->

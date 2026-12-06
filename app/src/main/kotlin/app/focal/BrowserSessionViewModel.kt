@@ -5,6 +5,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import androidx.compose.runtime.Immutable
@@ -113,10 +115,13 @@ class BrowserSessionViewModel(
     initialSettings: FocalBrowserSettings = FocalBrowserSettings(),
 ) : ViewModel() {
 
+    val initialBrowserSettings: FocalBrowserSettings = initialSettings
+
     private val sessionLock = Any()
     // Access-ordered LRU map so excess background WebViews can hibernate cleanly (eldest first)
     private val sessionMap = LinkedHashMap<String, EngineSession>(8, 0.75f, true)
-    private val hibernatedStates = ConcurrentHashMap<String, Bundle>()
+    private val hibernatedLock = Any()
+    private val hibernatedStates = LinkedHashMap<String, Bundle>(16, 0.75f, true)
     private val sessionJobs = ConcurrentHashMap<String, Job>()
     private val tabSpaceIds = ConcurrentHashMap<String, String>()
     private val persistedNonPrivateTabIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -143,7 +148,8 @@ class BrowserSessionViewModel(
     private var appInForeground: Boolean = true
 
     private val previewLock = Any()
-    private val previewMap = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
+    private val previewMap = LinkedHashMap<String, Bitmap>(8, 0.75f, true)
+    private var previewEvictionJob: Job? = null
 
     private val privateTabLock = Any()
     private val privateTabMap = LinkedHashMap<String, TabMetadataEntity>()
@@ -183,7 +189,7 @@ class BrowserSessionViewModel(
         selectedTabIdFlow = _selectedTabId,
         onPairingConfirmed = {
             if (_overlaySheet.value != ActiveOverlaySheet.GlobalSettings) {
-                _overlaySheet.value = ActiveOverlaySheet.Bookmarks
+                updateOverlaySheet(ActiveOverlaySheet.Bookmarks)
             }
         },
     )
@@ -209,6 +215,9 @@ class BrowserSessionViewModel(
 
     @Volatile
     private var passkeysEnabled: Boolean = initialSettings.passkeysEnabled
+
+    @Volatile
+    private var blockCookieBannersEnabled: Boolean = initialSettings.blockCookieBanners
 
     init {
         bindMultiTabMediaHandlers()
@@ -388,7 +397,7 @@ class BrowserSessionViewModel(
                 for (archivedId in archivedIds) {
                     val liveSession = getSession(archivedId)
                     val isLiveRegular = liveSession != null && !liveSession.isPrivate
-                    val hadHibernated = hibernatedStates.remove(archivedId) != null
+                    val hadHibernated = removeHibernatedState(archivedId) != null
                     val wasTracked = persistedNonPrivateTabIds.remove(archivedId)
                     if (!isLiveRegular && !hadHibernated && !wasTracked) continue
 
@@ -439,7 +448,38 @@ class BrowserSessionViewModel(
         if (sheet == ActiveOverlaySheet.None) {
             reconcileApertureAndSpaceToSelectedTab()
         }
-        _overlaySheet.value = sheet
+        updateOverlaySheet(sheet)
+    }
+
+    private fun updateOverlaySheet(next: ActiveOverlaySheet) {
+        val previous = _overlaySheet.value
+        _overlaySheet.value = next
+        if (next == ActiveOverlaySheet.TabSwitcher) {
+            previewEvictionJob?.cancel()
+            previewEvictionJob = null
+        } else if (previous == ActiveOverlaySheet.TabSwitcher) {
+            scheduleTabPreviewEvictionIfDismissed()
+        }
+    }
+
+    private fun scheduleTabPreviewEvictionIfDismissed() {
+        previewEvictionJob?.cancel()
+        previewEvictionJob = viewModelScope.launch {
+            // Wait past TabSwitcher's 130ms exit fade/scale animation before reclaiming bitmap RAM
+            delay(200L)
+            if (_overlaySheet.value != ActiveOverlaySheet.TabSwitcher) {
+                clearInMemoryTabPreviews()
+            }
+        }
+    }
+
+    private fun clearInMemoryTabPreviews() {
+        synchronized(previewLock) {
+            if (previewMap.isEmpty()) return
+            previewMap.clear()
+            _tabPreviews.value = emptyMap()
+        }
+        thumbnailsHydrated.set(false)
     }
 
     /**
@@ -471,12 +511,14 @@ class BrowserSessionViewModel(
     }
 
     fun openTabSwitcher() {
+        previewEvictionJob?.cancel()
+        previewEvictionJob = null
         hydrateDiskCachedThumbnailsIfNeeded()
         val currentSelId = _selectedTabId.value
         getSession(currentSelId)?.setElementZapperActive(false)
         capturePreviewForTab(currentSelId)
         _pendingNewTabInSearch.value = false
-        _overlaySheet.value = ActiveOverlaySheet.TabSwitcher
+        updateOverlaySheet(ActiveOverlaySheet.TabSwitcher)
     }
 
     /**
@@ -529,7 +571,7 @@ class BrowserSessionViewModel(
         }
         _selectedTabId.value = fallbackId
         FocalMediaBridge.onSelectedTabChanged(fallbackId)
-        _overlaySheet.value = ActiveOverlaySheet.None
+        updateOverlaySheet(ActiveOverlaySheet.None)
         refreshActiveAutoReloadUiState()
     }
 
@@ -543,7 +585,7 @@ class BrowserSessionViewModel(
             session.trimMemory()
         }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            browserEngine.trimMemory()
+            browserEngine.trimMemory(level)
         }
         val targetCap = when {
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> 1
@@ -555,6 +597,14 @@ class BrowserSessionViewModel(
             keepTabId = _selectedTabId.value,
             maxLiveCount = targetCap,
         )
+        val maxHibernatedToKeep = when {
+            level >= TRIM_MEMORY_LEGACY_COMPLETE -> 0
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> 4
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> 6
+            level >= TRIM_MEMORY_LEGACY_RUNNING_LOW -> 6
+            else -> MAX_HIBERNATED_STATES
+        }
+        trimHibernatedStates(maxHibernatedToKeep)
         if (level >= TRIM_MEMORY_LEGACY_RUNNING_LOW) {
             // Reclaim any short-lived closed-tab navigation Bundle under memory pressure
             _lastClosedTab.value?.let { existing ->
@@ -596,6 +646,7 @@ class BrowserSessionViewModel(
         session.setGlobalPrivacyControl(globalPrivacyControlEnabled)
         session.setDeAmpEnabled(deAmpEnabled)
         session.setPasskeysEnabled(passkeysEnabled)
+        session.setBlockCookieBanners(blockCookieBannersEnabled)
         if (cleanUrl.isNotBlank()) {
             session.loadUrl(cleanUrl)
         }
@@ -633,6 +684,7 @@ class BrowserSessionViewModel(
         session.setGlobalPrivacyControl(globalPrivacyControlEnabled)
         session.setDeAmpEnabled(deAmpEnabled)
         session.setPasskeysEnabled(passkeysEnabled)
+        session.setBlockCookieBanners(blockCookieBannersEnabled)
 
         synchronized(sessionLock) {
             sessionMap[tabId] = session
@@ -652,14 +704,14 @@ class BrowserSessionViewModel(
         if (!openInBackground) {
             _selectedTabId.value = tabId
             updatePrivateApertureState(session.isPrivate)
-            _overlaySheet.value = ActiveOverlaySheet.None
+            updateOverlaySheet(ActiveOverlaySheet.None)
             FocalMediaBridge.onSelectedTabChanged(tabId)
             syncForegroundSession(tabId)
             hibernateExcessBackgroundSessions(keepTabId = tabId)
             refreshActiveAutoReloadUiState()
         } else {
             session.setForegroundActive(false)
-            _overlaySheet.value = ActiveOverlaySheet.None
+            updateOverlaySheet(ActiveOverlaySheet.None)
             hibernateExcessBackgroundSessions(keepTabId = _selectedTabId.value)
         }
 
@@ -736,15 +788,59 @@ class BrowserSessionViewModel(
             if (session.state.value.loadError == null) {
                 val savedState = runCatching { session.saveNavigationState() }.getOrNull()
                 if (savedState != null) {
-                    hibernatedStates[tabId] = savedState
+                    putHibernatedState(tabId, savedState)
                 }
             } else {
-                hibernatedStates.remove(tabId)
+                removeHibernatedState(tabId)
             }
             autoReloadJobs.remove(tabId)?.cancel()
             sessionJobs.remove(tabId)?.cancel()
             FocalMediaBridge.clearIfOwnedBy(tabId)
-            session.dispose()
+            disposeSessionDeferred(session)
+        }
+    }
+
+    private fun disposeSessionDeferred(session: EngineSession) {
+        val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull()
+        if (mainLooper != null) {
+            Handler(mainLooper).post {
+                runCatching { session.dispose() }
+            }
+        } else {
+            runCatching { session.dispose() }
+        }
+    }
+
+    private fun putHibernatedState(tabId: String, bundle: Bundle) {
+        synchronized(hibernatedLock) {
+            hibernatedStates[tabId] = bundle
+            while (hibernatedStates.size > MAX_HIBERNATED_STATES) {
+                val eldestKey = hibernatedStates.entries.firstOrNull()?.key ?: break
+                hibernatedStates.remove(eldestKey)
+            }
+        }
+    }
+
+    private fun getHibernatedState(tabId: String): Bundle? = synchronized(hibernatedLock) {
+        hibernatedStates[tabId]
+    }
+
+    private fun removeHibernatedState(tabId: String): Bundle? = synchronized(hibernatedLock) {
+        hibernatedStates.remove(tabId)
+    }
+
+    private fun clearHibernatedStates() {
+        synchronized(hibernatedLock) {
+            hibernatedStates.clear()
+        }
+    }
+
+    private fun trimHibernatedStates(maxRetained: Int) {
+        synchronized(hibernatedLock) {
+            while (hibernatedStates.size > maxRetained) {
+                val eldestKey = hibernatedStates.entries.firstOrNull()?.key ?: break
+                hibernatedStates.remove(eldestKey)
+            }
         }
     }
 
@@ -808,7 +904,7 @@ class BrowserSessionViewModel(
                 return
             }
         }
-        _overlaySheet.value = ActiveOverlaySheet.None
+        updateOverlaySheet(ActiveOverlaySheet.None)
     }
 
     fun openSearchSheet(forNewTab: Boolean = false, privateMode: Boolean? = null) {
@@ -816,7 +912,7 @@ class BrowserSessionViewModel(
         if (privateMode != null) {
             updatePrivateApertureState(privateMode)
         }
-        _overlaySheet.value = ActiveOverlaySheet.Search
+        updateOverlaySheet(ActiveOverlaySheet.Search)
     }
 
     fun setPrivateAperture(enabled: Boolean) {
@@ -1123,6 +1219,7 @@ class BrowserSessionViewModel(
         privateMode: Boolean = _isPrivateAperture.value,
         openInBackground: Boolean = false,
         forceNewTab: Boolean = _pendingNewTabInSearch.value,
+        skipOutgoingPreviewCapture: Boolean = false,
     ) {
         _pendingNewTabInSearch.value = false
         val trimmedUrl = url.trim()
@@ -1148,7 +1245,9 @@ class BrowserSessionViewModel(
         } else {
             if (!openInBackground && currentSelId != null) {
                 currentSelSession?.setElementZapperActive(false)
-                capturePreviewForTab(currentSelId)
+                if (!skipOutgoingPreviewCapture) {
+                    capturePreviewForTabIfStale(currentSelId, minIntervalMs = 5_000L)
+                }
             }
             UUID.randomUUID().toString()
         }
@@ -1163,19 +1262,21 @@ class BrowserSessionViewModel(
             spaceId = currentSpace,
             createdAtEpochMs = now,
         )
-        hibernatedStates.remove(tabId)
-        session.loadUrl(trimmedUrl)
+        removeHibernatedState(tabId)
 
         if (!openInBackground) {
             _selectedTabId.value = tabId
             updatePrivateApertureState(privateMode)
-            _overlaySheet.value = ActiveOverlaySheet.None
+            updateOverlaySheet(ActiveOverlaySheet.None)
             FocalMediaBridge.onSelectedTabChanged(tabId)
+            // Promote renderer priority to IMPORTANT before initiating navigation for faster first paint
             syncForegroundSession(tabId)
+            session.loadUrl(trimmedUrl)
             hibernateExcessBackgroundSessions(keepTabId = tabId)
             refreshActiveAutoReloadUiState()
         } else {
             session.setForegroundActive(false)
+            session.loadUrl(trimmedUrl)
             hibernateExcessBackgroundSessions(keepTabId = _selectedTabId.value)
         }
 
@@ -1246,14 +1347,14 @@ class BrowserSessionViewModel(
             syncForegroundSession(null)
             _activeAutoReloadUiState.value = null
             if (dismissOverlay) {
-                _overlaySheet.value = ActiveOverlaySheet.None
+                updateOverlaySheet(ActiveOverlaySheet.None)
             }
             return
         }
         // Never resurrect a tab that has already been closed (only explicit undoCloseTab/openUrlInTab clears it)
         if (closedTabIdSet.contains(tabId)) {
             if (dismissOverlay) {
-                _overlaySheet.value = ActiveOverlaySheet.None
+                updateOverlaySheet(ActiveOverlaySheet.None)
             }
             return
         }
@@ -1272,7 +1373,7 @@ class BrowserSessionViewModel(
                 initialBlockedTrackersCount = privateMeta.blockedTrackersCount,
             )
             if (!alreadyLive) {
-                val savedBundle = hibernatedStates.remove(tabId)
+                val savedBundle = removeHibernatedState(tabId)
                 val restored = savedBundle != null && session.restoreNavigationState(savedBundle)
                 if (!restored && (session.state.value.url.isBlank() || session.state.value.url == "about:blank")) {
                     session.loadUrl(privateMeta.url)
@@ -1291,7 +1392,7 @@ class BrowserSessionViewModel(
             _selectedTabId.value = tabId
             updatePrivateApertureState(true)
             if (dismissOverlay) {
-                _overlaySheet.value = ActiveOverlaySheet.None
+                updateOverlaySheet(ActiveOverlaySheet.None)
             }
             FocalMediaBridge.onSelectedTabChanged(tabId)
             syncForegroundSession(tabId)
@@ -1314,7 +1415,7 @@ class BrowserSessionViewModel(
                 initialBlockedTrackersCount = meta.blockedTrackersCount,
             )
             if (!alreadyLive) {
-                val savedBundle = hibernatedStates.remove(meta.id)
+                val savedBundle = removeHibernatedState(meta.id)
                 val restored = savedBundle != null && session.restoreNavigationState(savedBundle)
                 if (!restored) {
                     session.loadUrl(meta.url)
@@ -1324,7 +1425,7 @@ class BrowserSessionViewModel(
             _selectedTabId.value = meta.id
             updatePrivateApertureState(false)
             if (dismissOverlay) {
-                _overlaySheet.value = ActiveOverlaySheet.None
+                updateOverlaySheet(ActiveOverlaySheet.None)
             }
             FocalMediaBridge.onSelectedTabChanged(meta.id)
             syncForegroundSession(meta.id)
@@ -1348,7 +1449,7 @@ class BrowserSessionViewModel(
                 tabSpaceIds[tabId]?.let { _activeSpaceId.value = it }
             }
             if (dismissOverlay) {
-                _overlaySheet.value = ActiveOverlaySheet.None
+                updateOverlaySheet(ActiveOverlaySheet.None)
             }
             FocalMediaBridge.onSelectedTabChanged(tabId)
             syncForegroundSession(tabId)
@@ -1412,7 +1513,7 @@ class BrowserSessionViewModel(
             // Preserve short-lived WebView back/forward navigation Bundle so Undo restores the full stack
             val savedNavState = if (liveState?.loadError == null) {
                 runCatching { liveSessionBeforeDispose?.saveNavigationState() }.getOrNull()
-                    ?: hibernatedStates[tabId]
+                    ?: getHibernatedState(tabId)
             } else {
                 null
             }
@@ -1441,7 +1542,7 @@ class BrowserSessionViewModel(
         lastRendererCrashAtMs.remove(tabId)
         sessionJobs.remove(tabId)?.cancel()
         tabSpaceIds.remove(tabId)
-        hibernatedStates.remove(tabId)
+        removeHibernatedState(tabId)
         val disposedSession = removeSessionInternal(tabId)
         disposedSession?.dispose()
         removePreviewBitmap(tabId)
@@ -1592,6 +1693,14 @@ class BrowserSessionViewModel(
         }
     }
 
+    fun setBlockCookieBanners(enabled: Boolean) {
+        blockCookieBannersEnabled = enabled
+        val sessions = synchronized(sessionLock) { sessionMap.values.toList() }
+        for (session in sessions) {
+            session.setBlockCookieBanners(enabled)
+        }
+    }
+
     /**
      * Records a completed non-private page visit in local Room history via a single SQLite transaction.
      * Strictly no-op for Private Aperture (`◎`) tabs or non-HTTP(S) URLs.
@@ -1626,12 +1735,15 @@ class BrowserSessionViewModel(
     fun clearBrowsingData(context: Context) {
         lastClosedTabDismissJob?.cancel()
         _lastClosedTab.value = null
-        hibernatedStates.clear()
+        previewEvictionJob?.cancel()
+        previewEvictionJob = null
+        clearHibernatedStates()
         lastPreviewCapturedAtMs.clear()
         synchronized(previewLock) {
             previewMap.clear()
             _tabPreviews.value = emptyMap()
         }
+        thumbnailsHydrated.set(false)
         browserEngine.clearEphemeralData()
         runCatching {
             val cm = CookieManager.getInstance()
@@ -1703,7 +1815,7 @@ class BrowserSessionViewModel(
             lastRendererCrashAtMs.remove(id)
             sessionJobs.remove(id)?.cancel()
             tabSpaceIds.remove(id)
-            hibernatedStates.remove(id)
+            removeHibernatedState(id)
             removeSessionInternal(id)?.dispose()
             removePreviewBitmap(id)
             FocalMediaBridge.clearIfOwnedBy(id)
@@ -1779,6 +1891,7 @@ class BrowserSessionViewModel(
             created.setGlobalPrivacyControl(globalPrivacyControlEnabled)
             created.setDeAmpEnabled(deAmpEnabled)
             created.setPasskeysEnabled(passkeysEnabled)
+            created.setBlockCookieBanners(blockCookieBannersEnabled)
             sessionMap[tabId] = created
             tabSpaceIds[tabId] = spaceId
             _liveSessions.value = LinkedHashMap(sessionMap)
@@ -2177,13 +2290,15 @@ class BrowserSessionViewModel(
         cancelAllAutoReloadJobs()
         lastClosedTabDismissJob?.cancel()
         _lastClosedTab.value = null
+        previewEvictionJob?.cancel()
+        previewEvictionJob = null
         updaterCoordinator.clear()
         for ((_, job) in sessionJobs) {
             job.cancel()
         }
         sessionJobs.clear()
         tabSpaceIds.clear()
-        hibernatedStates.clear()
+        clearHibernatedStates()
         lastPreviewCapturedAtMs.clear()
         lastRendererCrashAtMs.clear()
 
@@ -2191,6 +2306,7 @@ class BrowserSessionViewModel(
             previewMap.clear()
             _tabPreviews.value = emptyMap()
         }
+        thumbnailsHydrated.set(false)
 
         val hadPrivateTabs = synchronized(privateTabLock) { privateTabMap.isNotEmpty() }
         browserEngine.setGlobalTimersPaused(paused = false)
@@ -2213,8 +2329,9 @@ class BrowserSessionViewModel(
     }
 
     companion object {
-        private const val MAX_CACHED_TAB_PREVIEWS = 16
-        private const val MAX_LIVE_WEBVIEW_SESSIONS = 4
+        private const val MAX_CACHED_TAB_PREVIEWS = 6
+        private const val MAX_LIVE_WEBVIEW_SESSIONS = 3
+        private const val MAX_HIBERNATED_STATES = 12
         private const val UNDO_CLOSE_TAB_TIMEOUT_MS = 4_500L
         private const val RENDERER_CRASH_LOOP_WINDOW_MS = 60_000L
         const val PAGE_LOADED_PREVIEW_THROTTLE_MS = 15_000L
@@ -2222,6 +2339,7 @@ class BrowserSessionViewModel(
         // still reclaim background sessions & bitmap caches without compileSdk 35 deprecation warnings.
         internal const val TRIM_MEMORY_LEGACY_RUNNING_MODERATE = 5
         internal const val TRIM_MEMORY_LEGACY_RUNNING_LOW = 10
+        internal const val TRIM_MEMORY_LEGACY_COMPLETE = 80
 
         fun factory(app: FocalApplication): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {

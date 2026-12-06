@@ -527,6 +527,17 @@ internal fun PrivacyAndSecuritySubPage(
             FocalHairlineDivider()
 
             FocalToggleRow(
+                title = "Block Cookie Banners",
+                subtitle = "Auto-reject and hide cookie consent popups",
+                icon = FocalGlyphs.EyeOff,
+                checked = settings.blockCookieBanners,
+                onCheckedChange = { onUpdateSettings(settings.copy(blockCookieBanners = it)) },
+                modifier = Modifier.testTag("settings_cookie_banners_toggle"),
+            )
+
+            FocalHairlineDivider()
+
+            FocalToggleRow(
                 title = "Unwrap AMP Links",
                 subtitle = "Strip google.com/amp and AMP CDN wrappers automatically",
                 icon = FocalGlyphs.ExternalArrow,

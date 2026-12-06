@@ -14,6 +14,8 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -32,6 +34,16 @@ class NativeAdblockController(
     private val engineHandle = AtomicLong(0L)
     private val blockedCounter = AtomicLong(0L)
     private val cacheBootstrapMutex = Mutex()
+
+    /**
+     * Bounded lock-free cache of `ALLOW` decisions only, keyed by
+     * `"$resourceTypeCode|$cbInt|$sourceHost|$requestUrl"`.
+     *
+     * Blocked decisions are NEVER cached so [totalBlockedCount] remains 100% exact on every
+     * intercepted subresource. Cleared atomically whenever [filterRulesGeneration] advances,
+     * the native engine handle changes, size exceeds [MAX_ALLOW_CACHE_ENTRIES], or [close] runs.
+     */
+    private val allowDecisionCache = ConcurrentHashMap<String, Boolean>(256)
 
     private val _totalBlockedCount = MutableStateFlow(0L)
     override val totalBlockedCount: StateFlow<Long> = _totalBlockedCount.asStateFlow()
@@ -55,7 +67,7 @@ class NativeAdblockController(
     /**
      * Bootstraps or refreshes the native engine on [Dispatchers.IO] using Brave's compact `.dat`
      * binary snapshot derived from [cacheFile] with an explicit ruleset version suffix
-     * (e.g. `focal_adblock_engine_v2.dat`):
+     * (e.g. `focal_adblock_engine_v3.dat`):
      * - When the versioned cache file exists and is valid, deserializes the `.dat` snapshot in
      *   `< 5ms` without re-parsing text rules.
      * - When missing, outdated, or corrupt, compiles starter rules off the UI thread, atomically
@@ -86,6 +98,7 @@ class NativeAdblockController(
                         val restoredHandle = RustAdblockBridge.nativeCreateEngineFromDat(cachedBytes)
                         if (restoredHandle > 0L) {
                             if (!closed.get() && engineHandle.compareAndSet(0L, restoredHandle)) {
+                                allowDecisionCache.clear()
                                 cleanupLegacyCacheFiles(cacheFile, targetCacheFile)
                                 return@withLock
                             } else {
@@ -105,6 +118,7 @@ class NativeAdblockController(
                         RustAdblockBridge.nativeDestroyEngine(createdHandle)
                         return@withLock
                     }
+                    allowDecisionCache.clear()
 
                     val serialized = RustAdblockBridge.nativeSerializeDat(createdHandle)
                     if (serialized != null && serialized.isNotEmpty()) {
@@ -114,6 +128,8 @@ class NativeAdblockController(
                 } else {
                     if (cachedBytes != null && cachedBytes.isNotEmpty()) {
                         if (RustAdblockBridge.nativeLoadSerializedDat(existingHandle, cachedBytes)) {
+                            _filterRulesGeneration.update { it + 1L }
+                            allowDecisionCache.clear()
                             cleanupLegacyCacheFiles(cacheFile, targetCacheFile)
                             return@withLock
                         }
@@ -137,58 +153,84 @@ class NativeAdblockController(
         requestUrl: String,
         sourceUrl: String,
         resourceType: String,
-    ): BlockDecision {
-        if (requestUrl.isBlank()) return BlockDecision.ALLOW
-        val handle = engineHandle.get()
-        if (handle <= 0L || closed.get()) return BlockDecision.ALLOW
+    ): BlockDecision = checkNetworkRequest(
+        requestUrl = requestUrl,
+        sourceUrl = sourceUrl,
+        resourceType = resourceType,
+        includeCookieBanners = true,
+    )
 
-        val encodedDecision = RustAdblockBridge.nativeCheckNetworkRequest(
-            enginePtr = handle,
+    override fun checkNetworkRequest(
+        requestUrl: String,
+        sourceUrl: String,
+        resourceType: String,
+        includeCookieBanners: Boolean,
+    ): BlockDecision {
+        if (requestUrl.isBlank() || closed.get()) return BlockDecision.ALLOW
+
+        val resourceTypeCode = RustAdblockBridge.resourceTypeToCode(resourceType)
+        val cbInt = if (includeCookieBanners) 1 else 0
+        val allowCacheKey = if (requestUrl.length <= MAX_ALLOW_CACHE_URL_LENGTH) {
+            val sourceHost = extractHostLowercase(sourceUrl)
+            "$resourceTypeCode|$cbInt|$sourceHost|$requestUrl"
+        } else {
+            null
+        }
+        if (allowCacheKey != null && allowDecisionCache.containsKey(allowCacheKey)) {
+            return BlockDecision.ALLOW
+        }
+
+        val handle = engineHandle.get()
+        val genBefore = _filterRulesGeneration.value
+
+        if (handle <= 0L) {
+            if (includeCookieBanners && matchesCookieCmpFallback(requestUrl, sourceUrl, resourceTypeCode)) {
+                recordBlockedSubresource()
+                return BlockDecision.BLOCK
+            }
+            if (allowCacheKey != null) {
+                cacheAllowDecision(allowCacheKey, expectedHandle = 0L, expectedGeneration = genBefore)
+            }
+            return BlockDecision.ALLOW
+        }
+
+        val encodedDecision = RustAdblockBridge.nativeCheckNetworkRequestV2(
+            handle = handle,
             requestUrl = requestUrl,
             sourceUrl = sourceUrl,
-            resourceType = resourceType.ifBlank { "other" },
-        ) ?: return BlockDecision.ALLOW
+            resourceTypeCode = resourceTypeCode,
+            includeCookieBanners = includeCookieBanners,
+        )
+        if (encodedDecision == null) {
+            if (allowCacheKey != null) {
+                cacheAllowDecision(allowCacheKey, expectedHandle = handle, expectedGeneration = genBefore)
+            }
+            return BlockDecision.ALLOW
+        }
 
         recordBlockedSubresource()
-
-        val isImportant = encodedDecision.getOrNull(0) == "1"
-        val redirectBody = encodedDecision.getOrNull(1)
-
-        return when {
-            redirectBody != null -> BlockDecision(
-                matched = true,
-                important = isImportant,
-                redirectBody = redirectBody,
-            )
-            isImportant -> BlockDecision.BLOCK_IMPORTANT
-            else -> BlockDecision.BLOCK
-        }
+        return decodeBlockDecisionV2(encodedDecision)
     }
 
     /**
-     * Ultra-low-overhead boolean check (`nativeShouldBlock`) for callers that only need a yes/no
-     * block signal without `$redirect` surrogate inspection.
+     * Ultra-low-overhead boolean check for callers that only need a yes/no block signal
+     * without `$redirect` surrogate inspection.
      */
     fun shouldBlock(
         requestUrl: String,
         sourceUrl: String,
         resourceType: String = "other",
-    ): Boolean {
-        if (requestUrl.isBlank()) return false
-        val handle = engineHandle.get()
-        if (handle <= 0L || closed.get()) return false
+    ): Boolean = shouldBlock(requestUrl, sourceUrl, resourceType, includeCookieBanners = true)
 
-        val blocked = RustAdblockBridge.nativeShouldBlock(
-            enginePtr = handle,
-            requestUrl = requestUrl,
-            sourceUrl = sourceUrl,
-            resourceType = resourceType.ifBlank { "other" },
-        )
-        if (blocked) {
-            recordBlockedSubresource()
-        }
-        return blocked
-    }
+    /**
+     * Boolean block check with explicit cookie-banner toggle.
+     */
+    fun shouldBlock(
+        requestUrl: String,
+        sourceUrl: String,
+        resourceType: String,
+        includeCookieBanners: Boolean,
+    ): Boolean = checkNetworkRequest(requestUrl, sourceUrl, resourceType, includeCookieBanners).matched
 
     /**
      * Evaluates a subresource request and directly returns a zero-allocation [WebResourceResponse]
@@ -198,37 +240,82 @@ class NativeAdblockController(
         requestUrl: String,
         sourceUrl: String,
         resourceType: String,
+    ): WebResourceResponse? = interceptWebRequest(
+        requestUrl = requestUrl,
+        sourceUrl = sourceUrl,
+        resourceType = resourceType,
+        includeCookieBanners = true,
+    )
+
+    /**
+     * Evaluates a subresource request with explicit cookie-banner toggle and directly returns
+     * a zero-allocation [WebResourceResponse] when blocked (or `null` when allowed).
+     */
+    fun interceptWebRequest(
+        requestUrl: String,
+        sourceUrl: String,
+        resourceType: String,
+        includeCookieBanners: Boolean,
     ): WebResourceResponse? {
-        val decision = checkNetworkRequest(requestUrl, sourceUrl, resourceType)
+        val decision = checkNetworkRequest(requestUrl, sourceUrl, resourceType, includeCookieBanners)
         return AdblockWebResponses.toWebResourceResponse(decision)
     }
 
-    override fun cosmeticCssForUrl(url: String): String {
-        if (url.isBlank()) return ""
+    override fun cosmeticCssForUrl(url: String): String =
+        cosmeticCssForUrl(url, includeCookieBanners = true)
+
+    override fun cosmeticCssForUrl(url: String, includeCookieBanners: Boolean): String {
+        if (url.isBlank() || closed.get()) return ""
         val handle = engineHandle.get()
-        if (handle <= 0L || closed.get()) return ""
-        return RustAdblockBridge.nativeGetCosmeticCss(handle, url).orEmpty()
+        if (handle <= 0L) {
+            return if (includeCookieBanners && isHttpOrHttpsUrl(url)) {
+                FALLBACK_COOKIE_COSMETIC_CSS
+            } else {
+                ""
+            }
+        }
+        return RustAdblockBridge.nativeCosmeticCssForUrlWithOptions(
+            handle = handle,
+            url = url,
+            includeCookieBanners = includeCookieBanners,
+        )
     }
 
     override fun cosmeticCssForClassesAndIds(
         url: String,
         classes: List<String>,
         ids: List<String>,
+    ): String = cosmeticCssForClassesAndIds(
+        url = url,
+        classes = classes,
+        ids = ids,
+        includeCookieBanners = true,
+    )
+
+    override fun cosmeticCssForClassesAndIds(
+        url: String,
+        classes: List<String>,
+        ids: List<String>,
+        includeCookieBanners: Boolean,
     ): String {
-        if (url.isBlank() || (classes.isEmpty() && ids.isEmpty())) return ""
+        if (url.isBlank() || (classes.isEmpty() && ids.isEmpty()) || closed.get()) return ""
         val handle = engineHandle.get()
-        if (handle <= 0L || closed.get()) return ""
+        if (handle <= 0L) {
+            if (!includeCookieBanners || !isHttpOrHttpsUrl(url)) return ""
+            return cosmeticCookieCssForClassesAndIdsFallback(classes, ids)
+        }
 
-        val classesTabSeparated = encodeTabSeparatedTokens(classes)
-        val idsTabSeparated = encodeTabSeparatedTokens(ids)
-        if (classesTabSeparated.isEmpty() && idsTabSeparated.isEmpty()) return ""
+        val cleanClasses = filterNonBlankTokens(classes)
+        val cleanIds = filterNonBlankTokens(ids)
+        if (cleanClasses.isEmpty() && cleanIds.isEmpty()) return ""
 
-        return RustAdblockBridge.nativeHiddenClassIdSelectors(
-            enginePtr = handle,
+        return RustAdblockBridge.nativeCosmeticCssForClassesAndIdsWithOptions(
+            handle = handle,
             url = url,
-            classesTabSeparated = classesTabSeparated,
-            idsTabSeparated = idsTabSeparated,
-        ).orEmpty()
+            classes = cleanClasses,
+            ids = cleanIds,
+            includeCookieBanners = includeCookieBanners,
+        )
     }
 
     override fun cleanTrackingUrl(rawUrl: String): CleanedUrlResult {
@@ -275,6 +362,7 @@ class NativeAdblockController(
         val loaded = RustAdblockBridge.nativeLoadSerializedDat(handle, datBytes)
         if (loaded) {
             _filterRulesGeneration.update { it + 1L }
+            allowDecisionCache.clear()
         }
         return loaded
     }
@@ -297,6 +385,7 @@ class NativeAdblockController(
         val loaded = RustAdblockBridge.nativeLoadCustomRules(handle, rulesText, includeStarterRules)
         if (loaded) {
             _filterRulesGeneration.update { it + 1L }
+            allowDecisionCache.clear()
         }
         return loaded
     }
@@ -334,9 +423,25 @@ class NativeAdblockController(
                 cleanupLegacyCacheFiles(cacheFile, targetFile)
             }
             _filterRulesGeneration.update { it + 1L }
+            allowDecisionCache.clear()
             true
         }
     }
+
+    private fun cacheAllowDecision(cacheKey: String, expectedHandle: Long, expectedGeneration: Long) {
+        if (allowDecisionCache.size >= MAX_ALLOW_CACHE_ENTRIES) {
+            allowDecisionCache.clear()
+        }
+        if (engineHandle.get() != expectedHandle || _filterRulesGeneration.value != expectedGeneration) {
+            return
+        }
+        allowDecisionCache[cacheKey] = java.lang.Boolean.TRUE
+        if (engineHandle.get() != expectedHandle || _filterRulesGeneration.value != expectedGeneration) {
+            allowDecisionCache.clear()
+        }
+    }
+
+    internal fun allowCacheSizeForTesting(): Int = allowDecisionCache.size
 
     private fun recordBlockedSubresource() {
         val next = blockedCounter.incrementAndGet()
@@ -349,6 +454,7 @@ class NativeAdblockController(
      */
     override fun close() {
         if (closed.compareAndSet(false, true)) {
+            allowDecisionCache.clear()
             val handle = engineHandle.getAndSet(0L)
             if (handle > 0L) {
                 RustAdblockBridge.nativeDestroyEngine(handle)
@@ -357,9 +463,12 @@ class NativeAdblockController(
     }
 
     companion object {
-        const val ENGINE_CACHE_VERSION: Int = 2
+        const val ENGINE_CACHE_VERSION: Int = 3
         const val LEGACY_CACHE_FILENAME: String = "focal_adblock_engine.dat"
         const val VERSIONED_CACHE_FILENAME: String = "focal_adblock_engine_v$ENGINE_CACHE_VERSION.dat"
+
+        internal const val MAX_ALLOW_CACHE_ENTRIES: Int = 2048
+        private const val MAX_ALLOW_CACHE_URL_LENGTH: Int = 512
 
         private val VERSION_SUFFIX_REGEX = Regex("_v\\d+$", RegexOption.IGNORE_CASE)
 
@@ -506,6 +615,343 @@ class NativeAdblockController(
                 "$baseBeforeQuery?${kept.joinToString("&")}$fragmentSuffix"
             }
             return CleanedUrlResult(rebuilt, stripped)
+        }
+
+        internal fun decodeBlockDecisionV2(encodedDecision: String): BlockDecision {
+            val isImportant = encodedDecision.startsWith('1')
+            val redirectBody = if (encodedDecision.length > 2 && encodedDecision[1] == '|') {
+                encodedDecision.substring(2)
+            } else {
+                null
+            }
+            return when {
+                redirectBody != null -> BlockDecision(
+                    matched = true,
+                    important = isImportant,
+                    redirectBody = redirectBody,
+                )
+                isImportant -> BlockDecision.BLOCK_IMPORTANT
+                else -> BlockDecision.BLOCK
+            }
+        }
+
+        private fun filterNonBlankTokens(tokens: List<String>): Array<String> {
+            val out = ArrayList<String>(tokens.size)
+            for (raw in tokens) {
+                val trimmed = raw.trim()
+                if (trimmed.isNotEmpty()) out.add(trimmed)
+            }
+            return out.toTypedArray()
+        }
+
+        private fun isHttpOrHttpsUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trimStart()
+            return trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("http://", ignoreCase = true)
+        }
+
+        private fun isSupportedNetworkScheme(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trimStart()
+            return trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("wss://", ignoreCase = true) ||
+                trimmed.startsWith("ws://", ignoreCase = true)
+        }
+
+        internal fun extractHostLowercase(url: String): String {
+            val trimmed = url.trim()
+            val schemeIdx = trimmed.indexOf("://")
+            if (schemeIdx <= 0) return ""
+            val authorityStart = schemeIdx + 3
+            if (authorityStart >= trimmed.length) return ""
+
+            var authorityEnd = trimmed.length
+            for (i in authorityStart until trimmed.length) {
+                val c = trimmed[i]
+                if (c == '/' || c == '?' || c == '#') {
+                    authorityEnd = i
+                    break
+                }
+            }
+            val atIdx = trimmed.indexOf('@', authorityStart)
+            val hostStart = if (atIdx in authorityStart until authorityEnd) atIdx + 1 else authorityStart
+            if (hostStart >= authorityEnd) return ""
+
+            val hostEnd = if (trimmed[hostStart] == '[') {
+                val closeBracket = trimmed.indexOf(']', hostStart)
+                if (closeBracket in (hostStart + 1) until authorityEnd) closeBracket + 1 else authorityEnd
+            } else {
+                val colonIdx = trimmed.indexOf(':', hostStart)
+                if (colonIdx in hostStart until authorityEnd) colonIdx else authorityEnd
+            }
+            if (hostEnd <= hostStart) return ""
+            return trimmed.substring(hostStart, hostEnd).trimEnd('.').lowercase(Locale.US)
+        }
+
+        private fun extractPathLowercase(url: String): String {
+            val trimmed = url.trim()
+            val schemeIdx = trimmed.indexOf("://")
+            if (schemeIdx <= 0) return ""
+            val pathStart = trimmed.indexOf('/', schemeIdx + 3)
+            if (pathStart < 0) return "/"
+            var pathEnd = trimmed.length
+            for (i in pathStart until trimmed.length) {
+                val c = trimmed[i]
+                if (c == '?' || c == '#') {
+                    pathEnd = i
+                    break
+                }
+            }
+            return trimmed.substring(pathStart, pathEnd).lowercase(Locale.US)
+        }
+
+        private val TWO_PART_PUBLIC_SUFFIXES: Set<String> = setOf(
+            "co.uk", "org.uk", "gov.uk", "ac.uk", "com.au", "net.au", "org.au",
+            "co.jp", "ne.jp", "or.jp", "co.in", "net.in", "org.in", "com.br",
+            "co.nz", "co.za", "co.kr", "com.mx", "com.sg", "com.tr", "co.il",
+            "com.ar", "com.tw", "com.hk", "co.id", "com.my", "com.ph", "co.th",
+            "com.vn", "com.ua", "com.co", "com.pe", "com.ng", "co.ke",
+        )
+
+        private fun registrableDomain(host: String): String {
+            if (host.isEmpty()) return ""
+            val parts = host.split('.')
+            if (parts.size <= 2) return host
+            val lastTwo = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+            return if (lastTwo in TWO_PART_PUBLIC_SUFFIXES && parts.size >= 3) {
+                "${parts[parts.size - 3]}.$lastTwo"
+            } else {
+                lastTwo
+            }
+        }
+
+        private fun isThirdPartyHost(requestHost: String, sourceHost: String): Boolean {
+            if (requestHost.isEmpty() || sourceHost.isEmpty()) return false
+            if (requestHost == sourceHost) return false
+            return registrableDomain(requestHost) != registrableDomain(sourceHost)
+        }
+
+        private data class CookiePathRule(
+            val host: String,
+            val pathPrefix: String,
+            val scriptOnly: Boolean,
+        )
+
+        /** Pure-Kotlin fallback CMP third-party host set mirroring Rust `COOKIE_STARTER_RULES`. */
+        private val FALLBACK_COOKIE_THIRD_PARTY_HOSTS: Set<String> = setOf(
+            "cdn.cookielaw.org",
+            "cdn-ukwest.onetrust.com",
+            "cdn-apac.onetrust.com",
+            "cdn-emea.onetrust.com",
+            "cdn.onetrust.com",
+            "geolocation.onetrust.com",
+            "privacyportal.onetrust.com",
+            "optanon.blob.core.windows.net",
+            "cookie-cdn.cookiepro.com",
+            "cookiepro.blob.core.windows.net",
+            "consent.cookiebot.com",
+            "consentcdn.cookiebot.com",
+            "consent.cookiebot.eu",
+            "consentcdn.cookiebot.eu",
+            "sdk.privacy-center.org",
+            "api.privacy-center.org",
+            "cdn.privacy-center.org",
+            "cdn.didomi.io",
+            "cmp.quantcast.com",
+            "quantcast.mgr.consensu.org",
+            "choice.inmobi.com",
+            "cmp.inmobi.com",
+            "consent.trustarc.com",
+            "consent-pref.trustarc.com",
+            "consent-st.trustarc.com",
+            "choices.trustarc.com",
+            "choices.truste.com",
+            "cdn.privacy-mgmt.com",
+            "mms.sp-prod.net",
+            "wrapper-api.sp-prod.net",
+            "ccpa.sp-prod.net",
+            "sourcepoint.mgr.consensu.org",
+            "app.usercentrics.eu",
+            "web.cmp.usercentrics.eu",
+            "privacy-proxy.usercentrics.eu",
+            "api.usercentrics.eu",
+            "aggregator.service.usercentrics.eu",
+            "v1.api.service.cmp.usercentrics.eu",
+            "cdn-cookieyes.com",
+            "client.cookieyes.com",
+            "log.cookieyes.com",
+            "directory.cookieyes.com",
+            "cmp.osano.com",
+            "tattle.api.osano.com",
+            "cs.iubenda.com",
+            "idb.iubenda.com",
+            "global.ketchcdn.com",
+            "cdn.ketchjs.com",
+            "cc.cdn.civiccomputing.com",
+            "apikeys.civiccomputing.com",
+            "cdn.cookie-script.com",
+            "geo.cookie-script.com",
+            "report.cookie-script.com",
+            "static.axept.io",
+            "client.axept.io",
+            "api.axept.io",
+            "consentmanager.net",
+            "cdn.consentmanager.net",
+            "delivery.consentmanager.net",
+            "consentmanager.mgr.consensu.org",
+            "fundingchoicesmessages.google.com",
+            "fundingchoices.google.com",
+            "cdn.cookiefirst.com",
+            "consent.cookiefirst.com",
+            "consent.trustcommander.net",
+            "cdn.trustcommander.net",
+            "cmp.uniconsent.com",
+            "consent.cookiehub.net",
+        )
+
+        private val FALLBACK_COOKIE_SCRIPT_ONLY_HOSTS: Set<String> = setOf(
+            "cdn.complianz.io",
+            "cdn.borlabs.io",
+        )
+
+        private val FALLBACK_COOKIE_PATH_RULES: List<CookiePathRule> = listOf(
+            CookiePathRule("cdn.iubenda.com", "/cs/", scriptOnly = false),
+            CookiePathRule("app.termly.io", "/embed.min.js", scriptOnly = true),
+            CookiePathRule("app.termly.io", "/resource-blocker/", scriptOnly = true),
+            CookiePathRule("transcend-cdn.com", "/cm/", scriptOnly = false),
+            CookiePathRule("cdn.transcend.io", "/cm/", scriptOnly = false),
+            CookiePathRule("cdn.kiprotect.com", "/klaro/", scriptOnly = true),
+            CookiePathRule("cdn.jsdelivr.net", "/npm/klaro", scriptOnly = true),
+            CookiePathRule("unpkg.com", "/klaro", scriptOnly = true),
+            CookiePathRule("complianz.io", "/wp-content/plugins/complianz-gdpr/", scriptOnly = true),
+            CookiePathRule("tarteaucitron.io", "/load.js", scriptOnly = true),
+            CookiePathRule("cdn.jsdelivr.net", "/npm/tarteaucitronjs", scriptOnly = true),
+            CookiePathRule("cdnjs.cloudflare.com", "/ajax/libs/tarteaucitronjs/", scriptOnly = true),
+            CookiePathRule("cdn.jsdelivr.net", "/npm/cookieconsent", scriptOnly = true),
+            CookiePathRule("cdnjs.cloudflare.com", "/ajax/libs/cookieconsent/", scriptOnly = true),
+            CookiePathRule("cdnjs.cloudflare.com", "/ajax/libs/cookieconsent2/", scriptOnly = true),
+        )
+
+        private fun matchesHostOrSubdomain(host: String, candidates: Set<String>): Boolean {
+            if (host in candidates) return true
+            var dotIdx = host.indexOf('.')
+            while (dotIdx >= 0 && dotIdx + 1 < host.length) {
+                if (host.substring(dotIdx + 1) in candidates) return true
+                dotIdx = host.indexOf('.', dotIdx + 1)
+            }
+            return false
+        }
+
+        private fun matchesPathPrefixWithBoundary(path: String, prefix: String): Boolean {
+            if (!path.startsWith(prefix)) return false
+            if (prefix.endsWith('/') || prefix.endsWith(".js") || path.length == prefix.length) return true
+            val next = path[prefix.length]
+            return next == '/' || next == '@'
+        }
+
+        internal fun matchesCookieCmpFallback(
+            requestUrl: String,
+            sourceUrl: String,
+            resourceTypeCode: Int,
+        ): Boolean {
+            if (!isSupportedNetworkScheme(requestUrl)) return false
+            val requestHost = extractHostLowercase(requestUrl)
+            val sourceHost = extractHostLowercase(sourceUrl)
+            if (!isThirdPartyHost(requestHost, sourceHost)) return false
+
+            if (matchesHostOrSubdomain(requestHost, FALLBACK_COOKIE_THIRD_PARTY_HOSTS)) {
+                return true
+            }
+            if (resourceTypeCode == RustAdblockBridge.RESOURCE_TYPE_SCRIPT &&
+                matchesHostOrSubdomain(requestHost, FALLBACK_COOKIE_SCRIPT_ONLY_HOSTS)
+            ) {
+                return true
+            }
+            val path = extractPathLowercase(requestUrl)
+            for (rule in FALLBACK_COOKIE_PATH_RULES) {
+                if (rule.scriptOnly && resourceTypeCode != RustAdblockBridge.RESOURCE_TYPE_SCRIPT) {
+                    continue
+                }
+                if ((requestHost == rule.host || requestHost.endsWith(".${rule.host}")) &&
+                    matchesPathPrefixWithBoundary(path, rule.pathPrefix)
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private val FALLBACK_COOKIE_IDS: Set<String> = linkedSetOf(
+            "onetrust-consent-sdk",
+            "onetrust-banner-sdk",
+            "onetrust-pc-sdk",
+            "CybotCookiebotDialog",
+            "CybotCookiebotDialogBodyUnderlay",
+            "didomi-host",
+            "didomi-popup",
+            "didomi-notice",
+            "truste-consent-track",
+            "consent_blackbar",
+            "usercentrics-root",
+            "cmplz-cookiebanner-container",
+            "klaro",
+            "iubenda-cs-banner",
+            "cookie-law-info-bar",
+            "cookiescript_injected",
+            "cookiescript_injected_wrapper",
+            "BorlabsCookieBox",
+            "axeptio_overlay",
+            "tarteaucitronRoot",
+            "tarteaucitronAlertBig",
+            "cmpwrapper",
+            "cmpbox",
+            "ccc-notify",
+            "moove_gdpr_cookie_info_bar",
+        )
+
+        private val FALLBACK_COOKIE_CLASSES: Set<String> = linkedSetOf(
+            "onetrust-pc-dark-filter",
+            "didomi-popup-backdrop",
+            "qc-cmp2-container",
+            "qc-cmp2-ui",
+            "truste_overlay",
+            "truste_box_overlay",
+            "cky-consent-container",
+            "cky-overlay",
+            "cmplz-cookiebanner",
+            "cmplz-overlay",
+            "osano-cm-window",
+            "osano-cm-dialog",
+            "fc-consent-root",
+            "fc-dialog-overlay",
+            "cc-window",
+        )
+
+        private val FALLBACK_COOKIE_COSMETIC_CSS: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            buildList(FALLBACK_COOKIE_IDS.size + FALLBACK_COOKIE_CLASSES.size) {
+                for (id in FALLBACK_COOKIE_IDS) add("#$id { display: none !important; }")
+                for (cls in FALLBACK_COOKIE_CLASSES) add(".$cls { display: none !important; }")
+            }.joinToString("\n")
+        }
+
+        private fun cosmeticCookieCssForClassesAndIdsFallback(
+            classes: List<String>,
+            ids: List<String>,
+        ): String {
+            val matched = LinkedHashSet<String>()
+            for (raw in classes) {
+                val token = raw.trim()
+                if (token.isNotEmpty() && token in FALLBACK_COOKIE_CLASSES) {
+                    matched.add(".$token { display: none !important; }")
+                }
+            }
+            for (raw in ids) {
+                val token = raw.trim()
+                if (token.isNotEmpty() && token in FALLBACK_COOKIE_IDS) {
+                    matched.add("#$token { display: none !important; }")
+                }
+            }
+            return if (matched.isEmpty()) "" else matched.joinToString("\n")
         }
     }
 }

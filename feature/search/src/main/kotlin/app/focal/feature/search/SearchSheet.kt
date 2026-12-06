@@ -121,6 +121,18 @@ val DefaultSearchSquirclePins: ImmutableList<QuickSquirclePin> = persistentListO
     QuickSquirclePin("pin-rd", "RD", "Reddit", "https://www.reddit.com"),
 )
 
+private val DefaultBuiltInSiteDetector: DoubleSpaceSiteDetector by lazy(LazyThreadSafetyMode.NONE) {
+    DoubleSpaceSiteDetector()
+}
+
+private val DefaultPinnedSiteDetector: DoubleSpaceSiteDetector by lazy(LazyThreadSafetyMode.NONE) {
+    DoubleSpaceSiteDetector().apply {
+        for (pinEngine in DoubleSpaceSiteDetector.enginesFromPins(DefaultSearchSquirclePins)) {
+            registerShortcut(pinEngine, overwrite = false)
+        }
+    }
+}
+
 /**
  * Screen 02 · Concentric Smoked Glass Search Sheet anchored cleanly above `WindowInsets.ime`.
  *
@@ -157,10 +169,16 @@ fun SearchSheet(
     val typography = FocalTheme.typography
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
-    val detector = remember(pins) {
-        DoubleSpaceSiteDetector().apply {
-            for (pinEngine in DoubleSpaceSiteDetector.enginesFromPins(pins)) {
-                registerShortcut(pinEngine, overwrite = false)
+    val detectorLazy = remember(pins) {
+        lazy(LazyThreadSafetyMode.NONE) {
+            when {
+                pins.isEmpty() -> DefaultBuiltInSiteDetector.also { it.resetPendingSpace() }
+                pins == DefaultSearchSquirclePins -> DefaultPinnedSiteDetector.also { it.resetPendingSpace() }
+                else -> DoubleSpaceSiteDetector().apply {
+                    for (pinEngine in DoubleSpaceSiteDetector.enginesFromPins(pins)) {
+                        registerShortcut(pinEngine, overwrite = false)
+                    }
+                }
             }
         }
     }
@@ -245,7 +263,7 @@ fun SearchSheet(
     val submitCurrentQuery: () -> Unit = {
         val rawQuery = textFieldValue.text
         val trimmed = rawQuery.trim()
-        val resolved = detector.resolveDestinationUrl(
+        val resolved = detectorLazy.value.resolveDestinationUrl(
             rawQuery = rawQuery,
             activeSite = activeSite,
             defaultSearchUrlTemplate = PLAIN_SEARCH_SENTINEL,
@@ -792,7 +810,7 @@ fun SearchSheet(
                                 if (nextFieldValue.text != textFieldValue.text && showSearchEnginePicker) {
                                     showSearchEnginePicker = false
                                 }
-                                val transition = detector.onQueryChanged(
+                                val transition = detectorLazy.value.onQueryChanged(
                                     previousQuery = textFieldValue.text,
                                     newQuery = nextFieldValue.text,
                                     currentSite = activeSite,
@@ -844,7 +862,7 @@ fun SearchSheet(
                                         keyEvent.type == KeyEventType.KeyDown &&
                                         keyEvent.key == Key.Backspace
                                     ) {
-                                        val unwrap = detector.onBackspacePressed(
+                                        val unwrap = detectorLazy.value.onBackspacePressed(
                                             currentQuery = textFieldValue.text,
                                             currentSite = activeSite,
                                         )

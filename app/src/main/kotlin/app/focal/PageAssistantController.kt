@@ -52,11 +52,14 @@ class PageAssistantController(
     private val cloudAssistant: CloudPageAssistant,
     private val connectionManager: CloudAiConnectionManager,
     private val settingsStore: CloudAiSettingsStore,
+    deferInitialSettingsLoad: Boolean = false,
 ) {
     private val _uiState = MutableStateFlow(PageAssistantUiState())
     val uiState: StateFlow<PageAssistantUiState> = _uiState.asStateFlow()
 
-    private val _settingsUiState = MutableStateFlow(buildSettingsUiState())
+    private val _settingsUiState = MutableStateFlow(
+        if (deferInitialSettingsLoad) AiSettingsUiState() else buildSettingsUiState(),
+    )
     val settingsUiState: StateFlow<AiSettingsUiState> = _settingsUiState.asStateFlow()
 
     private var activeJob: Job? = null

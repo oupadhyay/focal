@@ -87,6 +87,7 @@ import app.focal.engine.webview.WebViewSession
 import kotlinx.coroutines.launch
 import java.net.URI
 import java.net.URLDecoder
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /**
@@ -122,6 +123,7 @@ fun LinkPeekSheet(
     peekSession: EngineSession? = null,
     onPromoteSession: ((session: EngineSession, openInBackground: Boolean) -> Unit)? = null,
     wasDeAmped: Boolean = false,
+    blockCookieBanners: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val normalizedRawUrl = rawUrl.trim()
@@ -212,6 +214,7 @@ fun LinkPeekSheet(
                     peekSession = peekSession,
                     isPromoted = wasPromoted,
                     wasDeAmped = wasDeAmped,
+                    blockCookieBanners = blockCookieBanners,
                     onDismiss = onDismiss,
                 )
             }
@@ -535,6 +538,7 @@ private fun LiveLinkPeekContent(
     peekSession: EngineSession? = null,
     isPromoted: Boolean = false,
     wasDeAmped: Boolean = false,
+    blockCookieBanners: Boolean = true,
     onDismiss: () -> Unit,
 ) {
     val colors = FocalTheme.colors
@@ -799,6 +803,7 @@ private fun LiveLinkPeekContent(
                             cleanUrl = cleanedResult.cleanUrl,
                             adblockController = adblockController,
                             gpcEnabled = gpcEnabled,
+                            blockCookieBanners = blockCookieBanners,
                             onRenderProcessGone = onDismiss,
                             modifier = previewModifier,
                         )
@@ -875,11 +880,14 @@ private fun LinkPeekWebPreview(
     cleanUrl: String,
     adblockController: AdblockController,
     gpcEnabled: Boolean,
+    blockCookieBanners: Boolean,
     onRenderProcessGone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val latestOnRenderProcessGone = rememberUpdatedState(onRenderProcessGone)
+    val blockCookieBannersRef = remember { AtomicBoolean(blockCookieBanners) }
+    blockCookieBannersRef.set(blockCookieBanners)
 
     val previewHolder = remember(cleanUrl, gpcEnabled) {
         var boundPeekProfile = false
@@ -954,6 +962,7 @@ private fun LinkPeekWebPreview(
                         requestUrl = reqUri.toString(),
                         sourceUrl = cleanUrl,
                         resourceType = inferPeekAdblockResourceType(req),
+                        includeCookieBanners = blockCookieBannersRef.get(),
                     )
                     return AdblockWebResponses.toWebResourceResponse(decision)
                 }
@@ -1043,7 +1052,7 @@ private fun inferPeekAdblockResourceType(request: WebResourceRequest): String {
         "style" -> return "stylesheet"
         "image" -> return "image"
         "font" -> return "font"
-        "iframe", "frame", "fencedframe", "embed", "object" -> return "sub_frame"
+        "iframe", "frame", "fencedframe", "embed", "object" -> return "subdocument"
         "audio", "video", "track" -> return "media"
         "document" -> return "main_frame"
         "empty" -> return "xmlhttprequest"

@@ -178,24 +178,31 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
-        if (savedInstanceState == null) {
-            pendingExternalUri = FocalExternalIntentAndDownloadMath.extractLaunchUrl(
+        val initialLaunchUrl = if (savedInstanceState == null) {
+            FocalExternalIntentAndDownloadMath.extractLaunchUrl(
                 action = intent?.action,
                 dataString = intent?.dataString,
                 sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT),
             )
+        } else {
+            null
+        }
+        if (savedInstanceState == null) {
+            pendingExternalUri = initialLaunchUrl
             pendingLaunchMode = intent?.getStringExtra(FocalQuickLaunchWidget.EXTRA_LAUNCH_MODE)
         }
         isInPipModeState = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         val focalApp = application as FocalApplication
-        focalApp.ensureInteractiveServicesStarted()
+        val immediateAdblock = initialLaunchUrl != null &&
+            !initialLaunchUrl.trim().startsWith("focal-pair://", ignoreCase = true)
+        focalApp.ensureInteractiveServicesStarted(immediateAdblock = immediateAdblock)
 
         setContent {
             FocalRootCoordinator(
                 activity = this,
                 sessionVm = sessionVm,
                 adblockController = focalApp.adblockController,
-                adblockFilterListManager = focalApp.adblockFilterListManager,
+                adblockFilterListManagerProvider = { focalApp.adblockFilterListManager },
                 database = focalApp.database,
                 localSummarizer = focalApp.localSummarizer,
                 cloudAiStore = focalApp.cloudAiStore,
@@ -267,11 +274,24 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingExternalUri = FocalExternalIntentAndDownloadMath.extractLaunchUrl(
+        val launchUrl = FocalExternalIntentAndDownloadMath.extractLaunchUrl(
             action = intent.action,
             dataString = intent.dataString,
             sharedText = intent.getStringExtra(Intent.EXTRA_TEXT),
         )
+        if (launchUrl != null && !launchUrl.trim().startsWith("focal-pair://", ignoreCase = true)) {
+            // Start navigation synchronously on the pooled WebView before onResume() with zero Compose frame hop
+            pendingExternalUri = null
+            sessionVm.openUrlInTab(
+                url = launchUrl,
+                privateMode = false,
+                openInBackground = false,
+                forceNewTab = true,
+                skipOutgoingPreviewCapture = true,
+            )
+        } else {
+            pendingExternalUri = launchUrl
+        }
         pendingLaunchMode = intent.getStringExtra(FocalQuickLaunchWidget.EXTRA_LAUNCH_MODE)
     }
 
@@ -302,7 +322,7 @@ private fun FocalRootCoordinator(
     activity: ComponentActivity,
     sessionVm: BrowserSessionViewModel,
     adblockController: AdblockController,
-    adblockFilterListManager: AdblockFilterListManager,
+    adblockFilterListManagerProvider: () -> AdblockFilterListManager,
     database: FocalDatabase,
     localSummarizer: LocalSummarizer,
     cloudAiStore: CloudAiSettingsStore,
@@ -427,10 +447,10 @@ private fun FocalRootCoordinator(
         activeSession?.state?.collectAsStateWithLifecycle()?.value
     }
 
-    // Global browser settings (default search engine, GPC, biometric private lock, full scroll-hide)
+    // Global browser settings (reuse ViewModel snapshot to avoid duplicate SharedPreferences reads on Frame 1)
     val settingsStore = remember(context) { FocalSettingsStore(context) }
-    var browserSettings by remember(settingsStore) {
-        mutableStateOf(settingsStore.read())
+    var browserSettings by remember(sessionVm) {
+        mutableStateOf(sessionVm.initialBrowserSettings)
     }
     val updateBrowserSettings: (FocalBrowserSettings) -> Unit = { updated ->
         browserSettings = updated
@@ -448,8 +468,11 @@ private fun FocalRootCoordinator(
     LaunchedEffect(browserSettings.passkeysEnabled) {
         sessionVm.setPasskeysEnabled(browserSettings.passkeysEnabled)
     }
+    LaunchedEffect(browserSettings.blockCookieBanners) {
+        sessionVm.setBlockCookieBanners(browserSettings.blockCookieBanners)
+    }
 
-    // Live system DownloadManager progress & completion monitor (zero idle battery drain)
+    // Live system DownloadManager progress & completion monitor (deferred past Frame 1; zero idle battery drain)
     val downloadProgressMonitor = remember(context, database, scope) {
         DownloadProgressMonitor(
             context = context,
@@ -458,8 +481,11 @@ private fun FocalRootCoordinator(
         )
     }
     val activeHttpDownloadJobs = remember { ConcurrentHashMap<String, Job>() }
-    DisposableEffect(downloadProgressMonitor) {
+    LaunchedEffect(downloadProgressMonitor) {
+        delay(1_000L)
         downloadProgressMonitor.start()
+    }
+    DisposableEffect(downloadProgressMonitor) {
         onDispose {
             downloadProgressMonitor.stop()
             for ((_, job) in activeHttpDownloadJobs) {
@@ -469,62 +495,83 @@ private fun FocalRootCoordinator(
         }
     }
 
-    // Community & custom Adblock Filter Lists state + Passkeys/WebAuthn diagnostics
-    val adblockFilterListsState by adblockFilterListManager.state.collectAsStateWithLifecycle()
+    // Community & custom Adblock Filter Lists state + Passkeys/WebAuthn diagnostics (strictly gated on GlobalSettings)
+    val isGlobalSettingsOpen = overlaySheet == ActiveOverlaySheet.GlobalSettings
     var filterListStatusMessage by remember { mutableStateOf<String?>(null) }
     var syncStatusMessage by remember { mutableStateOf<String?>(null) }
-    val adblockFiltersUiState = remember(adblockFilterListsState, filterListStatusMessage) {
-        AdblockFiltersUiState(
-            lists = adblockFilterListsState.lists.map { entry ->
-                AdblockFilterListUiItem(
-                    id = entry.id,
-                    name = entry.name,
-                    url = entry.url,
-                    isBuiltIn = entry.isBuiltIn,
-                    enabled = entry.isEnabled,
-                    ruleCount = entry.ruleCount,
-                    lastUpdatedEpochMs = entry.lastUpdatedEpochMs,
-                    lastError = entry.lastError,
-                )
-            },
-            totalActiveRules = adblockFilterListsState.totalCustomRuleCount,
-            isRefreshing = adblockFilterListsState.isUpdating,
-            statusMessage = filterListStatusMessage ?: adblockFilterListsState.lastError,
+    val adblockFiltersUiState = if (isGlobalSettingsOpen) {
+        val filterListManager = remember(adblockFilterListManagerProvider) { adblockFilterListManagerProvider() }
+        val adblockFilterListsState by filterListManager.state.collectAsStateWithLifecycle()
+        remember(adblockFilterListsState, filterListStatusMessage) {
+            AdblockFiltersUiState(
+                lists = adblockFilterListsState.lists.map { entry ->
+                    AdblockFilterListUiItem(
+                        id = entry.id,
+                        name = entry.name,
+                        url = entry.url,
+                        isBuiltIn = entry.isBuiltIn,
+                        enabled = entry.isEnabled,
+                        ruleCount = entry.ruleCount,
+                        lastUpdatedEpochMs = entry.lastUpdatedEpochMs,
+                        lastError = entry.lastError,
+                    )
+                },
+                totalActiveRules = adblockFilterListsState.totalCustomRuleCount,
+                isRefreshing = adblockFilterListsState.isUpdating,
+                statusMessage = filterListStatusMessage ?: adblockFilterListsState.lastError,
+            )
+        }
+    } else {
+        AdblockFiltersUiState()
+    }
+    var passkeyStatusUiInfo by remember {
+        mutableStateOf(
+            PasskeyStatusUiInfo(
+                androidApiLevel = Build.VERSION.SDK_INT,
+                isAndroid14OrHigher = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+                isActiveForRegularTabs = browserSettings.passkeysEnabled,
+                hasSetOriginPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE,
+                summaryLabel = if (browserSettings.passkeysEnabled) "Checking…" else "Disabled",
+                detailLabel = if (browserSettings.passkeysEnabled) {
+                    "Inspecting Credential Manager & WebView WebAuthn support…"
+                } else {
+                    "Passkeys disabled in Focal Privacy & Security settings"
+                },
+            ),
         )
     }
-    val passkeyStatusUiInfo = remember(
-        context,
-        browserSettings.passkeysEnabled,
-        overlaySheet == ActiveOverlaySheet.GlobalSettings,
-    ) {
-        val snap = PasskeySupportHelper.inspectDiagnostics(
-            context = context,
-            passkeysEnabled = browserSettings.passkeysEnabled,
-        )
-        val detail = buildString {
-            append(if (snap.webViewSupportsWebAuthentication) "WebView WebAuthn supported" else "Update Android System WebView for WebAuthn")
-            append(" · ")
-            append(if (snap.supportsThirdPartyCredentialProviders) "Android 14+ providers enabled" else "API ${snap.apiLevel} Credential Manager")
-            append(" · ")
-            append(if (snap.autofillServiceEnabled) "Autofill active" else "No autofill provider selected")
+    LaunchedEffect(isGlobalSettingsOpen, browserSettings.passkeysEnabled) {
+        if (!isGlobalSettingsOpen) return@LaunchedEffect
+        passkeyStatusUiInfo = withContext(Dispatchers.IO) {
+            val snap = PasskeySupportHelper.inspectDiagnostics(
+                context = context,
+                passkeysEnabled = browserSettings.passkeysEnabled,
+            )
+            val detail = buildString {
+                append(if (snap.webViewSupportsWebAuthentication) "WebView WebAuthn supported" else "Update Android System WebView for WebAuthn")
+                append(" · ")
+                append(if (snap.supportsThirdPartyCredentialProviders) "Android 14+ providers enabled" else "API ${snap.apiLevel} Credential Manager")
+                append(" · ")
+                append(if (snap.autofillServiceEnabled) "Autofill active" else "No autofill provider selected")
+            }
+            PasskeyStatusUiInfo(
+                androidApiLevel = snap.apiLevel,
+                isAndroid14OrHigher = snap.supportsThirdPartyCredentialProviders,
+                webViewWebAuthnSupported = snap.webViewSupportsWebAuthentication,
+                isActiveForRegularTabs = browserSettings.passkeysEnabled && snap.webViewSupportsWebAuthentication,
+                hasSetOriginPermission = snap.supportsThirdPartyCredentialProviders,
+                autofillEnabled = snap.autofillServiceEnabled,
+                summaryLabel = snap.effectiveWebAuthnModeLabel,
+                detailLabel = detail,
+            )
         }
-        PasskeyStatusUiInfo(
-            androidApiLevel = snap.apiLevel,
-            isAndroid14OrHigher = snap.supportsThirdPartyCredentialProviders,
-            webViewWebAuthnSupported = snap.webViewSupportsWebAuthentication,
-            isActiveForRegularTabs = browserSettings.passkeysEnabled && snap.webViewSupportsWebAuthentication,
-            hasSetOriginPermission = snap.supportsThirdPartyCredentialProviders,
-            autofillEnabled = snap.autofillServiceEnabled,
-            summaryLabel = snap.effectiveWebAuthnModeLabel,
-            detailLabel = detail,
-        )
     }
 
     // ViewModel-hosted in-app updater state (survives Activity recreation & unknown-sources permission flow, P1-5)
     val updateCheckStore = remember(context) { FocalUpdateCheckStore(context) }
     val updateBannerState by sessionVm.updateBannerState.collectAsStateWithLifecycle()
     var dismissedUpdatePillTag by remember(updateCheckStore) {
-        mutableStateOf(updateCheckStore.readDismissedTag())
+        mutableStateOf<String?>(null)
     }
 
     val installPermissionLauncher = rememberLauncherForActivityResult(
@@ -573,11 +620,29 @@ private fun FocalRootCoordinator(
         }
     }
 
+    // Hydrate dismissed update tag lazily only when an update banner actually activates
+    LaunchedEffect(updateBannerState) {
+        if (
+            dismissedUpdatePillTag == null &&
+            (updateBannerState is app.focal.feature.reader.UpdateBannerState.Available ||
+                updateBannerState is app.focal.feature.reader.UpdateBannerState.PermissionRequired)
+        ) {
+            dismissedUpdatePillTag = withContext(Dispatchers.IO) {
+                updateCheckStore.readDismissedTag()
+            }
+        }
+    }
+
     // Quiet daily auto-check: strictly deferred past cold launch & disabled inside Private Aperture ◎
     LaunchedEffect(browserSettings.autoCheckUpdatesEnabled, isPrivateAperture) {
         if (!browserSettings.autoCheckUpdatesEnabled || isPrivateAperture) return@LaunchedEffect
         delay(8_000L)
         if (!browserSettings.autoCheckUpdatesEnabled || isPrivateAperture) return@LaunchedEffect
+        if (dismissedUpdatePillTag == null) {
+            dismissedUpdatePillTag = withContext(Dispatchers.IO) {
+                updateCheckStore.readDismissedTag()
+            }
+        }
         sessionVm.runAutoUpdateCheckIfDue(
             context = context,
             updateCheckStore = updateCheckStore,
@@ -889,6 +954,7 @@ private fun FocalRootCoordinator(
             cloudAssistant = cloudPageAssistant,
             connectionManager = cloudAiConnectionManager,
             settingsStore = cloudAiStore,
+            deferInitialSettingsLoad = true,
         )
     }
     val assistantUiState by assistantController.uiState.collectAsStateWithLifecycle()
@@ -965,6 +1031,7 @@ private fun FocalRootCoordinator(
                 privateMode = false,
                 openInBackground = false,
                 forceNewTab = true,
+                skipOutgoingPreviewCapture = true,
             )
         }
     }
@@ -1245,25 +1312,23 @@ private fun FocalRootCoordinator(
     }
 
     var settleSampleJob by remember { mutableStateOf<Job?>(null) }
-    val scheduleSettledGlassSamples: (LongArray) -> Unit = { delaysMs ->
+    val scheduleSettledGlassSample: (Long) -> Unit = { delayMs ->
         settleSampleJob?.cancel()
         settleSampleJob = scope.launch {
-            for (waitMs in delaysMs) {
-                if (waitMs > 0L) delay(waitMs)
-                if (!latestHasLoadedWebUrl || latestHasActiveLoadError) {
-                    adaptiveGlass.resetToDarkOled()
-                    return@launch
-                }
-                if (latestOverlaySheet == ActiveOverlaySheet.None && !latestIsInPip) {
-                    computeCleanWebSampleRect()?.let { rect ->
-                        adaptiveGlass.onNavigationCommitted(activity.window, rect)
-                    }
+            if (delayMs > 0L) delay(delayMs)
+            if (!latestHasLoadedWebUrl || latestHasActiveLoadError) {
+                adaptiveGlass.resetToDarkOled()
+                return@launch
+            }
+            if (latestOverlaySheet == ActiveOverlaySheet.None && !latestIsInPip) {
+                computeCleanWebSampleRect()?.let { rect ->
+                    adaptiveGlass.onNavigationCommitted(activity.window, rect)
                 }
             }
         }
     }
 
-    // Re-sample when switching tabs, closing modal scrim overlays, toggling dark web pages,
+    // Re-sample when switching to a settled tab, closing modal scrim overlays, toggling dark web pages,
     // clearing network error overlays, or returning to the pure-dark Calm Launch Canvas.
     LaunchedEffect(
         selectedTabId,
@@ -1275,8 +1340,12 @@ private fun FocalRootCoordinator(
         if (!hasLoadedWebUrl || hasActiveLoadError) {
             settleSampleJob?.cancel()
             adaptiveGlass.resetToDarkOled()
-        } else if (overlaySheet == ActiveOverlaySheet.None && !isInPictureInPictureMode) {
-            scheduleSettledGlassSamples(longArrayOf(220L))
+        } else if (
+            overlaySheet == ActiveOverlaySheet.None &&
+            !isInPictureInPictureMode &&
+            activeSessionState?.isLoading != true
+        ) {
+            scheduleSettledGlassSample(260L)
         }
     }
 
@@ -1415,8 +1484,8 @@ private fun FocalRootCoordinator(
                 is EngineSessionEvent.NavigationCommitted -> {
                     isWebViewTouchScrolling = false
                     revealBottomBarSmoothly()
-                    // Single post-paint sample past WebView's transient white blank-canvas flash
-                    scheduleSettledGlassSamples(longArrayOf(220L))
+                    // Debounced post-paint sample past WebView's transient blank canvas
+                    scheduleSettledGlassSample(260L)
                 }
                 is EngineSessionEvent.PageLoaded -> {
                     sessionVm.recordHistoryVisit(
@@ -1424,17 +1493,8 @@ private fun FocalRootCoordinator(
                         title = session.state.value.title,
                         isPrivate = session.isPrivate,
                     )
-                    // Single settled re-sample after DOM/CSS/SPA hydration
-                    scheduleSettledGlassSamples(longArrayOf(250L))
-                    val loadedTabId = sessionVm.selectedTabId.value
-                    if (loadedTabId != null) {
-                        scope.launch {
-                            delay(280L)
-                            if (sessionVm.selectedTabId.value == loadedTabId && latestOverlaySheet == ActiveOverlaySheet.None) {
-                                sessionVm.capturePreviewForTabIfStale(loadedTabId)
-                            }
-                        }
-                    }
+                    // Coalesced settled re-sample after DOM/CSS/SPA hydration (cancels any pending NavigationCommitted sample)
+                    scheduleSettledGlassSample(260L)
                 }
                 is EngineSessionEvent.MainFrameLoadFailed -> {
                     settleSampleJob?.cancel()
@@ -2643,12 +2703,12 @@ private fun FocalRootCoordinator(
                             onToggleFilterList = { listId, enabled ->
                                 filterListStatusMessage = null
                                 scope.launch {
-                                    adblockFilterListManager.setListEnabled(listId, enabled)
+                                    adblockFilterListManagerProvider().setListEnabled(listId, enabled)
                                 }
                             },
                             onAddCustomFilterList = { name, url ->
                                 scope.launch {
-                                    val added = adblockFilterListManager.addCustomList(name, url)
+                                    val added = adblockFilterListManagerProvider().addCustomList(name, url)
                                     filterListStatusMessage = added.fold(
                                         onSuccess = { "Added ${it.name} — tap Update Lists to download" },
                                         onFailure = { it.message ?: "Could not add filter list" },
@@ -2658,13 +2718,13 @@ private fun FocalRootCoordinator(
                             onRemoveCustomFilterList = { listId ->
                                 filterListStatusMessage = null
                                 scope.launch {
-                                    adblockFilterListManager.removeCustomList(listId)
+                                    adblockFilterListManagerProvider().removeCustomList(listId)
                                 }
                             },
                             onRefreshFilterLists = {
                                 filterListStatusMessage = null
                                 scope.launch {
-                                    val summary = adblockFilterListManager.refreshEnabledLists()
+                                    val summary = adblockFilterListManagerProvider().refreshEnabledLists()
                                     filterListStatusMessage = when {
                                         summary.failedCount > 0 && summary.updatedCount == 0 ->
                                             summary.firstError ?: "Failed to update filter lists"

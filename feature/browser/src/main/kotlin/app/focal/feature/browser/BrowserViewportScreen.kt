@@ -674,25 +674,40 @@ private fun CalmOpticalLaunchCanvas(
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
-    val baseColorState = rememberUpdatedState(colors.canvasBackground)
-    val bloomColorState = rememberUpdatedState(
-        if (colors.isDarkGlass || isPrivateAperture) {
-            Color.White.copy(alpha = 0.042f)
-        } else {
-            Color.Black.copy(alpha = 0.032f)
-        },
-    )
+    val isFullyDimmed by remember(overlayDimProgressState) {
+        derivedStateOf { overlayDimProgressState.value >= 0.99f }
+    }
     val showContinuityChip by remember(overlayDimProgressState) {
         derivedStateOf { overlayDimProgressState.value < 0.5f }
+    }
+    val showApertureEmblem by remember(overlayDimProgressState) {
+        derivedStateOf {
+            val markAlpha = (1f - overlayDimProgressState.value * 1.4f).coerceIn(0f, 1f)
+            markAlpha > 0.001f
+        }
+    }
+
+    val backgroundModifier = if (isFullyDimmed) {
+        Modifier.background(colors.canvasBackground)
+    } else {
+        val baseColorState = rememberUpdatedState(colors.canvasBackground)
+        val bloomColorState = rememberUpdatedState(
+            if (colors.isDarkGlass || isPrivateAperture) {
+                Color.White.copy(alpha = 0.042f)
+            } else {
+                Color.Black.copy(alpha = 0.032f)
+            },
+        )
+        Modifier.opticalVignetteBackground(
+            baseColorState = baseColorState,
+            bloomColorState = bloomColorState,
+        )
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .opticalVignetteBackground(
-                baseColorState = baseColorState,
-                bloomColorState = bloomColorState,
-            )
+            .then(backgroundModifier)
             .clickable(
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                 indication = null,
@@ -730,47 +745,49 @@ private fun CalmOpticalLaunchCanvas(
             }
         }
 
-        // Upper-Optical Serene Aperture Emblem (recedes completely when sheets open)
-        Column(
-            modifier = Modifier
-                .align(BiasAlignment(horizontalBias = 0f, verticalBias = -0.22f))
-                .graphicsLayer {
-                    val dimProgress = overlayDimProgressState.value
-                    val markAlpha = (1f - dimProgress * 1.4f).coerceIn(0f, 1f)
-                    alpha = markAlpha
-                    scaleX = 1f - dimProgress * 0.06f
-                    scaleY = 1f - dimProgress * 0.06f
-                }
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
+        // Upper-Optical Serene Aperture Emblem (recedes completely and skips composition when dimmed behind sheets)
+        if (showApertureEmblem) {
+            Column(
                 modifier = Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .background(colors.surfacePillSubtle),
-                contentAlignment = Alignment.Center,
+                    .align(BiasAlignment(horizontalBias = 0f, verticalBias = -0.22f))
+                    .graphicsLayer {
+                        val dimProgress = overlayDimProgressState.value
+                        val markAlpha = (1f - dimProgress * 1.4f).coerceIn(0f, 1f)
+                        alpha = markAlpha
+                        scaleX = 1f - dimProgress * 0.06f
+                        scaleY = 1f - dimProgress * 0.06f
+                    }
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(
-                    imageVector = FocalGlyphs.Aperture,
-                    contentDescription = null,
-                    tint = colors.inkPrimary.copy(alpha = 0.85f),
-                    modifier = Modifier.size(24.dp),
-                )
-            }
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfacePillSubtle),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = FocalGlyphs.Aperture,
+                        contentDescription = null,
+                        tint = colors.inkPrimary.copy(alpha = 0.85f),
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
 
-            Text(
-                text = if (isPrivateAperture) "Private Aperture" else "Focal",
-                style = typography.sheetTitle,
-                color = colors.inkPrimary.copy(alpha = 0.88f),
-            )
-            if (isPrivateAperture) {
                 Text(
-                    text = "Zero history · Ephemeral memory",
-                    style = typography.captionMetadata,
-                    color = colors.inkSecondary,
+                    text = if (isPrivateAperture) "Private Aperture" else "Focal",
+                    style = typography.sheetTitle,
+                    color = colors.inkPrimary.copy(alpha = 0.88f),
                 )
+                if (isPrivateAperture) {
+                    Text(
+                        text = "Zero history · Ephemeral memory",
+                        style = typography.captionMetadata,
+                        color = colors.inkSecondary,
+                    )
+                }
             }
         }
     }

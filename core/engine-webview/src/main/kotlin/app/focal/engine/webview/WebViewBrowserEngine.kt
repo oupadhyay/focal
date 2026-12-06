@@ -1,10 +1,13 @@
 package app.focal.engine.webview
 
 import android.annotation.SuppressLint
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.LruCache
 import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewFeature
 import app.focal.adblock.AdblockController
 import app.focal.engine.api.BrowserEngine
@@ -30,9 +33,17 @@ class WebViewBrowserEngine(
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val warmPool = WarmWebViewPool(appContext, targetPoolSize = 1)
     private val activeSessions = ConcurrentHashMap<String, WebViewSession>()
     private val activePrivateSessionIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val warmPool = WarmWebViewPool(
+        context = appContext,
+        targetPoolSize = 1,
+        activeSessionCountProvider = { activeSessions.size },
+    )
+    private val sharedAssetLoader: WebViewAssetLoader =
+        WebViewSession.createRestrictedFontAssetLoader(appContext)
+    private val sharedCosmeticCssCache =
+        LruCache<String, String>(SHARED_COSMETIC_CSS_CACHE_MAX_ENTRIES)
     private val coldStartEphemeralSweepDone = AtomicBoolean(false)
 
     @Volatile
@@ -49,7 +60,7 @@ class WebViewBrowserEngine(
 
     @SuppressLint("RequiresFeature")
     override fun createSession(isPrivate: Boolean, spaceId: String?): EngineSession {
-        if (isPrivate && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+        if (isPrivate && warmPool.isFeatureSupportedCached(WebViewFeature.MULTI_PROFILE)) {
             runOnMainSyncOrPost {
                 // If a private tab is opened before background warmup finishes its cold-start
                 // sweep, wipe any leftover profiles from a prior crash/OOM before binding.
@@ -69,6 +80,8 @@ class WebViewBrowserEngine(
             isPrivate = isPrivate,
             spaceId = spaceId,
             onSessionDisposed = ::handleSessionDisposed,
+            assetLoader = sharedAssetLoader,
+            cosmeticCssCache = sharedCosmeticCssCache,
         )
 
         activeSessions[session.sessionId] = session
@@ -124,6 +137,31 @@ class WebViewBrowserEngine(
         warmPool.trimPool()
     }
 
+    @Suppress("DEPRECATION")
+    override fun trimMemory(level: Int) {
+        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            if (activeSessions.isEmpty()) {
+                // Keep the paused, renderer-waived standby WebView warm so warm ACTION_VIEW
+                // tab launches hit the pool in < 150ms.
+                return
+            }
+            warmPool.trimPool()
+            if (activeSessions.size >= 2) {
+                sharedCosmeticCssCache.evictAll()
+            }
+            return
+        }
+        if (
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            activeSessions.size >= 2
+        ) {
+            warmPool.trimPool()
+            sharedCosmeticCssCache.evictAll()
+        }
+    }
+
     private fun handleSessionDisposed(session: WebViewSession) {
         // Synchronously remove disposed session so setGlobalTimersPaused never picks a destroyed WebView.
         activeSessions.remove(session.sessionId)
@@ -154,7 +192,7 @@ class WebViewBrowserEngine(
 
     @SuppressLint("RequiresFeature")
     private fun wipeEphemeralProfilesOnMain() {
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+        if (warmPool.isFeatureSupportedCached(WebViewFeature.MULTI_PROFILE)) {
             val store = runCatching { ProfileStore.getInstance() }.getOrNull() ?: return
             for (profileName in EPHEMERAL_PROFILE_NAMES) {
                 try {
@@ -177,6 +215,7 @@ class WebViewBrowserEngine(
     override fun shutdown() {
         setGlobalTimersPaused(false)
         activeSessions.clear()
+        sharedCosmeticCssCache.evictAll()
         warmPool.shutdown()
         activePrivateSessionIds.clear()
         clearEphemeralData()
@@ -191,6 +230,7 @@ class WebViewBrowserEngine(
     }
 
     companion object {
+        private const val SHARED_COSMETIC_CSS_CACHE_MAX_ENTRIES = 128
         private val EPHEMERAL_PROFILE_NAMES = arrayOf(
             WebViewSession.EPHEMERAL_PROFILE_NAME,
             WebViewSession.LINK_PEEK_PROFILE_NAME,

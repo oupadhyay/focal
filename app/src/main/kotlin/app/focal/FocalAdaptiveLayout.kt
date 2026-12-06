@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowLayoutInfo
+import kotlinx.coroutines.delay
 
 /**
  * Pure-value representation of Focal's adaptive window class & foldable posture derived from
@@ -91,6 +92,7 @@ internal fun rememberFocalWindowPosture(
 
     LaunchedEffect(activity) {
         if (activity == null) return@LaunchedEffect
+        delay(250L)
         runCatching {
             WindowInfoTracker.getOrCreate(activity)
                 .windowLayoutInfo(activity)

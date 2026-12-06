@@ -251,4 +251,51 @@ class MultiDeviceTabSyncTest {
         // Not connected to a live WebSocket yet -> returns false without throwing
         assertFalse(manager.publishTabHandoff("https://focal.app", "Focal"))
     }
+
+    @Test
+    fun unpairedFreshInstall_doesNotPersistUntilExplicitUserMutation() {
+        // 1. Synchronous InMemorySyncStateStore branch
+        val memStore = InMemorySyncStateStore()
+        val syncManager = SyncRelaySessionManager(
+            stateStore = memStore,
+            autoConnectRestoredSession = false,
+        )
+        assertEquals(SyncConnectionStatus.UNPAIRED, syncManager.state.value.status)
+        assertTrue(syncManager.deviceId.isNotBlank())
+        assertNull("Fresh unpaired cold start must not persist state", memStore.load())
+
+        syncManager.setDeviceName("Pixel 9")
+        assertEquals("Pixel 9", memStore.load()?.customDeviceName)
+
+        // 2. Async SyncStateStore branch (production AndroidKeyStoreSyncStateStore path)
+        val saveCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val savedLatch = java.util.concurrent.CountDownLatch(1)
+        val asyncStore = object : SyncStateStore {
+            @Volatile
+            private var snapshot: PersistedSyncSessionState? = null
+            override fun load(): PersistedSyncSessionState? = snapshot
+            override fun save(state: PersistedSyncSessionState) {
+                snapshot = state
+                saveCount.incrementAndGet()
+                savedLatch.countDown()
+            }
+            override fun clear() {
+                snapshot = null
+            }
+        }
+        val asyncManager = SyncRelaySessionManager(
+            stateStore = asyncStore,
+            autoConnectRestoredSession = false,
+        )
+        kotlinx.coroutines.runBlocking {
+            asyncManager.awaitInitialized()
+        }
+        assertEquals(SyncConnectionStatus.UNPAIRED, asyncManager.state.value.status)
+        assertEquals("Fresh unpaired async cold start must not call save() or trigger TEE keygen", 0, saveCount.get())
+
+        asyncManager.setDeviceName("Pixel 9 Pro")
+        assertTrue("Expected async save after setDeviceName", savedLatch.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(1, saveCount.get())
+        assertEquals("Pixel 9 Pro", asyncStore.load()?.customDeviceName)
+    }
 }

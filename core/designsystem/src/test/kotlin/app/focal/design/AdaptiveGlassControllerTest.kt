@@ -181,8 +181,8 @@ class AdaptiveGlassControllerTest {
     @Test
     fun scrollSamplingGate_skipsPixelCopyWhenBottomBarHiddenAndRespectsThrottle() {
         assertTrue(
-            "Scroll PixelCopy throttle should be at least 600ms to cut GPU readbacks",
-            AdaptiveGlassController.SAMPLE_THROTTLE_MS >= 600L,
+            "Scroll PixelCopy throttle should be at least 1200ms to cut 120Hz GPU readbacks",
+            AdaptiveGlassController.SAMPLE_THROTTLE_MS >= 1_200L,
         )
 
         // When full-hide bottom bar is active, skip PixelCopy once bar is >= 70% hidden
@@ -218,5 +218,16 @@ class AdaptiveGlassControllerTest {
                 bottomBarHideFraction = 1.0f,
             ),
         )
+    }
+
+    @Test
+    fun lazyInitialization_constructsUpdatesAndClosesCleanlyWithoutSampling() {
+        val controller = AdaptiveGlassController(initialDarkGlass = true)
+        assertTrue(controller.state.value.isDarkGlass)
+        controller.updateFromMeasuredLuminance(medianLuminance = 0.90f, sampledSurfaceArgb = 0xFFFFFFFF.toInt())
+        assertFalse(controller.state.value.isDarkGlass)
+        controller.close()
+        // Calling close() twice must remain an idempotent no-op without initializing sampler resources
+        controller.close()
     }
 }

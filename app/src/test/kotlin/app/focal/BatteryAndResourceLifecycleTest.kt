@@ -159,6 +159,7 @@ class BatteryAndResourceLifecycleTest {
 
         vm.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
         assertEquals(1, engine.trimMemoryCalls)
+        assertEquals(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, engine.lastTrimMemoryLevel)
         assertEquals(2, session.trimMemoryCalls)
     }
 
@@ -456,6 +457,8 @@ class BatteryAndResourceLifecycleTest {
         var timersPausedState: Boolean = false
             private set
         var trimMemoryCalls: Int = 0
+        var lastTrimMemoryLevel: Int? = null
+            private set
 
         override fun warmup() = Unit
 
@@ -477,8 +480,9 @@ class BatteryAndResourceLifecycleTest {
             timersPausedState = paused
         }
 
-        override fun trimMemory() {
+        override fun trimMemory(level: Int) {
             trimMemoryCalls += 1
+            lastTrimMemoryLevel = level
         }
 
         override fun clearEphemeralData() = Unit

@@ -389,7 +389,7 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
   const BLOB_CHUNK_BYTES = 393216;
   const MAX_BLOB_BYTES = 67108864;
   const MAX_TRACKED_BLOBS = 24;
-  const MAX_TRACKED_TOTAL_BYTES = 134217728;
+  const MAX_TRACKED_TOTAL_BYTES = 33554432;
   const blobMap = new Map();
   const downloadNames = new Map();
   let trackedBytes = 0;
@@ -414,7 +414,7 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
   function trackBlob(url, blob) {
     if (!url || !blob || !OrigBlob || !(blob instanceof OrigBlob)) return;
     const size = typeof blob.size === 'number' && blob.size >= 0 ? blob.size : 0;
-    if (size > MAX_BLOB_BYTES) return;
+    if (size === 0 || size > MAX_BLOB_BYTES) return;
     while (blobMap.size >= MAX_TRACKED_BLOBS || (trackedBytes + size > MAX_TRACKED_TOTAL_BYTES && blobMap.size > 0)) {
       const oldestKey = blobMap.keys().next().value;
       if (oldestKey === undefined) break;
@@ -449,7 +449,7 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
           const targetUrl = url;
           origSetTimeout(function() {
             try { origRevokeObjectURL.call(OrigURL, targetUrl); } catch (_) {}
-          }, 5000);
+          }, 2000);
           origSetTimeout(function() {
             try {
               const entry = blobMap.get(targetUrl);
@@ -458,7 +458,7 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
                 blobMap.delete(targetUrl);
               }
             } catch (_) {}
-          }, 30000);
+          }, 5000);
           return;
         }
         return origRevokeObjectURL.apply(this, arguments);
@@ -515,8 +515,9 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
   }
 
   document.addEventListener('click', function(e) {
+    if (!e || !e.isTrusted) return;
     try {
-      const t = e && e.target;
+      const t = e.target;
       const a = t && typeof t.closest === 'function' ? t.closest('a[href]') : null;
       if (a) prepareAnchorForDownload(a);
     } catch (_) {}

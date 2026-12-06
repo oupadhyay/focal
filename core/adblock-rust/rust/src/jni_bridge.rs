@@ -19,10 +19,12 @@
 //!    dozens of query parameters.
 
 use crate::url_cleaner::clean_url;
-use crate::FocalAdblockEngine;
+use crate::{BlockDecision, FocalAdblockEngine};
 use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString};
 use jni::strings::JavaStr;
-use jni::sys::{jboolean, jbyteArray, jlong, jobjectArray, jsize, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{
+    jboolean, jbyteArray, jint, jlong, jobjectArray, jsize, jstring, JNI_FALSE, JNI_TRUE,
+};
 use jni::JNIEnv;
 use once_cell::sync::Lazy;
 use std::borrow::Cow;
@@ -122,6 +124,63 @@ fn into_raw_jstring(env: &JNIEnv<'_>, value: &str) -> jstring {
     match env.new_string(value) {
         Ok(s) => s.into_raw(),
         Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Integer resource type codes shared 1:1 with `RustAdblockBridge.kt` so `nativeCheckNetworkRequestV2`
+/// avoids allocating/copying a UTF-8 `resourceType` JNI string on every subresource request.
+pub const RESOURCE_TYPE_OTHER: jint = 0;
+pub const RESOURCE_TYPE_SCRIPT: jint = 1;
+pub const RESOURCE_TYPE_IMAGE: jint = 2;
+pub const RESOURCE_TYPE_STYLESHEET: jint = 3;
+pub const RESOURCE_TYPE_XMLHTTPREQUEST: jint = 4;
+pub const RESOURCE_TYPE_SUBDOCUMENT: jint = 5;
+pub const RESOURCE_TYPE_DOCUMENT: jint = 6;
+pub const RESOURCE_TYPE_FONT: jint = 7;
+pub const RESOURCE_TYPE_MEDIA: jint = 8;
+pub const RESOURCE_TYPE_WEBSOCKET: jint = 9;
+pub const RESOURCE_TYPE_PING: jint = 10;
+pub const RESOURCE_TYPE_OBJECT: jint = 11;
+pub const RESOURCE_TYPE_FETCH: jint = 12;
+
+/// Maps an integer `resourceTypeCode` from Kotlin to a static content-policy `&'static str`.
+#[inline]
+pub fn resource_type_from_code(code: jint) -> &'static str {
+    match code {
+        RESOURCE_TYPE_SCRIPT => "script",
+        RESOURCE_TYPE_IMAGE => "image",
+        RESOURCE_TYPE_STYLESHEET => "stylesheet",
+        RESOURCE_TYPE_XMLHTTPREQUEST => "xmlhttprequest",
+        RESOURCE_TYPE_SUBDOCUMENT => "subdocument",
+        RESOURCE_TYPE_DOCUMENT => "document",
+        RESOURCE_TYPE_FONT => "font",
+        RESOURCE_TYPE_MEDIA => "media",
+        RESOURCE_TYPE_WEBSOCKET => "websocket",
+        RESOURCE_TYPE_PING => "ping",
+        RESOURCE_TYPE_OBJECT => "object",
+        RESOURCE_TYPE_FETCH => "fetch",
+        _ => "other",
+    }
+}
+
+/// Encodes a [`BlockDecision`] into `nativeCheckNetworkRequestV2`'s zero-alloc wire format:
+/// - `None` (`null` in JNI) when allowed (`!matched`)
+/// - `Some("0")` / `Some("1")` when blocked without redirect surrogate
+/// - `Some("0|<redirectBody>")` / `Some("1|<redirectBody>")` when blocked with `$redirect=`
+#[inline]
+pub fn encode_block_decision_v2(decision: &BlockDecision) -> Option<Cow<'static, str>> {
+    if !decision.matched {
+        return None;
+    }
+    match decision.redirect_body.as_deref() {
+        None | Some("") => Some(Cow::Borrowed(if decision.important { "1" } else { "0" })),
+        Some(redirect) => {
+            let prefix = if decision.important { "1|" } else { "0|" };
+            let mut encoded = String::with_capacity(prefix.len() + redirect.len());
+            encoded.push_str(prefix);
+            encoded.push_str(redirect);
+            Some(Cow::Owned(encoded))
+        }
     }
 }
 
@@ -228,6 +287,94 @@ where
     }
 
     Some(array)
+}
+
+/// Minimal abstraction over JNI `String[]` reading so `O(1)` local-reference deletion per
+/// element (`get_object_array_element` + `delete_local_ref`) can be verified deterministically
+/// in host `cargo test` runs as well as on Android ART.
+trait JniStringArrayReadOps<'a> {
+    type ArrayHandle;
+    type ElemRef;
+
+    fn array_len(&mut self, array: &Self::ArrayHandle) -> Result<jsize, ()>;
+    fn get_element(&mut self, array: &Self::ArrayHandle, index: jsize) -> Result<Option<Self::ElemRef>, ()>;
+    fn read_element_string(&mut self, elem: &Self::ElemRef) -> Option<String>;
+    fn delete_elem_local_ref(&mut self, elem: Self::ElemRef);
+}
+
+impl<'local, 'a> JniStringArrayReadOps<'a> for JNIEnv<'local> {
+    type ArrayHandle = JObjectArray<'a>;
+    type ElemRef = JString<'local>;
+
+    #[inline]
+    fn array_len(&mut self, array: &Self::ArrayHandle) -> Result<jsize, ()> {
+        self.get_array_length(array).map_err(|_| ())
+    }
+
+    #[inline]
+    fn get_element(
+        &mut self,
+        array: &Self::ArrayHandle,
+        index: jsize,
+    ) -> Result<Option<Self::ElemRef>, ()> {
+        let obj = self.get_object_array_element(array, index).map_err(|_| ())?;
+        if obj.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(JString::from(obj)))
+        }
+    }
+
+    #[inline]
+    fn read_element_string(&mut self, elem: &Self::ElemRef) -> Option<String> {
+        let java_str = self.get_string(elem).ok()?;
+        let borrowed = borrow_jstr(&java_str);
+        let trimmed = borrowed.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        }
+    }
+
+    #[inline]
+    fn delete_elem_local_ref(&mut self, elem: Self::ElemRef) {
+        let _ = self.delete_local_ref(elem);
+    }
+}
+
+/// Reads trimmed, non-empty strings from a JNI `String[]` while immediately deleting every
+/// per-element local reference so large DOM class/ID arrays keep ART local-ref usage `O(1)`.
+fn read_string_array_releasing_locals<'a, O>(
+    ops: &mut O,
+    array: &O::ArrayHandle,
+) -> Vec<String>
+where
+    O: JniStringArrayReadOps<'a>,
+{
+    let Ok(len) = ops.array_len(array) else {
+        return Vec::new();
+    };
+    if len <= 0 {
+        return Vec::new();
+    }
+    let cap = usize::try_from(len).unwrap_or(0).min(4096);
+    let mut out = Vec::with_capacity(cap);
+
+    for idx in 0..len {
+        let Ok(maybe_elem) = ops.get_element(array, idx) else {
+            break;
+        };
+        let Some(elem) = maybe_elem else {
+            continue;
+        };
+        if let Some(token) = ops.read_element_string(&elem) {
+            out.push(token);
+        }
+        ops.delete_elem_local_ref(elem);
+    }
+
+    out
 }
 
 /// Creates a new [`FocalAdblockEngine`] preloaded with starter ad/tracker/cosmetic rules.
@@ -505,6 +652,122 @@ pub extern "system" fn Java_app_focal_adblock_RustAdblockBridge_nativeHiddenClas
         };
         into_raw_jstring(&env, &css)
     })
+}
+
+/// Fast-path V2 network check accepting an integer `resource_type_code` (eliminating 1 of 3
+/// UTF-8 JNI string allocations on every subresource) and an `include_cookie_banners` toggle.
+///
+/// Returns `null` when allowed (zero JNI heap allocation on the common allow path), or a compact
+/// string when blocked (`"0"`, `"1"`, `"0|<redirectBody>"`, or `"1|<redirectBody>"`).
+#[no_mangle]
+pub extern "system" fn Java_app_focal_adblock_RustAdblockBridge_nativeCheckNetworkRequestV2(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    engine_handle: jlong,
+    request_url: JString<'_>,
+    source_url: JString<'_>,
+    resource_type_code: jint,
+    include_cookie_banners: jboolean,
+) -> jstring {
+    ffi_catch_unwind(ptr::null_mut(), || {
+        let Some(engine) = lookup_engine_handle(engine_handle) else {
+            return ptr::null_mut();
+        };
+
+        let decision = {
+            let Some(req_jstr) = get_nullable_jstr(&mut env, &request_url) else {
+                return ptr::null_mut();
+            };
+            let src_jstr = get_nullable_jstr(&mut env, &source_url);
+
+            let req_url = borrow_jstr(&req_jstr);
+            let src_url = src_jstr
+                .as_ref()
+                .map(borrow_jstr)
+                .unwrap_or(Cow::Borrowed(""));
+            let res_type = resource_type_from_code(resource_type_code);
+
+            engine.check_network_request_with_options(
+                &req_url,
+                &src_url,
+                res_type,
+                include_cookie_banners != JNI_FALSE,
+            )
+        };
+
+        match encode_block_decision_v2(&decision) {
+            Some(encoded) => into_raw_jstring(&env, &encoded),
+            None => ptr::null_mut(),
+        }
+    })
+}
+
+/// Computes pre-paint cosmetic hide CSS rules (`selector { display: none !important; }`) for `url`,
+/// optionally including curated cookie-banner CMP hide rules when `include_cookie_banners` is true.
+#[no_mangle]
+pub extern "system" fn Java_app_focal_adblock_RustAdblockBridge_nativeCosmeticCssForUrlWithOptions(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    engine_handle: jlong,
+    url: JString<'_>,
+    include_cookie_banners: jboolean,
+) -> jstring {
+    let css = ffi_catch_unwind(String::new(), || {
+        let Some(engine) = lookup_engine_handle(engine_handle) else {
+            return String::new();
+        };
+        let Some(url_jstr) = get_nullable_jstr(&mut env, &url) else {
+            return String::new();
+        };
+        let page_url = borrow_jstr(&url_jstr);
+        engine.cosmetic_css_for_url_with_options(&page_url, include_cookie_banners != JNI_FALSE)
+    });
+    ffi_catch_unwind(ptr::null_mut(), || into_raw_jstring(&env, &css))
+}
+
+/// Evaluates generic cosmetic hide rules against `String[]` DOM `classes` and `ids` observed
+/// on `url`, optionally including cookie-banner CMP hide rules when `include_cookie_banners` is true.
+#[no_mangle]
+pub extern "system" fn Java_app_focal_adblock_RustAdblockBridge_nativeCosmeticCssForClassesAndIdsWithOptions(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    engine_handle: jlong,
+    url: JString<'_>,
+    classes: JObjectArray<'_>,
+    ids: JObjectArray<'_>,
+    include_cookie_banners: jboolean,
+) -> jstring {
+    let css = ffi_catch_unwind(String::new(), || {
+        let Some(engine) = lookup_engine_handle(engine_handle) else {
+            return String::new();
+        };
+        let page_url = {
+            let Some(url_jstr) = get_nullable_jstr(&mut env, &url) else {
+                return String::new();
+            };
+            borrow_jstr(&url_jstr).into_owned()
+        };
+        let class_tokens = if classes.is_null() {
+            Vec::new()
+        } else {
+            read_string_array_releasing_locals(&mut env, &classes)
+        };
+        let id_tokens = if ids.is_null() {
+            Vec::new()
+        } else {
+            read_string_array_releasing_locals(&mut env, &ids)
+        };
+        if class_tokens.is_empty() && id_tokens.is_empty() {
+            return String::new();
+        }
+        engine.cosmetic_css_for_classes_and_ids_with_options(
+            &page_url,
+            &class_tokens,
+            &id_tokens,
+            include_cookie_banners != JNI_FALSE,
+        )
+    });
+    ffi_catch_unwind(ptr::null_mut(), || into_raw_jstring(&env, &css))
 }
 
 /// Strips known tracking query parameters from `raw_url`.
@@ -839,5 +1102,163 @@ mod tests {
         assert!(css.contains(".tab-encoded-ad { display: none !important; }"));
         assert!(css.contains("#tab-encoded-banner { display: none !important; }"));
         assert!(destroy_engine_handle(handle));
+    }
+
+    impl<'a> JniStringArrayReadOps<'a> for BoundedLocalRefEnv {
+        type ArrayHandle = u64;
+        type ElemRef = u64;
+
+        fn array_len(&mut self, array: &Self::ArrayHandle) -> Result<jsize, ()> {
+            let slots = self.arrays.get(array).ok_or(())?;
+            jsize::try_from(slots.len()).map_err(|_| ())
+        }
+
+        fn get_element(
+            &mut self,
+            array: &Self::ArrayHandle,
+            index: jsize,
+        ) -> Result<Option<Self::ElemRef>, ()> {
+            let idx = usize::try_from(index).map_err(|_| ())?;
+            let maybe_str = self
+                .arrays
+                .get(array)
+                .and_then(|slots| slots.get(idx))
+                .cloned()
+                .ok_or(())?;
+            match maybe_str {
+                None => Ok(None),
+                Some(s) => {
+                    let ref_id = self.register_local_ref()?;
+                    self.string_values.insert(ref_id, s);
+                    Ok(Some(ref_id))
+                }
+            }
+        }
+
+        fn read_element_string(&mut self, elem: &Self::ElemRef) -> Option<String> {
+            assert!(
+                self.live_refs.contains(elem),
+                "element local ref must be live when read"
+            );
+            let s = self.string_values.get(elem)?;
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+
+        fn delete_elem_local_ref(&mut self, elem: Self::ElemRef) {
+            self.delete_string_local_ref(elem);
+        }
+    }
+
+    #[test]
+    fn resource_type_code_maps_all_types_and_parses_cleanly_in_adblock_request() {
+        let expected = [
+            (RESOURCE_TYPE_OTHER, "other"),
+            (RESOURCE_TYPE_SCRIPT, "script"),
+            (RESOURCE_TYPE_IMAGE, "image"),
+            (RESOURCE_TYPE_STYLESHEET, "stylesheet"),
+            (RESOURCE_TYPE_XMLHTTPREQUEST, "xmlhttprequest"),
+            (RESOURCE_TYPE_SUBDOCUMENT, "subdocument"),
+            (RESOURCE_TYPE_DOCUMENT, "document"),
+            (RESOURCE_TYPE_FONT, "font"),
+            (RESOURCE_TYPE_MEDIA, "media"),
+            (RESOURCE_TYPE_WEBSOCKET, "websocket"),
+            (RESOURCE_TYPE_PING, "ping"),
+            (RESOURCE_TYPE_OBJECT, "object"),
+            (RESOURCE_TYPE_FETCH, "fetch"),
+            (-1, "other"),
+            (999, "other"),
+        ];
+
+        for (code, expected_str) in expected {
+            let mapped = resource_type_from_code(code);
+            assert_eq!(mapped, expected_str);
+            let req = adblock::request::Request::new(
+                "https://cdn.example.com/resource",
+                "https://publisher.example.org/page",
+                mapped,
+                "get",
+            );
+            assert!(
+                req.is_ok(),
+                "adblock::request::Request::new must accept mapped type {mapped}"
+            );
+        }
+    }
+
+    #[test]
+    fn encode_block_decision_v2_encodes_allow_block_important_and_redirect_losslessly() {
+        assert_eq!(encode_block_decision_v2(&BlockDecision::allow()), None);
+        assert_eq!(
+            encode_block_decision_v2(&BlockDecision {
+                matched: true,
+                important: false,
+                redirect_body: None,
+                has_exception: false,
+            })
+            .as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            encode_block_decision_v2(&BlockDecision {
+                matched: true,
+                important: true,
+                redirect_body: None,
+                has_exception: false,
+            })
+            .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            encode_block_decision_v2(&BlockDecision {
+                matched: true,
+                important: false,
+                redirect_body: Some("data:application/javascript;base64,e30=".to_string()),
+                has_exception: false,
+            })
+            .as_deref(),
+            Some("0|data:application/javascript;base64,e30=")
+        );
+        assert_eq!(
+            encode_block_decision_v2(&BlockDecision {
+                matched: true,
+                important: true,
+                redirect_body: Some("data:text/plain;base64,".to_string()),
+                has_exception: false,
+            })
+            .as_deref(),
+            Some("1|data:text/plain;base64,")
+        );
+    }
+
+    #[test]
+    fn read_string_array_releasing_locals_keeps_local_ref_usage_o1_for_large_dom_token_arrays() {
+        let mut fake_env = BoundedLocalRefEnv::with_capacity(2);
+        let mut raw_slots: Vec<Option<String>> = (0..150)
+            .map(|i| {
+                if i % 15 == 0 {
+                    None
+                } else if i % 10 == 0 {
+                    Some("   ".to_string())
+                } else {
+                    Some(format!("  dom-token-{i}  "))
+                }
+            })
+            .collect();
+        raw_slots.push(Some("qc-cmp2-container".to_string()));
+
+        let array_id = fake_env.register_local_ref().expect("array slot");
+        fake_env.arrays.insert(array_id, raw_slots);
+
+        let tokens = read_string_array_releasing_locals(&mut fake_env, &array_id);
+        assert_eq!(fake_env.peak_live_refs, 2);
+        assert_eq!(fake_env.live_refs.len(), 1);
+        assert!(tokens.contains(&"dom-token-1".to_string()));
+        assert!(tokens.contains(&"qc-cmp2-container".to_string()));
+        assert!(tokens.iter().all(|t| !t.trim().is_empty()));
     }
 }

@@ -43,7 +43,7 @@ class AdaptiveGlassController(
 
     companion object {
         const val SAMPLE_GRID_SIZE: Int = 16
-        const val SAMPLE_THROTTLE_MS: Long = 650L
+        const val SAMPLE_THROTTLE_MS: Long = 1_200L
         const val HIDDEN_BAR_SKIP_THRESHOLD: Float = 0.70f
         private const val CLOSE_QUIT_FALLBACK_MS: Long = 500L
 
@@ -280,21 +280,34 @@ class AdaptiveGlassController(
     )
     val state: StateFlow<GlassLuminanceState> = _state.asStateFlow()
 
-    private val samplerThread = HandlerThread(
-        "FocalLuminanceSampler",
-        Process.THREAD_PRIORITY_BACKGROUND,
-    ).apply { start() }
+    private val samplerThreadLazy = lazy {
+        HandlerThread(
+            "FocalLuminanceSampler",
+            Process.THREAD_PRIORITY_BACKGROUND,
+        ).apply { start() }
+    }
+    private val samplerThread: HandlerThread by samplerThreadLazy
 
-    private val samplerHandler = Handler(samplerThread.looper)
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val samplerHandlerLazy = lazy {
+        Handler(samplerThread.looper)
+    }
+    private val samplerHandler: Handler by samplerHandlerLazy
 
-    // Pre-allocated 16x16 bitmap (~1 KB, GC'd safely after SurfaceFlinger/RenderThread finishes)
-    // and scratch arrays used exclusively on samplerThread (zero per-frame allocations).
-    private val sampleBitmap: Bitmap = Bitmap.createBitmap(
-        SAMPLE_GRID_SIZE,
-        SAMPLE_GRID_SIZE,
-        Bitmap.Config.ARGB_8888,
-    )
+    private val mainHandlerLazy = lazy {
+        Handler(Looper.getMainLooper())
+    }
+    private val mainHandler: Handler by mainHandlerLazy
+
+    // Lazily allocated 16x16 bitmap (~1 KB) initialized on first PixelCopy request so Frame 1
+    // composition never blocks on HandlerThread looper join or allocates unused bitmap memory.
+    private val sampleBitmapLazy = lazy {
+        Bitmap.createBitmap(
+            SAMPLE_GRID_SIZE,
+            SAMPLE_GRID_SIZE,
+            Bitmap.Config.ARGB_8888,
+        )
+    }
+    private val sampleBitmap: Bitmap by sampleBitmapLazy
     private val pixelBuffer = IntArray(SAMPLE_GRID_SIZE * SAMPLE_GRID_SIZE)
     private val lumaScratch = FloatArray(SAMPLE_GRID_SIZE * SAMPLE_GRID_SIZE)
     private val redScratch = IntArray(SAMPLE_GRID_SIZE * SAMPLE_GRID_SIZE)
@@ -412,14 +425,23 @@ class AdaptiveGlassController(
         lastSampleElapsedMs = timestampMs
 
         try {
+            val bitmap = sampleBitmap
+            val handler = samplerHandler
+            if (closed.get() || bitmap.isRecycled) {
+                inFlight.set(false)
+                if (closed.get()) {
+                    quitSamplerThreadOnce()
+                }
+                return
+            }
             PixelCopy.request(
                 window,
                 rectCopy,
-                sampleBitmap,
+                bitmap,
                 { copyResult ->
                     try {
-                        if (!closed.get() && copyResult == PixelCopy.SUCCESS) {
-                            sampleBitmap.getPixels(
+                        if (!closed.get() && copyResult == PixelCopy.SUCCESS && !bitmap.isRecycled) {
+                            bitmap.getPixels(
                                 pixelBuffer,
                                 0,
                                 SAMPLE_GRID_SIZE,
@@ -467,7 +489,7 @@ class AdaptiveGlassController(
                         }
                     }
                 },
-                samplerHandler,
+                handler,
             )
         } catch (_: RuntimeException) {
             // Surface may not yet be backed by hardware memory or may be mid-transition
@@ -480,8 +502,18 @@ class AdaptiveGlassController(
 
     private fun quitSamplerThreadOnce() {
         if (samplerThreadQuit.compareAndSet(false, true)) {
-            samplerHandler.removeCallbacksAndMessages(null)
-            samplerThread.quitSafely()
+            if (samplerHandlerLazy.isInitialized()) {
+                samplerHandler.removeCallbacksAndMessages(null)
+            }
+            if (samplerThreadLazy.isInitialized()) {
+                samplerThread.quitSafely()
+            }
+            if (!inFlight.get() && sampleBitmapLazy.isInitialized()) {
+                val bmp = sampleBitmap
+                if (!bmp.isRecycled) {
+                    bmp.recycle()
+                }
+            }
         }
     }
 
@@ -492,7 +524,9 @@ class AdaptiveGlassController(
                 quitSamplerThreadOnce()
             } else {
                 // Safety fallback in case the Window surface tears down without delivering the callback
-                samplerHandler.postDelayed({ quitSamplerThreadOnce() }, CLOSE_QUIT_FALLBACK_MS)
+                if (samplerHandlerLazy.isInitialized()) {
+                    samplerHandler.postDelayed({ quitSamplerThreadOnce() }, CLOSE_QUIT_FALLBACK_MS)
+                }
                 if (!inFlight.get()) {
                     quitSamplerThreadOnce()
                 }

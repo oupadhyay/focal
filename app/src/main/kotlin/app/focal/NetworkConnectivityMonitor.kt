@@ -8,8 +8,12 @@ import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class NetworkValidationState {
+    UNKNOWN,
     OFFLINE,
     CAPTIVE_PORTAL,
     UNVALIDATED,
@@ -29,6 +33,14 @@ data class NetworkSnapshot(
 
     val isOffline: Boolean
         get() = state == NetworkValidationState.OFFLINE
+
+    companion object {
+        val UNKNOWN = NetworkSnapshot(
+            state = NetworkValidationState.UNKNOWN,
+            networkHandle = 0L,
+            isMetered = false,
+        )
+    }
 }
 
 interface ConnectivityObserver {
@@ -46,62 +58,75 @@ class AndroidNetworkConnectivityMonitor(
     context: Context,
 ) : ConnectivityObserver {
 
-    private val connectivityManager =
-        context.applicationContext.getSystemService(ConnectivityManager::class.java)
+    private val appContext = context.applicationContext
+    private val connectivityManager: ConnectivityManager? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        appContext.getSystemService(ConnectivityManager::class.java)
+    }
 
-    private val _snapshot = MutableStateFlow(readCurrentSnapshot())
+    private val _snapshot = MutableStateFlow(NetworkSnapshot.UNKNOWN)
     override val snapshot: StateFlow<NetworkSnapshot> = _snapshot.asStateFlow()
 
+    private val registered = AtomicBoolean(false)
     private val lock = Any()
     private var registeredCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun startObserving() {
-        synchronized(lock) {
-            _snapshot.value = readCurrentSnapshot()
-            if (registeredCallback != null) return
-            val cm = connectivityManager ?: return
-            val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    updateFromNetwork(network, cm.getNetworkCapabilities(network))
-                }
+        if (!registered.compareAndSet(false, true)) return
+        callbackExecutor.execute {
+            synchronized(lock) {
+                if (!registered.get()) return@execute
+                _snapshot.value = readCurrentSnapshot()
+                if (registeredCallback != null) return@execute
+                val cm = connectivityManager ?: return@execute
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        updateFromNetwork(network, cm.getNetworkCapabilities(network))
+                    }
 
-                override fun onCapabilitiesChanged(
-                    network: Network,
-                    networkCapabilities: NetworkCapabilities,
-                ) {
-                    updateFromNetwork(network, networkCapabilities)
-                }
+                    override fun onCapabilitiesChanged(
+                        network: Network,
+                        networkCapabilities: NetworkCapabilities,
+                    ) {
+                        updateFromNetwork(network, networkCapabilities)
+                    }
 
-                override fun onLost(network: Network) {
-                    // Re-read the active default network (handles seamless Wi-Fi <-> Cellular handoff
-                    // where the old network's onLost fires after the new default is already active).
-                    _snapshot.value = readCurrentSnapshot()
-                }
+                    override fun onLost(network: Network) {
+                        // Re-read the active default network (handles seamless Wi-Fi <-> Cellular handoff
+                        // where the old network's onLost fires after the new default is already active).
+                        _snapshot.value = readCurrentSnapshot()
+                    }
 
-                override fun onUnavailable() {
-                    _snapshot.value = NetworkSnapshot(
-                        state = NetworkValidationState.OFFLINE,
-                        networkHandle = 0L,
-                        isMetered = false,
-                    )
+                    override fun onUnavailable() {
+                        _snapshot.value = NetworkSnapshot(
+                            state = NetworkValidationState.OFFLINE,
+                            networkHandle = 0L,
+                            isMetered = false,
+                        )
+                    }
                 }
-            }
-            val registered = runCatching {
-                cm.registerDefaultNetworkCallback(callback)
-                true
-            }.getOrDefault(false)
-            if (registered) {
-                registeredCallback = callback
+                val callbackRegistered = runCatching {
+                    cm.registerDefaultNetworkCallback(callback)
+                    true
+                }.getOrDefault(false)
+                if (callbackRegistered) {
+                    registeredCallback = callback
+                } else {
+                    registered.set(false)
+                }
             }
         }
     }
 
     override fun stopObserving() {
-        synchronized(lock) {
-            val cb = registeredCallback ?: return
-            registeredCallback = null
-            runCatching {
-                connectivityManager?.unregisterNetworkCallback(cb)
+        if (!registered.compareAndSet(true, false)) return
+        callbackExecutor.execute {
+            synchronized(lock) {
+                if (registered.get()) return@execute
+                val cb = registeredCallback ?: return@execute
+                registeredCallback = null
+                runCatching {
+                    connectivityManager?.unregisterNetworkCallback(cb)
+                }
             }
         }
     }
@@ -139,6 +164,12 @@ class AndroidNetworkConnectivityMonitor(
     }
 
     companion object {
+        private val callbackExecutor: ExecutorService by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "focal-connectivity").apply { isDaemon = true }
+            }
+        }
+
         internal fun classifyCapabilities(
             networkHandle: Long,
             capabilities: NetworkCapabilities?,

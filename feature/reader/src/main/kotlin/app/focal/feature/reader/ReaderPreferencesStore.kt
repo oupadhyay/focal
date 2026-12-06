@@ -1,6 +1,7 @@
 package app.focal.feature.reader
 
 import android.content.Context
+import android.content.SharedPreferences
 import app.focal.design.ReaderPaperPalette
 import app.focal.design.ReaderPaperThemeColors
 import app.focal.engine.api.OriginOverrides
@@ -92,7 +93,10 @@ object ReaderSitePreferencesResolver {
  */
 class ReaderDefaultsStore(context: Context) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs: SharedPreferences by lazy(LazyThreadSafetyMode.NONE) {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     fun read(): ReaderPreferences {
         val themeId = prefs.getString(KEY_THEME_ID, ReaderPaperPalette.Sepia.id)

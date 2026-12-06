@@ -343,17 +343,17 @@ class SyncRelaySessionManager(
                 if (pendingAutoConnect != null) {
                     connectWebSocket(pendingAutoConnect.first, pendingAutoConnect.second)
                 }
-            } else {
-                persistCurrentState(immediate = true)
             }
+            // Keep generated in-memory deviceId on fresh/unpaired installs and persist only on
+            // first actual pairing, device rename, or custom relay URL change.
             initJob = CompletableDeferred(Unit)
         } else {
-            // Defer AndroidKeyStore / SharedPreferences hydration and first-launch TEE key
-            // generation strictly off the main thread during Application.onCreate().
+            // Defer AndroidKeyStore / SharedPreferences hydration strictly off the main thread.
+            // Never trigger AndroidKeyStore AES-256 TEE key generation on fresh/unpaired launches;
+            // persist only once the user pairs, renames this device, or configures a custom relay.
             initJob = scope.launch(Dispatchers.IO) {
                 val restored = stateStore.load()
                 var pendingAutoConnect: Pair<String, DerivedFocalKeys>? = null
-                var initialSnapshotToSave: PersistedSyncSessionState? = null
                 synchronized(stateLock) {
                     if (stateMutatedByUser) return@launch
                     val restoredDeviceId = restored?.deviceId?.takeIf { it.isNotBlank() }
@@ -362,15 +362,6 @@ class SyncRelaySessionManager(
                     }
                     if (restored != null) {
                         pendingAutoConnect = applyRestoredStateLocked(restored)
-                    } else {
-                        initialSnapshotToSave = buildPersistedSnapshotLocked()
-                    }
-                }
-                initialSnapshotToSave?.let { snapshot ->
-                    persistMutex.withLock {
-                        if (!stateMutatedByUser) {
-                            stateStore.save(snapshot)
-                        }
                     }
                 }
                 pendingAutoConnect?.let { (relayUrl, keys) ->

@@ -308,4 +308,27 @@ class ExternalAppLinkResolverTest {
         assertNotNull(strippedBrowser)
         assertNull("Browser package must not be applied via setPackage", strippedBrowser!!.intent?.`package`)
     }
+
+    @Test
+    fun resolveForUrl_cachesRepeatLookupsWithinTtlAndClearsOnInvalidation() {
+        registerBrowserHandler("com.android.chrome", "Chrome")
+        registerAppLinkHandler(
+            packageName = "com.android.vending",
+            label = "Google Play Store",
+            scheme = "https",
+            host = "play.google.com",
+            pathPrefix = "/store",
+        )
+
+        val url = "https://play.google.com/store/apps/details?id=org.cris.aikyam"
+        val first = ExternalAppLinkResolver.resolveForUrl(app, url)
+        val second = ExternalAppLinkResolver.resolveForUrl(app, "https://PLAY.GOOGLE.COM/store/apps/details?id=org.cris.aikyam")
+        assertNotNull(first)
+        assertTrue("Normalized repeat lookup should hit 60s TTL cache", first === second)
+
+        ExternalAppLinkResolver.invalidateBrowserCacheForTests()
+        val afterEvict = ExternalAppLinkResolver.resolveForUrl(app, url)
+        assertNotNull(afterEvict)
+        assertFalse("Cache eviction must force fresh resolution", first === afterEvict)
+    }
 }

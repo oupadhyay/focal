@@ -50,8 +50,14 @@ class FocalApplication : Application(), Configuration.Provider {
     lateinit var adblockController: AdblockController
         private set
 
-    lateinit var adblockFilterListManager: AdblockFilterListManager
-        private set
+    val adblockFilterListManager: AdblockFilterListManager by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val compiledDir = File(filesDir, "adblock_compiled").apply { mkdirs() }
+        AdblockFilterListManager(
+            context = this,
+            adblockController = nativeAdblockController,
+            datCacheFile = File(compiledDir, NativeAdblockController.VERSIONED_CACHE_FILENAME),
+        )
+    }
 
     lateinit var database: FocalDatabase
         private set
@@ -59,50 +65,53 @@ class FocalApplication : Application(), Configuration.Provider {
     lateinit var browserEngine: BrowserEngine
         private set
 
-    lateinit var localSummarizer: LocalSummarizer
-        private set
+    val localSummarizer: LocalSummarizer by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        OnDeviceSummarizer(appContext = this)
+    }
 
-    lateinit var cloudAiStore: CloudAiSettingsStore
-        private set
+    val cloudAiStore: CloudAiSettingsStore by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        AndroidKeyStoreCloudAiSettingsStore(this)
+    }
 
-    lateinit var cloudPageAssistant: CloudPageAssistant
-        private set
+    val cloudPageAssistant: CloudPageAssistant by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        CloudPageAssistant()
+    }
 
-    lateinit var cloudAiConnectionManager: CloudAiConnectionManager
-        private set
+    val cloudAiConnectionManager: CloudAiConnectionManager by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        CloudAiConnectionManager()
+    }
 
-    lateinit var syncManager: SyncRelaySessionManager
-        private set
+    val syncManager: SyncRelaySessionManager by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        SyncRelaySessionManager(
+            context = this,
+            autoConnectRestoredSession = false,
+        )
+    }
 
     override fun onCreate() {
         super.onCreate()
 
+        // Start XML loading for hot cold-start SharedPreferences immediately off the main thread
+        applicationScope.launch(Dispatchers.IO) {
+            runCatching { getSharedPreferences("focal_launch_keyboard", MODE_PRIVATE) }
+            runCatching { getSharedPreferences("focal_browser_settings", MODE_PRIVATE) }
+            runCatching { getSharedPreferences("focal_appearance_prefs", MODE_PRIVATE) }
+        }
+
         // Zero heavy I/O, JNI, WebView startup, or socket connections on headless background wakeups
         nativeAdblockController = NativeAdblockController(autoLoadNativeLibrary = false)
         adblockController = nativeAdblockController
-        adblockFilterListManager = AdblockFilterListManager(
-            context = this,
-            adblockController = nativeAdblockController,
-        )
         database = FocalDatabase.getInstance(this)
         browserEngine = WebViewBrowserEngine(
             context = this,
             adblockController = adblockController,
-        )
-        localSummarizer = OnDeviceSummarizer(appContext = this)
-        cloudAiStore = AndroidKeyStoreCloudAiSettingsStore(this)
-        cloudPageAssistant = CloudPageAssistant()
-        cloudAiConnectionManager = CloudAiConnectionManager()
-        syncManager = SyncRelaySessionManager(
-            context = this,
-            autoConnectRestoredSession = false,
         )
     }
 
     /**
      * Starts interactive browsing services exactly once when `MainActivity` launches into foreground.
      */
-    fun ensureInteractiveServicesStarted() {
+    fun ensureInteractiveServicesStarted(immediateAdblock: Boolean = false) {
         if (!interactiveServicesStarted.compareAndSet(false, true)) return
 
         browserEngine.warmup()
@@ -111,9 +120,14 @@ class FocalApplication : Application(), Configuration.Provider {
                 FocalDatabaseDefaults.seedIfEmpty(database)
             }
             launch {
-                // Keep Frame 1 + FocusEvent + Gboard reveal 100% uncontested on low-core devices
-                delay(450L)
+                // Keep Frame 1 + FocusEvent + Gboard reveal 100% uncontested on low-core devices,
+                // unless launching directly into an external URL where adblock + cookie-banner blocking
+                // should activate immediately before subresources load.
+                if (!immediateAdblock) {
+                    delay(450L)
+                }
                 runCatching { File(cacheDir, "focal_adblock_engine.dat").delete() }
+                runCatching { File(cacheDir, "focal_adblock_engine_v2.dat").delete() }
                 runCatching { File(cacheDir, NativeAdblockController.VERSIONED_CACHE_FILENAME).delete() }
                 val compiledDir = File(filesDir, "adblock_compiled").apply { mkdirs() }
                 nativeAdblockController.initializeOrLoadCache(

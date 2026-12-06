@@ -55,7 +55,26 @@ interface AdblockController {
         get() = DEFAULT_RULES_GENERATION
 
     fun checkNetworkRequest(requestUrl: String, sourceUrl: String, resourceType: String): BlockDecision
+
+    /**
+     * Evaluates a subresource or navigation URL, optionally including curated cookie-banner CMP
+     * blocking rules when [includeCookieBanners] is `true`. Defaults to delegating to the 3-arg
+     * overload so existing implementations and test doubles remain source-compatible.
+     */
+    fun checkNetworkRequest(
+        requestUrl: String,
+        sourceUrl: String,
+        resourceType: String,
+        includeCookieBanners: Boolean,
+    ): BlockDecision = checkNetworkRequest(requestUrl, sourceUrl, resourceType)
+
     fun cosmeticCssForUrl(url: String): String
+
+    /**
+     * Computes pre-paint cosmetic hide CSS rules for [url], optionally including curated O(1)
+     * cookie-banner CMP hide selectors when [includeCookieBanners] is `true`.
+     */
+    fun cosmeticCssForUrl(url: String, includeCookieBanners: Boolean): String = cosmeticCssForUrl(url)
 
     /**
      * Evaluates generic cosmetic hide rules against observed DOM `class` and `id` tokens on [url],
@@ -67,6 +86,17 @@ interface AdblockController {
         classes: List<String>,
         ids: List<String>,
     ): String = ""
+
+    /**
+     * Evaluates generic cosmetic hide rules against observed DOM `class` and `id` tokens on [url],
+     * optionally including curated cookie-banner CMP hide rules when [includeCookieBanners] is `true`.
+     */
+    fun cosmeticCssForClassesAndIds(
+        url: String,
+        classes: List<String>,
+        ids: List<String>,
+        includeCookieBanners: Boolean,
+    ): String = cosmeticCssForClassesAndIds(url, classes, ids)
 
     fun cleanTrackingUrl(rawUrl: String): CleanedUrlResult
 

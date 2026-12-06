@@ -43,15 +43,16 @@ data class DoubleSpaceTransitionResult(
 class DoubleSpaceSiteDetector(
     customEngines: List<SiteSearchEngine> = emptyList(),
 ) {
-    private class TrieNode {
-        val children = HashMap<Char, TrieNode>(8)
-        var engine: SiteSearchEngine? = null
-    }
-
-    private val root = TrieNode()
+    private var customOverrideRoot: TrieNode? = null
+    private var customFallbackRoot: TrieNode? = null
     private var lastTriggeredPrefix: String? = null
 
     companion object {
+        private class TrieNode {
+            val children = HashMap<Char, TrieNode>(8)
+            var engine: SiteSearchEngine? = null
+        }
+
         private val ORIGIN_URL_REGEX = Regex("^(https?://[^/?#]+)")
 
         private val DOMAIN_LIKE_REGEX =
@@ -262,28 +263,24 @@ class DoubleSpaceSiteDetector(
                 )
             }
         }
-    }
+        private val BuiltInTrieRoot: TrieNode by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            TrieNode().also { root ->
+                for (engine in BuiltInEngines) {
+                    insertIntoTrie(root, engine, overwrite = true)
+                }
+            }
+        }
 
-    init {
-        // Register custom fallback pins first with overwrite = false after BuiltInEngines so
-        // explicit custom engines override built-ins when passed directly, while pin-derived
-        // fallbacks can use registerIfAbsent.
-        for (engine in BuiltInEngines) {
-            registerShortcut(engine, overwrite = true)
+        private fun insertIntoTrie(root: TrieNode, engine: SiteSearchEngine, overwrite: Boolean) {
+            insertKey(root, engine.shortcut, engine, overwrite)
+            for (alias in engine.aliases) {
+                insertKey(root, alias, engine, overwrite)
+            }
         }
-        for (engine in customEngines) {
-            registerShortcut(engine, overwrite = true)
-        }
-    }
 
-    fun registerShortcut(engine: SiteSearchEngine, overwrite: Boolean = true) {
-        val allKeys = buildList {
-            add(engine.shortcut)
-            addAll(engine.aliases)
-        }
-        for (rawKey in allKeys) {
+        private fun insertKey(root: TrieNode, rawKey: String, engine: SiteSearchEngine, overwrite: Boolean) {
             val key = rawKey.trim().lowercase()
-            if (key.isEmpty() || key.any { it.isWhitespace() }) continue
+            if (key.isEmpty() || key.any { it.isWhitespace() }) return
             var cursor = root
             for (ch in key) {
                 cursor = cursor.children.getOrPut(ch) { TrieNode() }
@@ -292,16 +289,40 @@ class DoubleSpaceSiteDetector(
                 cursor.engine = engine
             }
         }
+
+        private fun findInTrie(root: TrieNode, normalizedKey: String): SiteSearchEngine? {
+            var cursor = root
+            for (ch in normalizedKey) {
+                cursor = cursor.children[ch] ?: return null
+            }
+            return cursor.engine
+        }
+    }
+
+    init {
+        for (engine in customEngines) {
+            registerShortcut(engine, overwrite = true)
+        }
+    }
+
+    fun registerShortcut(engine: SiteSearchEngine, overwrite: Boolean = true) {
+        if (overwrite) {
+            val target = customOverrideRoot ?: TrieNode().also { customOverrideRoot = it }
+            insertIntoTrie(target, engine, overwrite = true)
+        } else {
+            val target = customFallbackRoot ?: TrieNode().also { customFallbackRoot = it }
+            insertIntoTrie(target, engine, overwrite = false)
+        }
     }
 
     fun lookupExact(shortcut: String): SiteSearchEngine? {
         val normalized = shortcut.trim().lowercase()
         if (normalized.isEmpty()) return null
-        var cursor = root
-        for (ch in normalized) {
-            cursor = cursor.children[ch] ?: return null
+        customOverrideRoot?.let { root ->
+            findInTrie(root, normalized)?.let { return it }
         }
-        return cursor.engine
+        findInTrie(BuiltInTrieRoot, normalized)?.let { return it }
+        return customFallbackRoot?.let { root -> findInTrie(root, normalized) }
     }
 
     /**

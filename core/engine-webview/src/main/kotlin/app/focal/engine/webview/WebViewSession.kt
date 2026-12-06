@@ -106,6 +106,8 @@ class WebViewSession internal constructor(
     override val isPrivate: Boolean,
     override val spaceId: String?,
     private val onSessionDisposed: (WebViewSession) -> Unit,
+    private val assetLoader: WebViewAssetLoader = createRestrictedFontAssetLoader(appContext),
+    private val cosmeticCssCache: LruCache<String, String> = LruCache(COSMETIC_CSS_CACHE_MAX_ENTRIES),
     override val sessionId: String = UUID.randomUUID().toString(),
 ) : EngineSession {
 
@@ -131,9 +133,34 @@ class WebViewSession internal constructor(
 
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
-        private const val HISTORY_PREVIEW_MAX_WIDTH_PX = 420
+        private const val HISTORY_PREVIEW_MAX_WIDTH_PX = WebViewSnapshotHelper.HISTORY_PREVIEW_MAX_WIDTH_PX
         private const val HISTORY_SNAPSHOT_DEDUP_WINDOW_MS = 400L
         private const val COSMETIC_CSS_CACHE_MAX_ENTRIES = 128
+
+        internal fun createRestrictedFontAssetLoader(appContext: Context): WebViewAssetLoader {
+            val resourcesHandler = WebViewAssetLoader.ResourcesPathHandler(appContext.applicationContext)
+            val restrictedFontHandler = WebViewAssetLoader.PathHandler { path ->
+                if (path in ALLOWED_ASSET_FONT_PATHS) {
+                    resourcesHandler.handle(path)
+                } else {
+                    null
+                }
+            }
+            return WebViewAssetLoader.Builder()
+                .setDomain(ASSET_LOADER_DOMAIN)
+                .addPathHandler("/res/", restrictedFontHandler)
+                .build()
+        }
+
+        /**
+         * Returns `true` when [newUrl] and [previousUrl] have the identical scheme, host, path,
+         * and query string and differ only by their `#fragment` component (e.g., SPA hash routes).
+         */
+        internal fun isFragmentOnlyChange(previousUrl: String, newUrl: String): Boolean {
+            if (previousUrl.isBlank() || newUrl.isBlank()) return false
+            if (previousUrl == newUrl) return false
+            return previousUrl.substringBefore('#') == newUrl.substringBefore('#')
+        }
 
         /**
          * Permits only `https://`, `http://`, and `about:blank`, blocking `file://`,
@@ -264,25 +291,11 @@ class WebViewSession internal constructor(
     private val translationEngine: OnDeviceTranslationEngine by lazy { SlimOnDeviceTranslationEngine(appContext) }
     private val documentScriptHandlers = mutableListOf<ScriptHandler>()
     private var gpcScriptHandler: ScriptHandler? = null
+    private var cookieBannerScriptHandler: ScriptHandler? = null
     private val historyFrames = HistoryFrameStore()
-    private val cosmeticCssCache = LruCache<String, String>(COSMETIC_CSS_CACHE_MAX_ENTRIES)
     private val lastObservedRulesGeneration = AtomicLong(adblockController.filterRulesGeneration.value)
     private val recentDeAmpedUrls = LinkedHashMap<String, Long>()
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
-    private val assetLoader: WebViewAssetLoader = run {
-        val resourcesHandler = WebViewAssetLoader.ResourcesPathHandler(appContext.applicationContext)
-        val restrictedFontHandler = WebViewAssetLoader.PathHandler { path ->
-            if (path in ALLOWED_ASSET_FONT_PATHS) {
-                resourcesHandler.handle(path)
-            } else {
-                null
-            }
-        }
-        WebViewAssetLoader.Builder()
-            .setDomain(ASSET_LOADER_DOMAIN)
-            .addPathHandler("/res/", restrictedFontHandler)
-            .build()
-    }
 
     @Volatile
     private var currentOverrides = OriginOverrides(origin = "")
@@ -298,6 +311,9 @@ class WebViewSession internal constructor(
 
     @Volatile
     private var passkeysEnabled: Boolean = true
+
+    @Volatile
+    private var blockCookieBannersEnabled: Boolean = true
 
     @Volatile
     private var multiProfileBound: Boolean = false
@@ -327,15 +343,20 @@ class WebViewSession internal constructor(
     private var lastAppliedBottomInsetPx: Int = -1
     private var hasInjectedLiveOverrides: Boolean = false
     private var hasInjectedDarkReader: Boolean = false
+    private var hasAppliedHiddenSelectors: Boolean = false
     private var lastHistorySnapshotUrl: String = ""
     private var lastHistorySnapshotAtMs: Long = 0L
 
     private var lastTouchXRatio: Float = 0.5f
     private var lastTouchYRatio: Float = 0.5f
     private var lastScrollY: Int = 0
+    private var lastReportedScrollY: Int = 0
     private var isTouchActive: Boolean = false
     private var suppressScrollEventsUntilMs: Long = 0L
     private var layoutChangeListener: View.OnLayoutChangeListener? = null
+
+    private fun isCookieBannerBlockingActive(): Boolean =
+        blockCookieBannersEnabled && currentOverrides.blockAdsAndTrackers
 
     private val _state = MutableStateFlow(
         EngineSessionState(
@@ -378,12 +399,7 @@ class WebViewSession internal constructor(
         }
         if (isPrivate) {
             view.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-            PasskeySupportHelper.applyWebAuthnSupport(
-                settings = view.settings,
-                isPrivate = true,
-                passkeysEnabled = false,
-            )
-            val bound = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
+            val bound = pool.isFeatureSupportedCached(WebViewFeature.MULTI_PROFILE) &&
                 runCatching { WebViewCompat.setProfile(view, EPHEMERAL_PROFILE_NAME) }.isSuccess
             multiProfileBound = bound
             if (bound) {
@@ -406,11 +422,6 @@ class WebViewSession internal constructor(
         } else {
             multiProfileBound = false
             view.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_YES
-            PasskeySupportHelper.applyWebAuthnSupport(
-                settings = view.settings,
-                isPrivate = false,
-                passkeysEnabled = passkeysEnabled,
-            )
             runCatching {
                 val cm = CookieManager.getInstance()
                 sessionCookieManager = cm
@@ -424,8 +435,8 @@ class WebViewSession internal constructor(
         // globally without the document-start closure deleting window.focalBridge and binding
         // the per-session secret token.
         if (
-            !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
-            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+            !pool.isFeatureSupportedCached(WebViewFeature.WEB_MESSAGE_LISTENER) ||
+            !pool.isFeatureSupportedCached(WebViewFeature.DOCUMENT_START_SCRIPT)
         ) {
             return
         }
@@ -476,10 +487,12 @@ class WebViewSession internal constructor(
                                 val classes = jsonArrayToStringList(json.optJSONArray("classes"), limit = 512)
                                 val ids = jsonArrayToStringList(json.optJSONArray("ids"), limit = 512)
                                 if (classes.isEmpty() && ids.isEmpty()) return@launch
+                                val includeCookieBanners = isCookieBannerBlockingActive()
                                 val dynamicCss = adblockController.cosmeticCssForClassesAndIds(
                                     url = verifiedUrl,
                                     classes = classes,
                                     ids = ids,
+                                    includeCookieBanners = includeCookieBanners,
                                 )
                                 if (dynamicCss.isNotBlank() && !disposed.get()) {
                                     val reply = JSONObject()
@@ -529,7 +542,8 @@ class WebViewSession internal constructor(
                                 if (lastObservedRulesGeneration.getAndSet(currentGen) != currentGen) {
                                     cosmeticCssCache.evictAll()
                                 }
-                                val cacheKey = "$originScheme://$originHost"
+                                val includeCookieBanners = isCookieBannerBlockingActive()
+                                val cacheKey = "$originScheme://$originHost|cb=${if (includeCookieBanners) 1 else 0}"
                                 val cachedCss = cosmeticCssCache.get(cacheKey)
                                 if (cachedCss != null) {
                                     if (cachedCss.isNotBlank()) {
@@ -541,7 +555,10 @@ class WebViewSession internal constructor(
                                     }
                                 } else {
                                     sessionScope.launch(Dispatchers.Default) {
-                                        val css = adblockController.cosmeticCssForUrl(verifiedUrl)
+                                        val css = adblockController.cosmeticCssForUrl(
+                                            url = verifiedUrl,
+                                            includeCookieBanners = includeCookieBanners,
+                                        )
                                         val engineReady =
                                             (adblockController as? NativeAdblockController)?.isNativeEngineActive
                                                 ?: true
@@ -635,6 +652,7 @@ class WebViewSession internal constructor(
                                 val rawSelector = json.optString("selector", "")
                                 val sanitized = ElementZapperScripts.sanitizeSelector(rawSelector)
                                 if (sanitized != null) {
+                                    hasAppliedHiddenSelectors = true
                                     val origin = _state.value.domain.ifBlank { originHost.removePrefix("www.") }
                                     _events.tryEmit(
                                         EngineSessionEvent.ElementZapped(
@@ -653,10 +671,28 @@ class WebViewSession internal constructor(
         }
     }
 
-    private fun installDocumentStartScripts(view: WebView) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+    private fun syncCookieBannerScriptHandler(view: WebView) {
+        if (!pool.isFeatureSupportedCached(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        if (isCookieBannerBlockingActive()) {
+            if (cookieBannerScriptHandler == null) {
+                runCatching {
+                    cookieBannerScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                        view,
+                        CookieBannerRemoverScripts.COOKIE_BANNER_REMOVER_JS,
+                        ALLOWED_BRIDGE_ORIGIN_RULES,
+                    )
+                }
+            }
+        } else {
+            runCatching { cookieBannerScriptHandler?.remove() }
+            cookieBannerScriptHandler = null
+        }
+    }
 
-        if (isPrivate && !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+    private fun installDocumentStartScripts(view: WebView) {
+        if (!pool.isFeatureSupportedCached(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+
+        if (isPrivate && !pool.isFeatureSupportedCached(WebViewFeature.MULTI_PROFILE)) {
             runCatching {
                 documentScriptHandlers += WebViewCompat.addDocumentStartJavaScript(
                     view,
@@ -675,6 +711,8 @@ class WebViewSession internal constructor(
                 )
             }
         }
+
+        syncCookieBannerScriptHandler(view)
 
         // Single unified document-start IIFE that captures `window.focalBridge` into a private
         // lexical closure, deletes `window.focalBridge`, and signs frames with `bridgeSessionToken`.
@@ -729,7 +767,11 @@ class WebViewSession internal constructor(
             if (nowMs < suppressScrollEventsUntilMs) {
                 return@setOnScrollChangeListener
             }
+            if (dy == 0 && scrollY <= 0 && lastReportedScrollY <= 0) {
+                return@setOnScrollChangeListener
+            }
             if (dy != 0 || scrollY <= 0) {
+                lastReportedScrollY = scrollY
                 _events.tryEmit(
                     EngineSessionEvent.ScrollDeltaChanged(
                         scrollY = scrollY,
@@ -1059,8 +1101,10 @@ class WebViewSession internal constructor(
 
                 // Short-circuit non-network URIs (`data:`, `blob:`, `about:`, `javascript:`, etc.)
                 // before invoking JNI so inline assets never cross FFI.
-                val scheme = reqUrl.scheme?.lowercase(Locale.ROOT)
-                if (scheme != "http" && scheme != "https") return null
+                val scheme = reqUrl.scheme
+                if (!scheme.equals("https", ignoreCase = true) && !scheme.equals("http", ignoreCase = true)) {
+                    return null
+                }
 
                 val requestUrl = reqUrl.toString()
                 val sourceUrl = _state.value.url
@@ -1070,6 +1114,7 @@ class WebViewSession internal constructor(
                     requestUrl = requestUrl,
                     sourceUrl = sourceUrl,
                     resourceType = resourceType,
+                    includeCookieBanners = isCookieBannerBlockingActive(),
                 )
                 if (!decision.matched) return null
 
@@ -1107,20 +1152,28 @@ class WebViewSession internal constructor(
                     currentOverrides = cleanDefaults
                     resetOverrides = cleanDefaults
                     view?.settings?.let { settings ->
-                        settings.javaScriptEnabled = cleanDefaults.javascriptEnabled
-                        settings.textZoom = cleanDefaults.pageZoomPercent
-                        settings.userAgentString = defaultMobileUserAgent
-                        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                        if (settings.javaScriptEnabled != cleanDefaults.javascriptEnabled) {
+                            settings.javaScriptEnabled = cleanDefaults.javascriptEnabled
+                        }
+                        if (settings.textZoom != cleanDefaults.pageZoomPercent) {
+                            settings.textZoom = cleanDefaults.pageZoomPercent
+                        }
+                        if (settings.userAgentString != defaultMobileUserAgent) {
+                            settings.userAgentString = defaultMobileUserAgent
+                        }
+                        if (pool.isFeatureSupportedCached(WebViewFeature.ALGORITHMIC_DARKENING)) {
                             runCatching {
                                 WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false)
                             }
                         }
                     }
+                    view?.let(::syncCookieBannerScriptHandler)
                 }
 
                 lastAppliedBottomInsetPx = -1
                 hasInjectedLiveOverrides = false
                 hasInjectedDarkReader = false
+                hasAppliedHiddenSelectors = false
                 cancelAndResetTranslation(resetState = false)
                 sessionBlockedCount.set(0L)
                 _telemetry.update {
@@ -1178,7 +1231,12 @@ class WebViewSession internal constructor(
                         )
                     }
                 }
-                if (!isErrorCommit && safeUrl.isNotBlank() && safeUrl != prevUrl) {
+                if (
+                    !isErrorCommit &&
+                    safeUrl.isNotBlank() &&
+                    safeUrl != prevUrl &&
+                    !isFragmentOnlyChange(prevUrl, safeUrl)
+                ) {
                     _events.tryEmit(EngineSessionEvent.NavigationCommitted(url = safeUrl, isMainFrame = true))
                 }
             }
@@ -1205,22 +1263,27 @@ class WebViewSession internal constructor(
                 if (bottomChromeInsetPx > 0) {
                     applyBottomChromeInsetJs(view, bottomChromeInsetPx)
                 }
-                // Fallback cosmetic & GPC injection if DocumentStartJavaScript was unavailable on older WebView APK
-                if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                // Fallback cosmetic, cookie banner & GPC injection if DocumentStartJavaScript was unavailable on older WebView APK
+                if (!pool.isFeatureSupportedCached(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     if (gpcEnabled) {
                         view?.evaluateJavascript(ElementZapperScripts.GLOBAL_PRIVACY_CONTROL_JS, null)
+                    }
+                    if (isCookieBannerBlockingActive() && safeUrl.isNotBlank() && !safeUrl.equals("about:blank", ignoreCase = true)) {
+                        view?.evaluateJavascript(CookieBannerRemoverScripts.RUN_COOKIE_BANNER_ONCE_JS, null)
                     }
                     if (currentOverrides.blockAdsAndTrackers && safeUrl.isNotBlank()) {
                         val currentGen = adblockController.filterRulesGeneration.value
                         if (lastObservedRulesGeneration.getAndSet(currentGen) != currentGen) {
                             cosmeticCssCache.evictAll()
                         }
+                        val includeCookieBanners = isCookieBannerBlockingActive()
                         val parsedUri = runCatching { Uri.parse(safeUrl) }.getOrNull()
-                        val cacheKey = if (parsedUri?.scheme != null && parsedUri.host != null) {
+                        val baseKey = if (parsedUri?.scheme != null && parsedUri.host != null) {
                             "${parsedUri.scheme?.lowercase(Locale.ROOT)}://${parsedUri.host?.lowercase(Locale.ROOT)}"
                         } else {
                             safeUrl
                         }
+                        val cacheKey = "$baseKey|cb=${if (includeCookieBanners) 1 else 0}"
                         val cachedCss = cosmeticCssCache.get(cacheKey)
                         if (cachedCss != null) {
                             if (cachedCss.isNotBlank()) {
@@ -1228,7 +1291,10 @@ class WebViewSession internal constructor(
                             }
                         } else {
                             sessionScope.launch(Dispatchers.Default) {
-                                val css = adblockController.cosmeticCssForUrl(safeUrl)
+                                val css = adblockController.cosmeticCssForUrl(
+                                    url = safeUrl,
+                                    includeCookieBanners = includeCookieBanners,
+                                )
                                 val engineReady =
                                     (adblockController as? NativeAdblockController)?.isNativeEngineActive
                                         ?: true
@@ -1266,7 +1332,7 @@ class WebViewSession internal constructor(
                 }
                 val totalBlocked = sessionBlockedCount.get()
                 applyLiveOverridesJs(view, safeUrl)
-                applyHiddenSelectorsForPage(view, safeUrl, onlyIfNonEmpty = false)
+                applyHiddenSelectorsForPage(view, safeUrl, onlyIfNonEmpty = !hasAppliedHiddenSelectors)
                 val insetPx = bottomChromeInsetPx
                 if (insetPx > 0 || lastAppliedBottomInsetPx > 0) {
                     applyBottomChromeInsetJs(view, insetPx)
@@ -1804,7 +1870,6 @@ class WebViewSession internal constructor(
                 if (_state.value.isElementZapperActive) {
                     setElementZapperActive(false)
                 }
-                captureHistorySnapshotAsyncIfNotRecent(pushToForward = true)
             }
             historyFrames.popBack()
             webView.goBack()
@@ -1839,14 +1904,23 @@ class WebViewSession internal constructor(
         _state.update { it.copy(activeOverrides = overrides) }
         runOnMain {
             if (disposed.get()) return@runOnMain
-            webView.settings.javaScriptEnabled = overrides.javascriptEnabled
-            webView.settings.textZoom = overrides.pageZoomPercent.coerceIn(75, 200)
-            webView.settings.userAgentString = if (overrides.desktopSite) {
+            syncCookieBannerScriptHandler(webView)
+            if (webView.settings.javaScriptEnabled != overrides.javascriptEnabled) {
+                webView.settings.javaScriptEnabled = overrides.javascriptEnabled
+            }
+            val desiredZoom = overrides.pageZoomPercent.coerceIn(75, 200)
+            if (webView.settings.textZoom != desiredZoom) {
+                webView.settings.textZoom = desiredZoom
+            }
+            val desiredUa = if (overrides.desktopSite) {
                 DESKTOP_USER_AGENT
             } else {
                 defaultMobileUserAgent
             }
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            if (webView.settings.userAgentString != desiredUa) {
+                webView.settings.userAgentString = desiredUa
+            }
+            if (pool.isFeatureSupportedCached(WebViewFeature.ALGORITHMIC_DARKENING)) {
                 runCatching {
                     WebSettingsCompat.setAlgorithmicDarkeningAllowed(
                         webView.settings,
@@ -2249,7 +2323,7 @@ class WebViewSession internal constructor(
         runOnMain {
             WebViewSnapshotHelper.captureViewportThumbnailAsync(
                 webView = webView,
-                maxWidthPx = maxWidthPx,
+                maxWidthPx = maxWidthPx.coerceAtMost(WebViewSnapshotHelper.THUMBNAIL_MAX_WIDTH_PX),
                 scope = sessionScope,
                 canCapture = ::isSnapshotCaptureEligible,
                 isAlive = { !disposed.get() },
@@ -2458,7 +2532,7 @@ class WebViewSession internal constructor(
         if (disposed.get()) return
         runOnMain {
             if (disposed.get()) return@runOnMain
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            if (pool.isFeatureSupportedCached(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                 if (enabled) {
                     if (gpcScriptHandler == null) {
                         runCatching {
@@ -2492,6 +2566,33 @@ class WebViewSession internal constructor(
                 isPrivate = isPrivate,
                 passkeysEnabled = enabled,
             )
+        }
+    }
+
+    override fun setBlockCookieBanners(enabled: Boolean) {
+        blockCookieBannersEnabled = enabled
+        cosmeticCssCache.evictAll()
+        if (disposed.get()) return
+        runOnMain {
+            if (disposed.get()) return@runOnMain
+            syncCookieBannerScriptHandler(webView)
+            if (isCookieBannerBlockingActive()) {
+                val currentUrl = webView.url ?: _state.value.url
+                if (
+                    currentUrl.isNotBlank() &&
+                    !currentUrl.equals("about:blank", ignoreCase = true) &&
+                    !WebViewErrorClassifier.isInternalErrorPageUrl(currentUrl)
+                ) {
+                    webView.evaluateJavascript(CookieBannerRemoverScripts.RUN_COOKIE_BANNER_ONCE_JS, null)
+                }
+            } else {
+                runCatching {
+                    webView.evaluateJavascript(
+                        "(function(){ if (typeof window.__focalCancelCookieRemover === 'function') window.__focalCancelCookieRemover(); })();",
+                        null,
+                    )
+                }
+            }
         }
     }
 
@@ -2544,6 +2645,11 @@ class WebViewSession internal constructor(
         if (disposed.get()) return
         runOnMain {
             if (disposed.get()) return@runOnMain
+            if (!active) {
+                historyFrames.clear()
+                lastHistorySnapshotUrl = ""
+                lastHistorySnapshotAtMs = 0L
+            }
             val keepAlive = active || _state.value.activeMedia?.isPlaying == true
             if (keepAlive) {
                 isWebViewPaused = false
@@ -2612,6 +2718,12 @@ class WebViewSession internal constructor(
     private fun applyHiddenSelectorsJs(view: WebView?, selectors: List<String>) {
         if (disposed.get()) return
         val target = view ?: return
+        if (selectors.isEmpty()) {
+            if (!hasAppliedHiddenSelectors) return
+            hasAppliedHiddenSelectors = false
+        } else {
+            hasAppliedHiddenSelectors = true
+        }
         target.evaluateJavascript(ElementZapperScripts.buildHiddenSelectorsCssScript(selectors), null)
     }
 
@@ -2844,7 +2956,6 @@ class WebViewSession internal constructor(
         sessionScope.cancel()
         blobTransferAssembler.cancelAll()
         historyFrames.clear()
-        cosmeticCssCache.evictAll()
         lastHistorySnapshotUrl = ""
         lastHistorySnapshotAtMs = 0L
         runOnMain {
@@ -2857,6 +2968,8 @@ class WebViewSession internal constructor(
             activeTranslationJob = null
             runCatching { gpcScriptHandler?.remove() }
             gpcScriptHandler = null
+            runCatching { cookieBannerScriptHandler?.remove() }
+            cookieBannerScriptHandler = null
             documentScriptHandlers.forEach { handler -> runCatching { handler.remove() } }
             documentScriptHandlers.clear()
             layoutChangeListener?.let { listener ->
@@ -2874,7 +2987,7 @@ class WebViewSession internal constructor(
             runCatching { webView.setOnScrollChangeListener(null) }
             runCatching { webView.setOnTouchListener(null) }
             runCatching { webView.setOnLongClickListener(null) }
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            if (pool.isFeatureSupportedCached(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                 runCatching { WebViewCompat.removeWebMessageListener(webView, JS_BRIDGE_NAME) }
             }
             runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
@@ -2883,6 +2996,12 @@ class WebViewSession internal constructor(
                     webView.context.applicationContext
             }
             runCatching { webView.stopLoading() }
+            runCatching { webView.onPause() }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching {
+                    webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+                }
+            }
             if (isPrivate) {
                 runCatching { webView.clearHistory() }
                 if (multiProfileBound) {

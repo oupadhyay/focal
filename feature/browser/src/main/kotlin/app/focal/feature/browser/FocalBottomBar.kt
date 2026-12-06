@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -401,7 +404,7 @@ fun FocalBottomBar(
                     SiteFavicon(
                         urlOrDomain = pageUrl.ifBlank { domainOrHint },
                         liveBitmap = favicon,
-                        allowNetworkFetch = true,
+                        allowNetworkFetch = !isLoading,
                         size = 16.dp,
                         cornerRadius = 4.dp,
                     )
@@ -478,16 +481,27 @@ private fun LoadProgressHairline(
     val progressFlow = remember(telemetryFlow) {
         telemetryFlow?.map { it.loadProgress }?.distinctUntilChanged()
     }
-    val progress = progressFlow
+    val progressState = progressFlow
         ?.collectAsState(initial = telemetryFlow?.value?.loadProgress ?: fallbackProgress)
-        ?.value
-        ?: fallbackProgress
-    if (isLoading && progress in 1..99) {
+    val latestFallbackProgress = rememberUpdatedState(fallbackProgress)
+    val isVisible by remember(isLoading, progressState) {
+        derivedStateOf {
+            val p = progressState?.value ?: latestFallbackProgress.value
+            isLoading && p in 1..99
+        }
+    }
+    if (isVisible) {
         val colors = FocalTheme.colors
         Box(
             modifier = modifier
-                .fillMaxWidth((progress / 100f).coerceIn(0.08f, 1f))
+                .fillMaxWidth()
                 .height(1.5.dp)
+                .graphicsLayer {
+                    val p = progressState?.value ?: latestFallbackProgress.value
+                    val fraction = (p / 100f).coerceIn(0.08f, 1f)
+                    scaleX = fraction
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
                 .clip(CircleShape)
                 .background(colors.inkPrimary.copy(alpha = 0.65f))
                 .testTag("load_progress_hairline"),

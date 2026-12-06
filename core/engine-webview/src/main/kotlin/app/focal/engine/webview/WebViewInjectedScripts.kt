@@ -77,8 +77,8 @@ internal fun verifySameOriginUrl(
         try {
             val parsed = Uri.parse(reportedUrl)
             if (
-                parsed.scheme?.lowercase() == originScheme &&
-                parsed.host?.lowercase() == originHost
+                parsed.scheme.equals(originScheme, ignoreCase = true) &&
+                parsed.host.equals(originHost, ignoreCase = true)
             ) {
                 return reportedUrl
             }
@@ -111,9 +111,12 @@ internal fun extractHostDomain(url: String): String {
 internal fun inferAdblockResourceType(request: WebResourceRequest): String {
     if (request.isForMainFrame) return "main_frame"
     val headers = request.requestHeaders
-    val secFetchDest = headers?.entries
-        ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
-        ?.value
+    val rawSecFetchDest = headers?.get("Sec-Fetch-Dest")
+        ?: headers?.get("sec-fetch-dest")
+        ?: headers?.entries
+            ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+            ?.value
+    val secFetchDest = rawSecFetchDest
         ?.trim()
         ?.lowercase(Locale.ROOT)
     when (secFetchDest) {
@@ -127,9 +130,12 @@ internal fun inferAdblockResourceType(request: WebResourceRequest): String {
         "empty" -> return "xmlhttprequest"
     }
 
-    val accept = headers?.entries
-        ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
-        ?.value
+    val rawAccept = headers?.get("Accept")
+        ?: headers?.get("accept")
+        ?: headers?.entries
+            ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
+            ?.value
+    val accept = rawAccept
         ?.lowercase(Locale.ROOT)
         .orEmpty()
     val path = request.url?.path?.lowercase(Locale.ROOT).orEmpty()
@@ -146,6 +152,8 @@ internal fun inferAdblockResourceType(request: WebResourceRequest): String {
             (accept.contains("image/") && !accept.contains("text/html")) -> "image"
         accept.contains("text/html") -> "subdocument"
         accept.contains("application/json") ||
+            headers?.containsKey("X-Requested-With") == true ||
+            headers?.containsKey("x-requested-with") == true ||
             headers?.keys?.any { it.equals("X-Requested-With", ignoreCase = true) } == true -> "xmlhttprequest"
         else -> "other"
     }
@@ -244,8 +252,23 @@ internal const val FOCAL_EPHEMERAL_COOKIE_SHIELD_JS = """
 })();
 """
 
+private fun quoteJsString(value: String): String = buildString(value.length + 2) {
+    append('"')
+    for (ch in value) {
+        when (ch) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> append(ch)
+        }
+    }
+    append('"')
+}
+
 internal fun buildDocumentStartBootstrapJs(sessionToken: String): String {
-    val quotedToken = JSONObject.quote(sessionToken)
+    val quotedToken = quoteJsString(sessionToken)
     return """
 (function() {
   const bridge = window.focalBridge;
@@ -288,154 +311,174 @@ $FOCAL_BLOB_DOWNLOAD_HOOK_JS
     } catch (_) {}
   };
 
-  postBridge({ type: 'doc_start', url: location.href, frameId: FRAME_ID });
-
-  document.addEventListener('DOMContentLoaded', function() {
-    if (window !== window.top) return;
+  const isTopFrame = window === window.top;
+  let isSameOriginSubframe = false;
+  if (!isTopFrame) {
     try {
-      const paras = document.querySelectorAll('article p, main p, p');
-      let chars = 0;
-      for (let i = 0; i < Math.min(paras.length, 25); i++) {
-        chars += (paras[i].textContent || '').trim().length;
-      }
-      const iconNode = document.querySelector(
-        'link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"], link[rel="icon"][sizes*="192"], link[rel="icon"][sizes*="128"], link[rel="icon"][sizes*="64"], link[rel="icon"][sizes*="32"], link[rel="icon"], link[rel="shortcut icon"]'
-      );
-      postBridge({
-        type: 'page_meta',
-        readerEligible: chars >= 480,
-        lang: document.documentElement.lang || '',
-        iconUrl: (iconNode && iconNode.href) ? iconNode.href : ''
-      });
+      isSameOriginSubframe = location.origin !== 'null' && window.top.location.origin === location.origin;
+    } catch (_) {
+      isSameOriginSubframe = false;
+    }
+  }
+  if (isTopFrame || !isSameOriginSubframe) {
+    postBridge({ type: 'doc_start', url: location.href, frameId: FRAME_ID });
+  }
 
-      const classSet = new Set();
-      const idSet = new Set();
-      const allEls = document.querySelectorAll('[class], [id]');
-      for (let i = 0; i < Math.min(allEls.length, 1200); i++) {
-        const el = allEls[i];
-        if (el.id && idSet.size < 400) idSet.add(el.id);
-        if (el.classList && classSet.size < 400) {
-          for (let j = 0; j < el.classList.length && classSet.size < 400; j++) {
-            classSet.add(el.classList[j]);
+  if (window === window.top) {
+    function runDeferredScan() {
+      try {
+        const paras = document.querySelectorAll('article p, main p, p');
+        let chars = 0;
+        for (let i = 0; i < Math.min(paras.length, 25); i++) {
+          chars += (paras[i].textContent || '').trim().length;
+        }
+        const iconNode = document.querySelector(
+          'link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"], link[rel="icon"][sizes*="192"], link[rel="icon"][sizes*="128"], link[rel="icon"][sizes*="64"], link[rel="icon"][sizes*="32"], link[rel="icon"], link[rel="shortcut icon"]'
+        );
+        postBridge({
+          type: 'page_meta',
+          readerEligible: chars >= 480,
+          lang: document.documentElement.lang || '',
+          iconUrl: (iconNode && iconNode.href) ? iconNode.href : ''
+        });
+
+        const classSet = new Set();
+        const idSet = new Set();
+        const allEls = document.querySelectorAll('[class], [id]');
+        for (let i = 0; i < Math.min(allEls.length, 1200); i++) {
+          const el = allEls[i];
+          if (el.id && idSet.size < 400) idSet.add(el.id);
+          if (el.classList && classSet.size < 400) {
+            for (let j = 0; j < el.classList.length && classSet.size < 400; j++) {
+              classSet.add(el.classList[j]);
+            }
           }
         }
-      }
-      if (classSet.size > 0 || idSet.size > 0) {
-        postBridge({
-          type: 'dom_classes_ids',
-          url: location.href,
-          classes: Array.from(classSet),
-          ids: Array.from(idSet)
-        });
-      }
-    } catch (_) {}
-  }, { once: true });
+        if (classSet.size > 0 || idSet.size > 0) {
+          postBridge({
+            type: 'dom_classes_ids',
+            url: location.href,
+            classes: Array.from(classSet),
+            ids: Array.from(idSet)
+          });
+        }
+      } catch (_) {}
+    }
 
-  window.__focalFormDirty = false;
-  function checkEditable(el) {
-    if (!el) return false;
-    const tag = (el.tagName || '').toLowerCase();
-    if (tag === 'textarea') return (el.value || '').trim().length > 0;
-    if (tag === 'input') {
-      const t = (el.type || 'text').toLowerCase();
-      if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'range', 'reset', 'file', 'image', 'color'].indexOf(t) >= 0) return false;
-      return (el.value || '').trim().length > 0;
-    }
-    if (el.isContentEditable) return (el.textContent || '').trim().length > 0;
-    return false;
-  }
-  function scanAnyEditableDirty() {
-    const nodes = document.querySelectorAll('textarea, input, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]');
-    for (let i = 0; i < nodes.length; i++) {
-      if (checkEditable(nodes[i])) return true;
-    }
-    return false;
-  }
-  function notifyDirty(val) {
-    if (window.__focalFormDirty === val) return;
-    window.__focalFormDirty = val;
-    postBridge({ type: 'form_dirty', dirty: val });
-  }
-  function handleEditableMutation(e) {
-    if (!e || !e.isTrusted) return;
-    if (checkEditable(e.target)) {
-      notifyDirty(true);
-    } else if (window.__focalFormDirty) {
-      notifyDirty(scanAnyEditableDirty());
-    }
-  }
-  document.addEventListener('input', handleEditableMutation, { capture: true, passive: true });
-  document.addEventListener('change', handleEditableMutation, { capture: true, passive: true });
-  document.addEventListener('reset', function(e) {
-    if (e && !e.isTrusted) return;
-    setTimeout(function() { notifyDirty(scanAnyEditableDirty()); }, 0);
-  }, { capture: true, passive: true });
-  document.addEventListener('submit', function(e) {
-    if (e && !e.isTrusted) return;
-    notifyDirty(false);
-  }, { capture: true, passive: true });
+    document.addEventListener('DOMContentLoaded', function() {
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(runDeferredScan, { timeout: 900 });
+      } else {
+        setTimeout(runDeferredScan, 150);
+      }
+    }, { once: true });
 
-  window.__focalPreferredPlaybackRate = window.__focalPreferredPlaybackRate || 1.0;
-  function isRealMediaElement(el) {
-    if (!el || !el.tagName) return false;
-    const tag = el.tagName.toLowerCase();
-    if (tag !== 'video' && tag !== 'audio') return false;
-    if (typeof HTMLMediaElement !== 'undefined' && !(el instanceof HTMLMediaElement)) return false;
-    return document.contains(el);
-  }
-  function reportMedia(el, playing) {
-    if (!isRealMediaElement(el)) return;
-    if (window.__focalPreferredPlaybackRate && Math.abs(el.playbackRate - window.__focalPreferredPlaybackRate) > 0.02) {
-      el.playbackRate = window.__focalPreferredPlaybackRate;
+    window.__focalFormDirty = false;
+    function checkEditable(el) {
+      if (!el) return false;
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'textarea') return (el.value || '').trim().length > 0;
+      if (tag === 'input') {
+        const t = (el.type || 'text').toLowerCase();
+        if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'range', 'reset', 'file', 'image', 'color'].indexOf(t) >= 0) return false;
+        return (el.value || '').trim().length > 0;
+      }
+      if (el.isContentEditable) return (el.textContent || '').trim().length > 0;
+      return false;
     }
-    postBridge({
-      type: 'media_state',
-      active: true,
-      playing: playing,
-      rate: el.playbackRate || 1.0,
-      hasVideo: el.tagName.toLowerCase() === 'video',
-      duration: Number.isFinite(el.duration) ? el.duration : 0,
-      currentTime: el.currentTime || 0,
-      title: document.title || ''
+    function scanAnyEditableDirty() {
+      const nodes = document.querySelectorAll('textarea, input, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]');
+      for (let i = 0; i < nodes.length; i++) {
+        if (checkEditable(nodes[i])) return true;
+      }
+      return false;
+    }
+    function notifyDirty(val) {
+      if (window.__focalFormDirty === val) return;
+      window.__focalFormDirty = val;
+      postBridge({ type: 'form_dirty', dirty: val });
+    }
+    function handleEditableMutation(e) {
+      if (!e || !e.isTrusted) return;
+      if (checkEditable(e.target)) {
+        notifyDirty(true);
+      } else if (window.__focalFormDirty) {
+        notifyDirty(scanAnyEditableDirty());
+      }
+    }
+    document.addEventListener('input', handleEditableMutation, { capture: true, passive: true });
+    document.addEventListener('change', handleEditableMutation, { capture: true, passive: true });
+    document.addEventListener('reset', function(e) {
+      if (e && !e.isTrusted) return;
+      setTimeout(function() { notifyDirty(scanAnyEditableDirty()); }, 0);
+    }, { capture: true, passive: true });
+    document.addEventListener('submit', function(e) {
+      if (e && !e.isTrusted) return;
+      notifyDirty(false);
+    }, { capture: true, passive: true });
+
+    window.__focalPreferredPlaybackRate = window.__focalPreferredPlaybackRate || 1.0;
+    function isRealMediaElement(el) {
+      if (!el || !el.tagName) return false;
+      const tag = el.tagName.toLowerCase();
+      if (tag !== 'video' && tag !== 'audio') return false;
+      if (typeof HTMLMediaElement !== 'undefined' && !(el instanceof HTMLMediaElement)) return false;
+      return document.contains(el);
+    }
+    function reportMedia(el, playing) {
+      if (!isRealMediaElement(el)) return;
+      if (window.__focalPreferredPlaybackRate && Math.abs(el.playbackRate - window.__focalPreferredPlaybackRate) > 0.02) {
+        el.playbackRate = window.__focalPreferredPlaybackRate;
+      }
+      postBridge({
+        type: 'media_state',
+        active: true,
+        playing: playing,
+        rate: el.playbackRate || 1.0,
+        hasVideo: el.tagName.toLowerCase() === 'video',
+        duration: Number.isFinite(el.duration) ? el.duration : 0,
+        currentTime: el.currentTime || 0,
+        title: document.title || ''
+      });
+    }
+    function reportMediaInactive() {
+      const all = document.querySelectorAll('video, audio');
+      for (let i = 0; i < all.length; i++) {
+        const m = all[i];
+        if (isRealMediaElement(m) && !m.paused && !m.ended && m.readyState > 0) {
+          reportMedia(m, true);
+          return;
+        }
+      }
+      postBridge({ type: 'media_state', active: false, playing: false });
+    }
+    document.addEventListener('play', function(e) {
+      if (isRealMediaElement(e.target)) reportMedia(e.target, true);
+    }, true);
+    document.addEventListener('pause', function(e) {
+      if (isRealMediaElement(e.target)) reportMedia(e.target, false);
+    }, true);
+    document.addEventListener('ratechange', function(e) {
+      if (isRealMediaElement(e.target)) reportMedia(e.target, !e.target.paused);
+    }, true);
+    document.addEventListener('ended', function(e) {
+      const t = (e.target && e.target.tagName || '').toLowerCase();
+      if (t === 'video' || t === 'audio') reportMediaInactive();
+    }, true);
+    document.addEventListener('emptied', function(e) {
+      const t = (e.target && e.target.tagName || '').toLowerCase();
+      if (t === 'video' || t === 'audio') reportMediaInactive();
+    }, true);
+
+    window.addEventListener('__focal_zapper_event', function(e) {
+      try {
+        if (!window.__focalZapperActive) return;
+        const sel = e && e.detail && typeof e.detail.selector === 'string' ? e.detail.selector : '';
+        if (!sel) return;
+        postBridge({ type: 'element_zapped', selector: sel });
+      } catch (_) {}
     });
   }
-  function reportMediaInactive() {
-    const all = document.querySelectorAll('video, audio');
-    for (let i = 0; i < all.length; i++) {
-      const m = all[i];
-      if (isRealMediaElement(m) && !m.paused && !m.ended && m.readyState > 0) {
-        reportMedia(m, true);
-        return;
-      }
-    }
-    postBridge({ type: 'media_state', active: false, playing: false });
-  }
-  document.addEventListener('play', function(e) {
-    if (isRealMediaElement(e.target)) reportMedia(e.target, true);
-  }, true);
-  document.addEventListener('pause', function(e) {
-    if (isRealMediaElement(e.target)) reportMedia(e.target, false);
-  }, true);
-  document.addEventListener('ratechange', function(e) {
-    if (isRealMediaElement(e.target)) reportMedia(e.target, !e.target.paused);
-  }, true);
-  document.addEventListener('ended', function(e) {
-    const t = (e.target && e.target.tagName || '').toLowerCase();
-    if (t === 'video' || t === 'audio') reportMediaInactive();
-  }, true);
-  document.addEventListener('emptied', function(e) {
-    const t = (e.target && e.target.tagName || '').toLowerCase();
-    if (t === 'video' || t === 'audio') reportMediaInactive();
-  }, true);
-
-  window.addEventListener('__focal_zapper_event', function(e) {
-    try {
-      if (!window.__focalZapperActive) return;
-      const sel = e && e.detail && typeof e.detail.selector === 'string' ? e.detail.selector : '';
-      if (!sel) return;
-      postBridge({ type: 'element_zapped', selector: sel });
-    } catch (_) {}
-  });
 })();
 """
 }
