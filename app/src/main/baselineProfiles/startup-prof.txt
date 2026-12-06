@@ -11,13 +11,11 @@ HSPLapp/focal/MainActivity;->onCreate(Landroid/os/Bundle;)V
 HSPLapp/focal/MainActivity;->onStart()V
 HSPLapp/focal/MainActivity;->onNewIntent(Landroid/content/Intent;)V
 Lapp/focal/FocalInstantLaunchShellView;
-Lapp/focal/FocalInstantLaunchShellView$InstantSmokedGlassCardDrawable;
-Lapp/focal/FocalInstantLaunchShellView$InstantBrandIconView;
-Lapp/focal/FocalInstantLaunchShellView$InstantApertureButtonView;
-Lapp/focal/FocalInstantLaunchShellView$InstantChevronDownView;
+Lapp/focal/FocalInstantLaunchShellView$Companion;
 Lapp/focal/FocalInstantLaunchShellView$Palette;
 Lapp/focal/FocalInstantLaunchShellView$InstantPin;
 Lapp/focal/FocalInstantLaunchShellView$InstantBrandMark;
+HSPLapp/focal/FocalInstantLaunchShellView;-><init>(Landroid/content/Context;Lkotlin/jvm/functions/Function0;)V
 Lapp/focal/InstantLaunchPendingInput;
 Lapp/focal/FocalComposeHostKt;
 Lapp/focal/FocalComposeHostBridge;

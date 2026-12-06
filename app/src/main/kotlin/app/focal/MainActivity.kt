@@ -115,9 +115,11 @@ class MainActivity : ComponentActivity() {
                 },
             )
             instantShellView = shell
-            container.setBackgroundColor(shell.canvasBackgroundColor)
+            container.background = null
             container.addView(shell)
             setContentView(container)
+            // Eliminate redundant DecorView full-screen fill behind opaque Frame-1 shell
+            window.setBackgroundDrawable(null)
 
             // Match system bar icon contrast immediately on Frame 1
             val insetsController = WindowCompat.getInsetsController(window, window.decorView)
@@ -145,20 +147,26 @@ class MainActivity : ComponentActivity() {
                         vto.removeOnDrawListener(this)
                     }
                 }
-                // Wait strictly until RenderThread finishes rasterizing Frame 1 and commits it
-                // to SurfaceFlinger, then double-post so ViewRootImpl.reportDrawFinished() always
-                // signals ActivityTaskManager (TTID) BEFORE Compose hydration starts.
-                val decorVto = window.decorView.viewTreeObserver
-                if (decorVto.isAlive) {
-                    decorVto.registerFrameCommitCallback {
-                        mainHandler.post {
-                            mainHandler.post(attachComposeRunnable)
+                val isHardware = shell.isHardwareAccelerated && window.decorView.isHardwareAccelerated
+                if (isHardware) {
+                    // Wait strictly until RenderThread finishes rasterizing Frame 1 and commits it
+                    // to SurfaceFlinger, then double-post so ViewRootImpl.reportDrawFinished() always
+                    // signals ActivityTaskManager (TTID) BEFORE Compose hydration starts.
+                    val decorVto = window.decorView.viewTreeObserver
+                    if (decorVto.isAlive) {
+                        decorVto.registerFrameCommitCallback {
+                            mainHandler.removeCallbacks(attachComposeRunnable)
+                            mainHandler.post {
+                                mainHandler.post(attachComposeRunnable)
+                            }
                         }
                     }
+                    // Long safety net strictly for ROMs that drop FrameCommitCallback; never fires during Frame 1.
+                    mainHandler.postDelayed(attachComposeRunnable, 2_500L)
+                } else {
+                    // Software/Robolectric canvas never emits hardware FrameCommitCallbacks.
+                    mainHandler.postDelayed(attachComposeRunnable, 32L)
                 }
-                // Safety fallback strictly for software/Robolectric canvases that never emit
-                // hardware FrameCommitCallbacks (must exceed cold EGL init so it never preempts Frame 1).
-                mainHandler.postDelayed(attachComposeRunnable, 450L)
             }
         }
         pendingFirstFrameDrawListener = listener
