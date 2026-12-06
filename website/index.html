@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Focal — More than a browser. A quieter web.</title>
-  <meta name="description" content="Focal is a 9.58 MB open-source 120Hz Android browser built in optical smoked glass, with native Rust adblocking, automatic cookie banner removal, grounded AI, and zero telemetry." />
+  <meta name="description" content="Focal is a 9.60 MB open-source 120Hz Android browser built in optical smoked glass, with native Rust adblocking, automatic cookie banner removal, grounded AI, and zero telemetry." />
   <meta property="og:title" content="Focal — More than a browser. A quieter web." />
-  <meta property="og:description" content="9.58 MB. 120Hz smoked glass. Rust adblocking & cookie banner removal. Zero accounts. Free and open source for Android." />
+  <meta property="og:description" content="9.60 MB. 120Hz smoked glass. Rust adblocking & cookie banner removal. Zero accounts. Free and open source for Android." />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <style>
@@ -762,9 +762,9 @@
   <main>
     <section class="hero-outer">
       <div class="hero-canvas glass-noise">
-        <div class="hero-kicker font-ui">Focal 0.1.100 · Android</div>
+        <div class="hero-kicker font-ui">Focal 0.1.105 · Android</div>
         <h1 class="font-display">More than a browser.<br />A quieter web.</h1>
-        <p class="hero-sub">9.58 MB. 120Hz smoked glass. Rust adblock &amp; cookie shield. Zero accounts.</p>
+        <p class="hero-sub">9.60 MB. 120Hz smoked glass. Rust adblock &amp; cookie shield. Zero accounts.</p>
         <div class="hero-cta-row">
           <a href="https://github.com/oupadhyay/focal/releases/latest" class="pill-cta font-ui">Download APK</a>
           <a href="https://github.com/oupadhyay/focal/blob/main/PRIVACY.md" class="pill-soft font-ui">Privacy Manifest</a>
@@ -864,6 +864,7 @@
           <div class="bench-head">
             <div class="bench-tabs font-ui" role="tablist" aria-label="Browser benchmarks">
               <button class="bench-tab active" data-bench="disk" onclick="setBench('disk')">Disk</button>
+              <button class="bench-tab" data-bench="cold" onclick="setBench('cold')">Cold Launch</button>
               <button class="bench-tab" data-bench="ram" onclick="setBench('ram')">RAM (8 Tabs)</button>
               <button class="bench-tab" data-bench="tab" onclick="setBench('tab')">Tab Open</button>
               <button class="bench-tab" data-bench="load" onclick="setBench('load')">Page Load</button>
@@ -874,12 +875,12 @@
 
           <div class="bench-grid">
             <div>
-              <h3 id="bench-title" class="font-display">9.58 MB on disk.</h3>
+              <h3 id="bench-title" class="font-display">9.60 MB on disk.</h3>
               <p id="bench-sub">22× lighter than Chrome. Shares Android’s system WebView.</p>
             </div>
             <div id="bench-bars" class="fp-bars mono">
               <div class="fp-row is-focal">
-                <div class="fp-top"><strong>Focal 0.1.100 (arm64)</strong><strong>9.58 MB</strong></div>
+                <div class="fp-top"><strong>Focal 0.1.105 (arm64)</strong><strong>9.60 MB</strong></div>
                 <div class="fp-track"><div class="fp-fill" style="width:4.6%;"></div></div>
               </div>
               <div class="fp-row">
@@ -898,7 +899,7 @@
           </div>
 
           <div id="bench-note" class="bench-note mono">
-            Official arm64 release APKs (Focal v0.1.100, Firefox 161.0.1, Brave 1.100.62, Chrome + Trichrome).
+            Official arm64 release APKs (Focal v0.1.105, Firefox 161.0.1, Brave 1.100.62, Chrome + Trichrome).
           </div>
         </div>
       </div>
@@ -945,7 +946,7 @@
           <h2 class="font-display">Leaving Arc Search?</h2>
           <p>Arc Search exits Google Play on Dec 22. Focal is its open-source Android home.</p>
         </div>
-        <a href="https://github.com/oupadhyay/focal/releases/latest" class="pill-light font-ui">Download v0.1.100 (9.58 MB)</a>
+        <a href="https://github.com/oupadhyay/focal/releases/latest" class="pill-light font-ui">Download v0.1.105 (9.60 MB)</a>
       </div>
     </section>
   </main>
@@ -998,14 +999,26 @@
     const BENCH_DATA = {
       disk: {
         dir: 'Lower is better',
-        title: '9.58 MB on disk.',
+        title: '9.60 MB on disk.',
         sub: '22× lighter than Chrome. Shares Android’s system WebView.',
-        note: 'Official arm64 release APKs (Focal v0.1.100, Firefox 161.0.1, Brave 1.100.62, Chrome + Trichrome).',
+        note: 'Official arm64 release APKs (Focal v0.1.105, Firefox 161.0.1, Brave 1.100.62, Chrome + Trichrome).',
         rows: [
-          { name: 'Focal 0.1.100 (arm64)', val: '9.58 MB', pct: 4.6, focal: true },
+          { name: 'Focal 0.1.105 (arm64)', val: '9.60 MB', pct: 4.6, focal: true },
           { name: 'Firefox 161', val: '131 MB', pct: 62.4 },
           { name: 'Brave 1.100', val: '203 MB', pct: 96.7 },
           { name: 'Chrome', val: '~210 MB', pct: 100 }
+        ]
+      },
+      cold: {
+        dir: 'Lower is better',
+        title: '795 ms cold launch.',
+        sub: '1.95× faster than Chrome. 1.68× faster than Firefox. 1.35× faster than Brave.',
+        note: 'Android 16 KVM (Pixel 6 AVD, 4 cores / 4 GB, ART speed-profile) · 5-trial median cold start (am start -W TTID) into live Search-First Smoked Glass; Compose Fully Drawn in 966 ms (649 ms TTID / 769 ms Fully Drawn on uncontested KVM nodes).',
+        rows: [
+          { name: 'Focal 0.1.105', val: '795 ms', pct: 51.3, focal: true },
+          { name: 'Brave 1.100', val: '1,077 ms', pct: 69.5 },
+          { name: 'Firefox 161', val: '1,338 ms', pct: 86.3 },
+          { name: 'Chrome 133', val: '1,550 ms', pct: 100 }
         ]
       },
       ram: {
@@ -1014,7 +1027,7 @@
         sub: '36% less RAM than Chrome. 51% less than Firefox. (255 MB on 1 tab · 388 MB on 5 tabs.)',
         note: 'Android 16 KVM (Pixel 6 AVD, 4 cores / 4 GB, ART speed-profile) · Total PSS across all main + sandboxed/renderer processes (Focal includes System WebView renderer PSS). Automatic 2-tab LRU hibernation.',
         rows: [
-          { name: 'Focal 0.1.100 (incl. WebView)', val: '447 MB', pct: 49.1, focal: true },
+          { name: 'Focal 0.1.105 (incl. WebView)', val: '447 MB', pct: 49.1, focal: true },
           { name: 'Chrome 133', val: '700 MB', pct: 76.9 },
           { name: 'Brave 1.100', val: '736 MB', pct: 80.9 },
           { name: 'Firefox 161', val: '910 MB', pct: 100 }
@@ -1026,7 +1039,7 @@
         sub: '2.5× faster than Chrome. 1.8× faster than Brave.',
         note: 'Android 16 KVM (Pixel 6 AVD, ART speed-profile) · Warm new-tab open median across 5 real websites (am start -W ActivityTaskManager TotalTime).',
         rows: [
-          { name: 'Focal 0.1.100', val: '393 ms', pct: 40.1, focal: true },
+          { name: 'Focal 0.1.105', val: '393 ms', pct: 40.1, focal: true },
           { name: 'Firefox 161', val: '455 ms', pct: 46.5 },
           { name: 'Brave 1.100', val: '722 ms', pct: 73.7 },
           { name: 'Chrome 133', val: '979 ms', pct: 100 }
@@ -1038,7 +1051,7 @@
         sub: '1.95× faster first paint than Chrome. 1.8× faster than Brave.',
         note: 'Android 16 KVM (Pixel 6 AVD, ART speed-profile) · Visual first-paint median across 4 live HTTPS sites (Wikipedia, Ars Technica, Works in Progress, GitHub).',
         rows: [
-          { name: 'Focal 0.1.100 (Rust adblock + cookie shield)', val: '1.52 s', pct: 51.4, focal: true },
+          { name: 'Focal 0.1.105 (Rust adblock + cookie shield)', val: '1.52 s', pct: 51.4, focal: true },
           { name: 'Firefox 161', val: '1.85 s', pct: 62.5 },
           { name: 'Brave 1.100', val: '2.77 s', pct: 93.6 },
           { name: 'Chrome 133', val: '2.96 s', pct: 100 }
@@ -1050,7 +1063,7 @@
         sub: '+13% faster than Chrome on the exact same Chromium 133 engine.',
         note: 'Official browserbench.org/Speedometer3.1 on Android 16 KVM (Pixel 6 AVD, 4-core SwiftShader) · WebView/Chrome 133, Brave 1.100, Firefox 161.',
         rows: [
-          { name: 'Focal 0.1.100 (WebView 133)', val: '5.33 ± 0.27', pct: 74.5, focal: true },
+          { name: 'Focal 0.1.105 (WebView 133)', val: '5.33 ± 0.27', pct: 74.5, focal: true },
           { name: 'Chrome 133', val: '4.71 ± 0.31', pct: 65.9 },
           { name: 'Brave 1.100', val: '5.90 ± 0.18', pct: 82.5 },
           { name: 'Firefox 161', val: '7.15 ± 0.37', pct: 100 }
