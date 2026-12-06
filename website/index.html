@@ -449,7 +449,7 @@
       display: block;
     }
 
-    /* Compact Footprint Strip */
+    /* Compact Benchmarks Card */
     .footprint-band {
       padding: 0 0 92px;
     }
@@ -458,24 +458,75 @@
       background: #FFFFFF;
       border: 1px solid rgba(22, 22, 24, 0.08);
       border-radius: 28px;
-      padding: 34px 40px;
+      padding: 28px 38px 30px;
+    }
+
+    .bench-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding-bottom: 24px;
+      margin-bottom: 26px;
+      border-bottom: 1px solid rgba(22, 22, 24, 0.07);
+    }
+
+    .bench-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 999px;
+      background: #F4F3EF;
+      border: 1px solid rgba(22, 22, 24, 0.07);
+    }
+
+    .bench-tab {
+      border: none;
+      background: transparent;
+      color: rgba(22, 22, 24, 0.62);
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 160ms ease, color 160ms ease;
+    }
+
+    .bench-tab:hover { color: #161618; }
+
+    .bench-tab.active {
+      background: #161618;
+      color: #FFFFFF;
+    }
+
+    .bench-dir {
+      font-size: 12px;
+      color: rgba(22, 22, 24, 0.46);
+    }
+
+    .bench-grid {
       display: grid;
-      grid-template-columns: 300px 1fr;
+      grid-template-columns: 310px 1fr;
       gap: 44px;
       align-items: center;
     }
 
     .footprint-card h3 {
-      font-size: 26px;
+      font-size: 27px;
       font-weight: 500;
       letter-spacing: -0.03em;
       line-height: 1.08;
-      margin-bottom: 6px;
+      margin-bottom: 8px;
+      color: #141416;
     }
 
     .footprint-card p {
       font-size: 14.5px;
       color: rgba(22, 22, 24, 0.58);
+      line-height: 1.48;
     }
 
     .fp-bars {
@@ -484,11 +535,26 @@
       gap: 13px;
     }
 
+    .fp-row {
+      color: rgba(22, 22, 24, 0.58);
+    }
+
+    .fp-row.is-focal {
+      color: #141416;
+    }
+
     .fp-top {
       display: flex;
       justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
       font-size: 13.5px;
       margin-bottom: 5px;
+    }
+
+    .fp-top > :last-child {
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .fp-track {
@@ -502,9 +568,19 @@
       height: 100%;
       border-radius: 99px;
       background: rgba(22, 22, 24, 0.22);
+      transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     .fp-row.is-focal .fp-fill { background: #141416; }
+
+    .bench-note {
+      margin-top: 24px;
+      padding-top: 16px;
+      border-top: 1px solid rgba(22, 22, 24, 0.07);
+      font-size: 11.5px;
+      color: rgba(22, 22, 24, 0.46);
+      line-height: 1.5;
+    }
 
     /* Privacy Marquee */
     .privacy-band {
@@ -641,7 +717,8 @@
     @media (max-width: 960px) {
       .chapter-layout { grid-template-columns: 1fr; gap: 28px; }
       .spread-grid { grid-template-columns: 1fr; }
-      .footprint-card { grid-template-columns: 1fr; gap: 24px; padding: 28px; }
+      .footprint-card { padding: 24px 22px; }
+      .bench-grid { grid-template-columns: 1fr; gap: 24px; }
       .arc-band { grid-template-columns: 1fr; padding: 36px 28px; }
     }
 
@@ -650,6 +727,7 @@
       .hero-canvas { padding: 44px 18px 40px; border-radius: 24px; }
       .chapter-stage { padding: 28px 18px; }
       .spread-card { padding: 28px 22px 0; }
+      .bench-tabs { border-radius: 18px; }
     }
   </style>
 </head>
@@ -779,30 +857,47 @@
       </div>
     </section>
 
-    <section class="footprint-band">
+    <section id="benchmarks" class="footprint-band">
       <div class="wrap">
         <div class="footprint-card">
-          <div>
-            <h3 class="font-display">9.38 MB on disk.</h3>
-            <p>20× lighter than Chrome.</p>
+          <div class="bench-head">
+            <div class="bench-tabs font-ui" role="tablist" aria-label="Browser benchmarks">
+              <button class="bench-tab active" data-bench="disk" onclick="setBench('disk')">Disk</button>
+              <button class="bench-tab" data-bench="ram" onclick="setBench('ram')">RAM (8 Tabs)</button>
+              <button class="bench-tab" data-bench="tab" onclick="setBench('tab')">Tab Open</button>
+              <button class="bench-tab" data-bench="load" onclick="setBench('load')">Page Load</button>
+              <button class="bench-tab" data-bench="sp3" onclick="setBench('sp3')">Speedometer 3.1</button>
+            </div>
+            <span id="bench-dir" class="bench-dir mono">Lower is better</span>
           </div>
-          <div class="fp-bars mono">
-            <div class="fp-row is-focal">
-              <div class="fp-top"><strong>Focal (arm64)</strong><strong>9.38 MB</strong></div>
-              <div class="fp-track"><div class="fp-fill" style="width:4.5%;"></div></div>
+
+          <div class="bench-grid">
+            <div>
+              <h3 id="bench-title" class="font-display">9.38 MB on disk.</h3>
+              <p id="bench-sub">22× lighter than Chrome. Shares Android’s system WebView.</p>
             </div>
-            <div class="fp-row" style="color:rgba(22,22,24,0.58);">
-              <div class="fp-top"><span>Firefox</span><span>~118 MB</span></div>
-              <div class="fp-track"><div class="fp-fill" style="width:56%;"></div></div>
+            <div id="bench-bars" class="fp-bars mono">
+              <div class="fp-row is-focal">
+                <div class="fp-top"><strong>Focal 0.1.96 (arm64)</strong><strong>9.38 MB</strong></div>
+                <div class="fp-track"><div class="fp-fill" style="width:4.5%;"></div></div>
+              </div>
+              <div class="fp-row">
+                <div class="fp-top"><span>Firefox 161</span><span>131 MB</span></div>
+                <div class="fp-track"><div class="fp-fill" style="width:62.4%;"></div></div>
+              </div>
+              <div class="fp-row">
+                <div class="fp-top"><span>Brave 1.100</span><span>203 MB</span></div>
+                <div class="fp-track"><div class="fp-fill" style="width:96.7%;"></div></div>
+              </div>
+              <div class="fp-row">
+                <div class="fp-top"><span>Chrome</span><span>~210 MB</span></div>
+                <div class="fp-track"><div class="fp-fill" style="width:100%;"></div></div>
+              </div>
             </div>
-            <div class="fp-row" style="color:rgba(22,22,24,0.58);">
-              <div class="fp-top"><span>Brave</span><span>~145 MB</span></div>
-              <div class="fp-track"><div class="fp-fill" style="width:69%;"></div></div>
-            </div>
-            <div class="fp-row" style="color:rgba(22,22,24,0.58);">
-              <div class="fp-top"><span>Chrome</span><span>~210 MB</span></div>
-              <div class="fp-track"><div class="fp-fill" style="width:100%;"></div></div>
-            </div>
+          </div>
+
+          <div id="bench-note" class="bench-note mono">
+            Official arm64 release APKs (Focal v0.1.96, Firefox 161.0.1, Brave 1.100.62, Chrome + Trichrome).
           </div>
         </div>
       </div>
@@ -896,6 +991,85 @@
         });
       });
     });
+
+    const BENCH_DATA = {
+      disk: {
+        dir: 'Lower is better',
+        title: '9.38 MB on disk.',
+        sub: '22× lighter than Chrome. Shares Android’s system WebView.',
+        note: 'Official arm64 release APKs (Focal v0.1.96, Firefox 161.0.1, Brave 1.100.62, Chrome + Trichrome).',
+        rows: [
+          { name: 'Focal 0.1.96 (arm64)', val: '9.38 MB', pct: 4.5, focal: true },
+          { name: 'Firefox 161', val: '131 MB', pct: 62.4 },
+          { name: 'Brave 1.100', val: '203 MB', pct: 96.7 },
+          { name: 'Chrome', val: '~210 MB', pct: 100 }
+        ]
+      },
+      ram: {
+        dir: 'Lower is better',
+        title: '377 MB across 8 tabs.',
+        sub: '44% less RAM than Chrome. 59% less than Firefox.',
+        note: 'Android 16 KVM (Pixel 6 AVD, 4 cores / 4 GB) · Total PSS across all main + sandboxed/renderer processes (Focal includes System WebView renderer PSS). Automatic 4-tab LRU hibernation.',
+        rows: [
+          { name: 'Focal 0.1.96 (incl. WebView)', val: '377 MB', pct: 41.3, focal: true },
+          { name: 'Chrome 133', val: '672 MB', pct: 73.5 },
+          { name: 'Brave 1.100', val: '709 MB', pct: 77.6 },
+          { name: 'Firefox 161', val: '914 MB', pct: 100 }
+        ]
+      },
+      tab: {
+        dir: 'Lower is better',
+        title: '309 ms to open a tab.',
+        sub: '2.6× faster than Chrome. 2.3× faster than Brave.',
+        note: 'Android 16 KVM (Pixel 6 AVD) · Warm new-tab open median across 5 real websites (am start -W ActivityTaskManager TotalTime).',
+        rows: [
+          { name: 'Focal 0.1.96', val: '309 ms', pct: 38.1, focal: true },
+          { name: 'Firefox 161', val: '600 ms', pct: 74.1 },
+          { name: 'Brave 1.100', val: '718 ms', pct: 88.6 },
+          { name: 'Chrome 133', val: '810 ms', pct: 100 }
+        ]
+      },
+      load: {
+        dir: 'Lower is better',
+        title: '1.27 s to first paint.',
+        sub: '2× faster first paint than Chrome. 3.1× faster full load on Ars Technica.',
+        note: 'Android 16 KVM (Pixel 6 AVD) · Visual first-paint median across 4 live HTTPS sites (Wikipedia, Ars Technica, Works in Progress, GitHub).',
+        rows: [
+          { name: 'Focal 0.1.96 (Rust adblock)', val: '1.27 s', pct: 47.4, focal: true },
+          { name: 'Firefox 161', val: '2.08 s', pct: 77.6 },
+          { name: 'Chrome 133', val: '2.57 s', pct: 95.9 },
+          { name: 'Brave 1.100', val: '2.68 s', pct: 100 }
+        ]
+      },
+      sp3: {
+        dir: 'Higher is better',
+        title: '6.40 on Speedometer 3.1.',
+        sub: '+31% faster than Chrome on the exact same Chromium 133 engine.',
+        note: 'Official browserbench.org/Speedometer3.1 on Android 16 KVM (Pixel 6 AVD, 4-core SwiftShader) · WebView/Chrome 133, Brave 1.100, Firefox 161.',
+        rows: [
+          { name: 'Focal 0.1.96 (WebView 133)', val: '6.40 ± 0.39', pct: 86.3, focal: true },
+          { name: 'Chrome 133', val: '4.87 ± 0.35', pct: 65.6 },
+          { name: 'Brave 1.100', val: '6.36 ± 0.20', pct: 85.7 },
+          { name: 'Firefox 161', val: '7.42 ± 0.57', pct: 100 }
+        ]
+      }
+    };
+
+    window.setBench = function(key) {
+      const d = BENCH_DATA[key];
+      if (!d) return;
+      document.querySelectorAll('.bench-tab').forEach(b => b.classList.toggle('active', b.dataset.bench === key));
+      document.getElementById('bench-dir').textContent = d.dir;
+      document.getElementById('bench-title').textContent = d.title;
+      document.getElementById('bench-sub').textContent = d.sub;
+      document.getElementById('bench-note').textContent = d.note;
+      document.getElementById('bench-bars').innerHTML = d.rows.map(r => `
+        <div class="fp-row${r.focal ? ' is-focal' : ''}">
+          <div class="fp-top">${r.focal ? `<strong>${r.name}</strong><strong>${r.val}</strong>` : `<span>${r.name}</span><span>${r.val}</span>`}</div>
+          <div class="fp-track"><div class="fp-fill" style="width:${r.pct}%;"></div></div>
+        </div>
+      `).join('');
+    };
   </script>
 </body>
 </html>

@@ -35,6 +35,20 @@ With Arc Search leaving Google Play on December 22, 2026 — and most new indie 
 
 ---
 
+## Verified Head-to-Head Benchmarks (Android 16)
+
+Measured on Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM) comparing **Focal v0.1.96** (System WebView 133), **Chrome 133**, **Brave 1.100.62**, and **Firefox 161.0.1**. Focal’s RAM figure includes the full Android System WebView sandboxed renderer PSS.
+
+| Metric | **Focal 0.1.96** | **Chrome 133** | **Brave 1.100** | **Firefox 161** |
+| :--- | :---: | :---: | :---: | :---: |
+| **Disk (arm64 release APK)** | **9.38 MB** | ~210 MB | 203 MB | 131 MB |
+| **RAM — 8 Open Tabs (Total PSS)** | **377 MB** | 672 MB | 709 MB | 914 MB |
+| **Warm Tab Open (median of 5 sites)** | **309 ms** | 810 ms | 718 ms | 600 ms |
+| **Page First Paint (median of 4 live HTTPS sites)** | **1.27 s** | 2.57 s | 2.68 s | 2.08 s |
+| **Speedometer 3.1 (higher is better)** | **6.40 ± 0.39** | 4.87 ± 0.35 | 6.36 ± 0.20 | 7.42 ± 0.57 |
+
+---
+
 ## 5-Minute Reviewer’s Guide
 
 1. **Install (`30s`)**: Grab `focal-arm64-v8a.apk` (`9.38 MiB`) from GitHub Releases. Notice cold launch opens straight into the search sheet above your keyboard with zero onboarding walls or sign-in prompts.

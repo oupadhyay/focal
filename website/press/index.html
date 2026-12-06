@@ -416,6 +416,63 @@
 
     <section class="band">
       <div class="band-head">
+        <h2 class="font-display">Verified Benchmarks (Android 16)</h2>
+        <span class="mono" style="font-size:12px; color:rgba(22,22,24,0.5);">Pixel 6 AVD · 4-core KVM · 4 GB · Focal RAM includes System WebView PSS</span>
+      </div>
+      <div class="card" style="padding:18px 24px; overflow-x:auto;">
+        <table class="mono" style="width:100%; border-collapse:collapse; font-size:13.5px; text-align:left;">
+          <thead>
+            <tr style="border-bottom:1px solid rgba(22,22,24,0.12); color:rgba(22,22,24,0.52); font-size:12px;">
+              <th style="padding:10px 8px; font-weight:500;">Metric</th>
+              <th style="padding:10px 8px; color:#141416; font-weight:700;">Focal 0.1.96</th>
+              <th style="padding:10px 8px; font-weight:500;">Chrome 133</th>
+              <th style="padding:10px 8px; font-weight:500;">Brave 1.100</th>
+              <th style="padding:10px 8px; font-weight:500;">Firefox 161</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr style="border-bottom:1px solid rgba(22,22,24,0.07);">
+              <td style="padding:11px 8px; font-family:'SwitzerVar',sans-serif;">Disk (arm64 release APK)</td>
+              <td style="padding:11px 8px; font-weight:700;">9.38 MB</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">~210 MB</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">203 MB</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">131 MB</td>
+            </tr>
+            <tr style="border-bottom:1px solid rgba(22,22,24,0.07);">
+              <td style="padding:11px 8px; font-family:'SwitzerVar',sans-serif;">RAM — 8 Open Tabs (Total PSS)</td>
+              <td style="padding:11px 8px; font-weight:700;">377 MB</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">672 MB</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">709 MB</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">914 MB</td>
+            </tr>
+            <tr style="border-bottom:1px solid rgba(22,22,24,0.07);">
+              <td style="padding:11px 8px; font-family:'SwitzerVar',sans-serif;">Warm Tab Open (median of 5 sites)</td>
+              <td style="padding:11px 8px; font-weight:700;">309 ms</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">810 ms</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">718 ms</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">600 ms</td>
+            </tr>
+            <tr style="border-bottom:1px solid rgba(22,22,24,0.07);">
+              <td style="padding:11px 8px; font-family:'SwitzerVar',sans-serif;">Page First Paint (median of 4 HTTPS sites)</td>
+              <td style="padding:11px 8px; font-weight:700;">1.27 s</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">2.57 s</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">2.68 s</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">2.08 s</td>
+            </tr>
+            <tr>
+              <td style="padding:11px 8px; font-family:'SwitzerVar',sans-serif;">Speedometer 3.1 (higher is better)</td>
+              <td style="padding:11px 8px; font-weight:700;">6.40 ± 0.39</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">4.87 ± 0.35</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">6.36 ± 0.20</td>
+              <td style="padding:11px 8px; color:rgba(22,22,24,0.62);">7.42 ± 0.57</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="band">
+      <div class="band-head">
         <h2 class="font-display">5-Minute Reviewer’s Guide</h2>
         <a href="assets/00-fact-sheet-and-reviewers-guide.md" download class="pill-soft font-ui">Download Markdown</a>
       </div>
