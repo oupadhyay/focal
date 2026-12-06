@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private var instantShellView: FocalInstantLaunchShellView? = null
     private var composeHostBridge: FocalComposeHostBridge? = null
     private var composeAttached: Boolean = false
+    private var firstFrameDrawObserved: Boolean = false
     private var initialSkipFirstFrameDeferral: Boolean = false
     private var pendingFirstFrameDrawListener: ViewTreeObserver.OnDrawListener? = null
 
@@ -134,12 +135,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // WindowManagerService transitions focus to the entering activity immediately after
+        // ViewRootImpl.reportDrawFinished() (TTID / Displayed), providing a universal post-Frame-1
+        // trigger even on GPU stacks where FrameCommitCallback is not dispatched.
+        if (hasFocus && firstFrameDrawObserved && !composeAttached) {
+            mainHandler.removeCallbacks(attachComposeRunnable)
+            mainHandler.post {
+                mainHandler.post(attachComposeRunnable)
+            }
+        }
+    }
+
     private fun schedulePostFirstFrameComposeAttach(shell: FocalInstantLaunchShellView) {
-        var firstDrawObserved = false
         val listener = object : ViewTreeObserver.OnDrawListener {
             override fun onDraw() {
-                if (firstDrawObserved) return
-                firstDrawObserved = true
+                if (firstFrameDrawObserved) return
+                firstFrameDrawObserved = true
                 pendingFirstFrameDrawListener = null
                 mainHandler.post {
                     val vto = shell.viewTreeObserver
@@ -161,8 +174,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    // Long safety net strictly for ROMs that drop FrameCommitCallback; never fires during Frame 1.
-                    mainHandler.postDelayed(attachComposeRunnable, 2_500L)
+                    // Safety net strictly for unfocused/split-screen launches on ROMs without FrameCommitCallback.
+                    mainHandler.postDelayed(attachComposeRunnable, 1_500L)
                 } else {
                     // Software/Robolectric canvas never emits hardware FrameCommitCallbacks.
                     mainHandler.postDelayed(attachComposeRunnable, 32L)

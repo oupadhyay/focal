@@ -9,6 +9,7 @@ HSPLapp/focal/FocalApplication;->ensureInteractiveServicesStarted(Z)V
 Lapp/focal/MainActivity;
 HSPLapp/focal/MainActivity;->onCreate(Landroid/os/Bundle;)V
 HSPLapp/focal/MainActivity;->onStart()V
+HSPLapp/focal/MainActivity;->onWindowFocusChanged(Z)V
 HSPLapp/focal/MainActivity;->onNewIntent(Landroid/content/Intent;)V
 Lapp/focal/FocalInstantLaunchShellView;
 Lapp/focal/FocalInstantLaunchShellView$Companion;
