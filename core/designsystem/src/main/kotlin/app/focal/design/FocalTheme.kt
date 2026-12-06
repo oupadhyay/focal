@@ -157,34 +157,44 @@ fun FocalTheme(
         else -> FocalPalettes.LightAlabaster
     }
 
-    // Smooth 180ms glass luminance transition matching AdaptiveGlassController spec
-    val canvasBackground by animateColorAsState(
-        targetValue = targetTokens.canvasBackground,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "FocalCanvasBackground",
-    )
-    val glassBar by animateColorAsState(
-        targetValue = targetTokens.surfaceGlassBar,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "FocalGlassBarTint",
-    )
-    val glassSheet by animateColorAsState(
-        targetValue = targetTokens.surfaceGlassSheet,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "FocalGlassSheetTint",
-    )
-    val inkPrimary by animateColorAsState(
-        targetValue = targetTokens.inkPrimary,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "FocalInkPrimary",
-    )
+    // Avoid 4 Animatable + Channel + LaunchedEffect allocations on Frame 1 until theme actually changes
+    val initialTokens = remember { targetTokens }
+    val hasThemeTransitioned = remember { androidx.compose.runtime.mutableStateOf(false) }
+    if (!hasThemeTransitioned.value && targetTokens != initialTokens) {
+        hasThemeTransitioned.value = true
+    }
 
-    val animatedTokens = targetTokens.copy(
-        canvasBackground = canvasBackground,
-        surfaceGlassBar = glassBar,
-        surfaceGlassSheet = glassSheet,
-        inkPrimary = inkPrimary,
-    )
+    val animatedTokens = if (hasThemeTransitioned.value) {
+        // Smooth 180ms glass luminance transition matching AdaptiveGlassController spec
+        val canvasBackground by animateColorAsState(
+            targetValue = targetTokens.canvasBackground,
+            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+            label = "FocalCanvasBackground",
+        )
+        val glassBar by animateColorAsState(
+            targetValue = targetTokens.surfaceGlassBar,
+            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+            label = "FocalGlassBarTint",
+        )
+        val glassSheet by animateColorAsState(
+            targetValue = targetTokens.surfaceGlassSheet,
+            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+            label = "FocalGlassSheetTint",
+        )
+        val inkPrimary by animateColorAsState(
+            targetValue = targetTokens.inkPrimary,
+            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+            label = "FocalInkPrimary",
+        )
+        targetTokens.copy(
+            canvasBackground = canvasBackground,
+            surfaceGlassBar = glassBar,
+            surfaceGlassSheet = glassSheet,
+            inkPrimary = inkPrimary,
+        )
+    } else {
+        targetTokens
+    }
 
     val materialScheme = if (darkGlass || isPrivateAperture) {
         AchromaticDarkMaterialScheme

@@ -122,8 +122,12 @@ class FocalApplication : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
-        // Zero eager work on Application.onCreate() — all services initialize lazily on demand
-        // or post-Frame-1 inside ensureInteractiveServicesStarted().
+        // Zero blocking work on Application.onCreate(): calling getSharedPreferences() only kicks
+        // off Android's asynchronous SharedPreferencesImpl disk-loader thread so appearance,
+        // cached IME height, and browser settings XMLs are already parsed in RAM before Frame 1.
+        getSharedPreferences("focal_appearance_prefs", MODE_PRIVATE)
+        getSharedPreferences("focal_launch_keyboard", MODE_PRIVATE)
+        getSharedPreferences("focal_browser_settings", MODE_PRIVATE)
     }
 
     /**

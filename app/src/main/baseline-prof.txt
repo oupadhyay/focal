@@ -1,15 +1,25 @@
 # Focal Android Browser — ART Baseline Profile (Hot Startup + 120Hz Core Runtime)
 # Compiled by AGP into assets/dexopt/baseline.prof for install-time AOT compilation.
 
-# App cold startup, root coordinator & overlay router
+# App cold startup, Frame-1 native launch shell, Compose host & overlay router
 Lapp/focal/FocalApplication;
 HSPLapp/focal/FocalApplication;->**(**)**
 Lapp/focal/MainActivity;
 HSPLapp/focal/MainActivity;->**(**)**
-Lapp/focal/MainActivityKt;
-HSPLapp/focal/MainActivityKt;->**(**)**
-Lapp/focal/MainActivityKt$*;
-HSPLapp/focal/MainActivityKt$*;->**(**)**
+Lapp/focal/MainActivity$*;
+HSPLapp/focal/MainActivity$*;->**(**)**
+Lapp/focal/FocalInstantLaunchShellView;
+HSPLapp/focal/FocalInstantLaunchShellView;->**(**)**
+Lapp/focal/FocalInstantLaunchShellView$*;
+HSPLapp/focal/FocalInstantLaunchShellView$*;->**(**)**
+Lapp/focal/InstantLaunchPendingInput;
+HSPLapp/focal/InstantLaunchPendingInput;->**(**)**
+Lapp/focal/FocalComposeHostKt;
+HSPLapp/focal/FocalComposeHostKt;->**(**)**
+Lapp/focal/FocalComposeHostKt$*;
+HSPLapp/focal/FocalComposeHostKt$*;->**(**)**
+Lapp/focal/FocalComposeHostBridge;
+HSPLapp/focal/FocalComposeHostBridge;->**(**)**
 Lapp/focal/BrowserSessionViewModel;
 HSPLapp/focal/BrowserSessionViewModel;->**(**)**
 Lapp/focal/BrowserSessionViewModel$*;

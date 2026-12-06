@@ -155,6 +155,8 @@ fun SearchSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     animateEntrance: Boolean = true,
+    selectInitialQuery: Boolean = true,
+    allowAutoFocus: Boolean = true,
     openTabs: ImmutableList<TabMetadataEntity> = persistentListOf(),
     bookmarks: ImmutableList<BookmarkEntity> = persistentListOf(),
     historyEntries: ImmutableList<HistoryEntryEntity> = persistentListOf(),
@@ -188,11 +190,15 @@ fun SearchSheet(
 
     var activeSite by remember { mutableStateOf<SiteSearchEngine?>(null) }
     var showSearchEnginePicker by remember { mutableStateOf(false) }
-    var textFieldValue by remember(initialQuery) {
+    var textFieldValue by remember(initialQuery, selectInitialQuery) {
         mutableStateOf(
             TextFieldValue(
                 text = initialQuery,
-                selection = TextRange(0, initialQuery.length),
+                selection = if (selectInitialQuery) {
+                    TextRange(0, initialQuery.length)
+                } else {
+                    TextRange(initialQuery.length)
+                },
             ),
         )
     }
@@ -288,8 +294,8 @@ fun SearchSheet(
 
     val windowInfo = LocalWindowInfo.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    LaunchedEffect(windowInfo.isWindowFocused) {
-        if (windowInfo.isWindowFocused) {
+    LaunchedEffect(windowInfo.isWindowFocused, allowAutoFocus) {
+        if (windowInfo.isWindowFocused && allowAutoFocus) {
             focusRequester.requestFocus()
             withFrameNanos { }
             keyboardController?.show()
@@ -316,6 +322,17 @@ fun SearchSheet(
                 ),
         )
 
+        val sheetShadowModifier = if (!colors.isDarkGlass && !isPrivateAperture) {
+            Modifier.shadow(
+                elevation = 24.dp,
+                shape = FocalGeometry.SheetOuterShape,
+                ambientColor = Color.Black.copy(alpha = 0.25f),
+                spotColor = Color.Black.copy(alpha = 0.35f),
+            )
+        } else {
+            Modifier
+        }
+
         SmokedGlassBox(
             shape = FocalGeometry.SheetOuterShape,
             glassTintState = effectiveSheetTint,
@@ -327,12 +344,7 @@ fun SearchSheet(
                 .zeroJumpImePadding()
                 .padding(bottom = 8.dp)
                 .then(if (animateEntrance) Modifier.focalSheetEntrance(riseDp = 12.dp) else Modifier)
-                .shadow(
-                    elevation = 24.dp,
-                    shape = FocalGeometry.SheetOuterShape,
-                    ambientColor = Color.Black.copy(alpha = 0.45f),
-                    spotColor = Color.Black.copy(alpha = 0.55f),
-                )
+                .then(sheetShadowModifier)
                 .consumeClicks(),
         ) {
             Column(

@@ -87,8 +87,10 @@ class FocalEmulatorVerificationTest {
 
         // 1. Cold launch opens Search-First Sheet immediately with real favicons & no hint banner
         composeRule.waitUntil(timeoutMillis = 15_000L) {
-            composeRule.onAllNodesWithText("GitHub").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithText("Search or enter address").fetchSemanticsNodes().isNotEmpty()
+            runCatching {
+                composeRule.onAllNodesWithText("GitHub").fetchSemanticsNodes().isNotEmpty() &&
+                    composeRule.onAllNodesWithText("Search or enter address").fetchSemanticsNodes().isNotEmpty()
+            }.getOrDefault(false)
         }
         composeRule.onNodeWithText("GitHub").assertIsDisplayed()
         composeRule.onNodeWithText("Wikipedia").assertIsDisplayed()
@@ -761,7 +763,9 @@ class FocalEmulatorVerificationTest {
     fun networkErrorRecovery_rendersSmokedGlassCanvasAndPreservesDomain() {
         // Cold launch opens Search Sheet directly; navigate to an unreachable .invalid domain
         composeRule.waitUntil(timeoutMillis = 15_000L) {
-            composeRule.onAllNodesWithText("Search or enter address").fetchSemanticsNodes().isNotEmpty()
+            runCatching {
+                composeRule.onAllNodesWithText("Search or enter address").fetchSemanticsNodes().isNotEmpty()
+            }.getOrDefault(false)
         }
         composeRule.onNode(hasSetTextAction()).performTextInput("https://unreachable-focal-test.invalid/")
         composeRule.waitForIdle()

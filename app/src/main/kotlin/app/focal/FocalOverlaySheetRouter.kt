@@ -183,6 +183,8 @@ internal fun FocalOverlaySheetRouter(
     onConfirmExternalAppPrompt: (rememberAlways: Boolean) -> Unit,
     onStayInBrowserExternalAppPrompt: () -> Unit,
     onDismissExternalAppPrompt: () -> Unit,
+    instantTypedSearchQuery: String = "",
+    allowSearchAutoFocus: Boolean = true,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -264,13 +266,11 @@ internal fun FocalOverlaySheetRouter(
                     ActiveOverlaySheet.None -> Unit
 
                     ActiveOverlaySheet.Search -> {
-                        val prefillQuery = if (
-                            pendingNewTabInSearch ||
-                            activeSession?.isPrivate != isPrivateAperture
-                        ) {
-                            ""
-                        } else {
-                            activeSessionState?.url?.takeIf { it != "about:blank" }.orEmpty()
+                        val hasInstantTypedQuery = instantTypedSearchQuery.isNotEmpty()
+                        val prefillQuery = when {
+                            hasInstantTypedQuery -> instantTypedSearchQuery
+                            pendingNewTabInSearch || activeSession?.isPrivate != isPrivateAperture -> ""
+                            else -> activeSessionState?.url?.takeIf { it != "about:blank" }.orEmpty()
                         }
                         // Avoid a 200-row Room history scan on Frame 1 before the user starts typing
                         var historyReady by remember(isPrivateAperture, prefillQuery.isNotEmpty()) {
@@ -316,6 +316,8 @@ internal fun FocalOverlaySheetRouter(
                                 sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
                             },
                             animateEntrance = hasLeftInitialSearch,
+                            selectInitialQuery = !hasInstantTypedQuery,
+                            allowAutoFocus = allowSearchAutoFocus,
                             openTabs = if (isPrivateAperture) privateTabs else immutableAllActiveTabs,
                             bookmarks = immutableAllBookmarks,
                             historyEntries = immutableSearchHistory,

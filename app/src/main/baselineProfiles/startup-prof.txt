@@ -2,7 +2,7 @@
 # Consumed by AGP MergeStartupProfileTask + R8 DEX Startup Optimization to pack cold-start
 # classes and methods contiguously into primary classes.dex (concrete JVM descriptors only).
 
-# Focal Application, Activity & Root Coordinator
+# Focal Application, Activity, Frame-1 Native Launch Shell & Compose Host
 Lapp/focal/FocalApplication;
 HSPLapp/focal/FocalApplication;->onCreate()V
 HSPLapp/focal/FocalApplication;->ensureInteractiveServicesStarted(Z)V
@@ -10,7 +10,17 @@ Lapp/focal/MainActivity;
 HSPLapp/focal/MainActivity;->onCreate(Landroid/os/Bundle;)V
 HSPLapp/focal/MainActivity;->onStart()V
 HSPLapp/focal/MainActivity;->onNewIntent(Landroid/content/Intent;)V
-Lapp/focal/MainActivityKt;
+Lapp/focal/FocalInstantLaunchShellView;
+Lapp/focal/FocalInstantLaunchShellView$InstantSmokedGlassCardDrawable;
+Lapp/focal/FocalInstantLaunchShellView$InstantBrandIconView;
+Lapp/focal/FocalInstantLaunchShellView$InstantApertureButtonView;
+Lapp/focal/FocalInstantLaunchShellView$InstantChevronDownView;
+Lapp/focal/FocalInstantLaunchShellView$Palette;
+Lapp/focal/FocalInstantLaunchShellView$InstantPin;
+Lapp/focal/FocalInstantLaunchShellView$InstantBrandMark;
+Lapp/focal/InstantLaunchPendingInput;
+Lapp/focal/FocalComposeHostKt;
+Lapp/focal/FocalComposeHostBridge;
 Lapp/focal/BrowserSessionViewModel;
 Lapp/focal/ActiveOverlaySheet;
 Lapp/focal/FocalOverlaySheetRouterKt;
