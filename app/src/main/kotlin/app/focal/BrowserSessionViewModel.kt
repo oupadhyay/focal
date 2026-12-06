@@ -105,15 +105,53 @@ private data class TabPersistenceProjection(
  * E2EE pairing & Spaces/Presence continuity.
  */
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
-class BrowserSessionViewModel(
-    private val browserEngine: BrowserEngine,
-    private val database: FocalDatabase,
-    private val syncManager: SyncRelaySessionManager,
-    private val thumbnailDiskCache: TabThumbnailDiskCache? = null,
-    private val monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
-    private val connectivityObserver: ConnectivityObserver? = null,
-    initialSettings: FocalBrowserSettings = FocalBrowserSettings(),
+class BrowserSessionViewModel private constructor(
+    private val browserEngineProvider: () -> BrowserEngine,
+    private val databaseProvider: () -> FocalDatabase,
+    private val syncManagerProvider: () -> SyncRelaySessionManager,
+    private val thumbnailDiskCacheProvider: () -> TabThumbnailDiskCache?,
+    private val monotonicClockMs: () -> Long,
+    private val connectivityObserverProvider: () -> ConnectivityObserver?,
+    initialSettings: FocalBrowserSettings,
+    private val deferBackgroundObservers: Boolean,
+    private val hasPersistedSyncPairing: () -> Boolean,
 ) : ViewModel() {
+
+    constructor(
+        browserEngine: BrowserEngine,
+        database: FocalDatabase,
+        syncManager: SyncRelaySessionManager,
+        thumbnailDiskCache: TabThumbnailDiskCache? = null,
+        monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        connectivityObserver: ConnectivityObserver? = null,
+        initialSettings: FocalBrowserSettings = FocalBrowserSettings(),
+    ) : this(
+        browserEngineProvider = { browserEngine },
+        databaseProvider = { database },
+        syncManagerProvider = { syncManager },
+        thumbnailDiskCacheProvider = { thumbnailDiskCache },
+        monotonicClockMs = monotonicClockMs,
+        connectivityObserverProvider = { connectivityObserver },
+        initialSettings = initialSettings,
+        deferBackgroundObservers = false,
+        hasPersistedSyncPairing = { true },
+    )
+
+    private val browserEngine: BrowserEngine
+        get() = browserEngineProvider()
+
+    private val database: FocalDatabase
+        get() = databaseProvider()
+
+    private val thumbnailDiskCache: TabThumbnailDiskCache? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        thumbnailDiskCacheProvider()
+    }
+
+    private val connectivityObserverLazy = lazy(LazyThreadSafetyMode.PUBLICATION) {
+        connectivityObserverProvider()
+    }
+    private val connectivityObserver: ConnectivityObserver?
+        get() = connectivityObserverLazy.value
 
     val initialBrowserSettings: FocalBrowserSettings = initialSettings
 
@@ -130,7 +168,9 @@ class BrowserSessionViewModel(
     private val thumbnailsHydrated = AtomicBoolean(false)
 
     // Strictly serialize all tab_metadata & space writes across suspend boundaries (deleteTab vs upsertTab)
-    private val tabDbDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val tabDbDispatcher by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        Dispatchers.IO.limitedParallelism(1)
+    }
     private val tabDbMutex = Mutex()
 
     // Network auto-reload & renderer crash recovery state
@@ -139,7 +179,13 @@ class BrowserSessionViewModel(
     private val lastRendererCrashAtMs = ConcurrentHashMap<String, Long>()
     private val fallbackNetworkSnapshot = MutableStateFlow(NetworkSnapshot())
     val networkSnapshot: StateFlow<NetworkSnapshot>
-        get() = connectivityObserver?.snapshot ?: fallbackNetworkSnapshot
+        get() = if (connectivityObserverLazy.isInitialized()) {
+            connectivityObserver?.snapshot ?: fallbackNetworkSnapshot
+        } else if (!deferBackgroundObservers) {
+            connectivityObserver?.snapshot ?: fallbackNetworkSnapshot
+        } else {
+            fallbackNetworkSnapshot
+        }
 
     private val _activeAutoReloadUiState = MutableStateFlow<AutoReloadUiState?>(null)
     val activeAutoReloadUiState: StateFlow<AutoReloadUiState?> = _activeAutoReloadUiState.asStateFlow()
@@ -184,14 +230,15 @@ class BrowserSessionViewModel(
 
     private val syncCoordinator = BrowserSyncCoordinator(
         scope = viewModelScope,
-        database = database,
-        syncManager = syncManager,
+        databaseProvider = databaseProvider,
+        syncManagerProvider = syncManagerProvider,
         selectedTabIdFlow = _selectedTabId,
         onPairingConfirmed = {
             if (_overlaySheet.value != ActiveOverlaySheet.GlobalSettings) {
                 updateOverlaySheet(ActiveOverlaySheet.Bookmarks)
             }
         },
+        hasPersistedPairing = hasPersistedSyncPairing,
     )
     val pendingPairingRequest: StateFlow<PendingPairingRequest?>
         get() = syncCoordinator.pendingPairingRequest
@@ -221,10 +268,20 @@ class BrowserSessionViewModel(
 
     init {
         bindMultiTabMediaHandlers()
-        connectivityObserver?.startObserving()
-        observeNetworkConnectivity()
-        observeArchivedTabsForLiveDisposal()
-        syncCoordinator.startObserving()
+        if (deferBackgroundObservers) {
+            viewModelScope.launch {
+                delay(350L)
+                connectivityObserver?.startObserving()
+                observeNetworkConnectivity()
+                observeArchivedTabsForLiveDisposal()
+            }
+            syncCoordinator.startObservingIfPairedDeferred(delayMs = 1_200L)
+        } else {
+            connectivityObserver?.startObserving()
+            observeNetworkConnectivity()
+            observeArchivedTabsForLiveDisposal()
+            syncCoordinator.startObserving()
+        }
     }
 
     private fun bindMultiTabMediaHandlers() {
@@ -2286,7 +2343,9 @@ class BrowserSessionViewModel(
     }
 
     override fun onCleared() {
-        connectivityObserver?.stopObserving()
+        if (connectivityObserverLazy.isInitialized()) {
+            connectivityObserver?.stopObserving()
+        }
         cancelAllAutoReloadJobs()
         lastClosedTabDismissJob?.cancel()
         _lastClosedTab.value = null
@@ -2309,12 +2368,14 @@ class BrowserSessionViewModel(
         thumbnailsHydrated.set(false)
 
         val hadPrivateTabs = synchronized(privateTabLock) { privateTabMap.isNotEmpty() }
-        browserEngine.setGlobalTimersPaused(paused = false)
         val sessionsToDispose = synchronized(sessionLock) {
             val all = sessionMap.values.toList()
             sessionMap.clear()
             _liveSessions.value = emptyMap()
             all
+        }
+        if (sessionsToDispose.isNotEmpty() || hadPrivateTabs) {
+            browserEngine.setGlobalTimersPaused(paused = false)
         }
         for (session in sessionsToDispose) {
             session.dispose()
@@ -2330,8 +2391,8 @@ class BrowserSessionViewModel(
 
     companion object {
         private const val MAX_CACHED_TAB_PREVIEWS = 6
-        private const val MAX_LIVE_WEBVIEW_SESSIONS = 3
-        private const val MAX_HIBERNATED_STATES = 12
+        private const val MAX_LIVE_WEBVIEW_SESSIONS = 2
+        private const val MAX_HIBERNATED_STATES = 10
         private const val UNDO_CLOSE_TAB_TIMEOUT_MS = 4_500L
         private const val RENDERER_CRASH_LOOP_WINDOW_MS = 60_000L
         const val PAGE_LOADED_PREVIEW_THROTTLE_MS = 15_000L
@@ -2346,12 +2407,15 @@ class BrowserSessionViewModel(
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     return BrowserSessionViewModel(
-                        browserEngine = app.browserEngine,
-                        database = app.database,
-                        syncManager = app.syncManager,
-                        thumbnailDiskCache = TabThumbnailDiskCache(app),
-                        connectivityObserver = AndroidNetworkConnectivityMonitor(app),
+                        browserEngineProvider = { app.browserEngine },
+                        databaseProvider = { app.database },
+                        syncManagerProvider = { app.syncManager },
+                        thumbnailDiskCacheProvider = { TabThumbnailDiskCache(app) },
+                        monotonicClockMs = { System.nanoTime() / 1_000_000L },
+                        connectivityObserverProvider = { AndroidNetworkConnectivityMonitor(app) },
                         initialSettings = FocalSettingsStore(app).read(),
+                        deferBackgroundObservers = true,
+                        hasPersistedSyncPairing = { app.hasPersistedSyncPrefs() },
                     ) as T
                 }
             }

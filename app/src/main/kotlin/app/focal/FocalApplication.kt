@@ -27,11 +27,12 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Process-level container initializing Focal's 120Hz runtime graph:
- * - Keeps `Application.onCreate()` ultra-lightweight so headless background wakeups (e.g.,
- *   `AutoArchiveTabsWorker` or home-screen widget broadcasts) never boot Chromium WebView,
- *   load `libfocal_adblock.so`, or open a sync WebSocket.
- * - [ensureInteractiveServicesStarted] is invoked once by `MainActivity` to kick off deferred
+ * Process-level container initializing Focal's 120Hz runtime graph lazily:
+ * - Keeps `Application.onCreate()` near-zero (<2ms) so neither cold launcher starts nor headless
+ *   background wakeups pay for thread-pool creation, Room database builders, Chromium WebView,
+ *   `libfocal_adblock.so`, AndroidKeyStore, or OkHttp sync sockets before Frame 1 draws.
+ * - [ensureInteractiveServicesStarted] is invoked once by `MainActivity` (immediately for external
+ *   `ACTION_VIEW` URLs, or right after Frame 1 on cold launcher starts) to kick off deferred
  *   Chromium warmup, off-main-thread Rust `.dat` deserialization, Room defaults seeding, a fast
  *   foreground 24h archive sweep, and the 12h idle-only `AutoArchiveTabsWorker` registration.
  */
@@ -42,13 +43,20 @@ class FocalApplication : Application(), Configuration.Provider {
             .setMinimumLoggingLevel(Log.WARN)
             .build()
 
-    val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val applicationScope: CoroutineScope by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    }
 
     private val interactiveServicesStarted = AtomicBoolean(false)
-    private lateinit var nativeAdblockController: NativeAdblockController
 
-    lateinit var adblockController: AdblockController
-        private set
+    private val nativeAdblockControllerLazy = lazy(LazyThreadSafetyMode.PUBLICATION) {
+        NativeAdblockController(autoLoadNativeLibrary = false)
+    }
+    private val nativeAdblockController: NativeAdblockController
+        get() = nativeAdblockControllerLazy.value
+
+    val adblockController: AdblockController
+        get() = nativeAdblockController
 
     val adblockFilterListManager: AdblockFilterListManager by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val compiledDir = File(filesDir, "adblock_compiled").apply { mkdirs() }
@@ -59,11 +67,16 @@ class FocalApplication : Application(), Configuration.Provider {
         )
     }
 
-    lateinit var database: FocalDatabase
-        private set
+    val database: FocalDatabase by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        FocalDatabase.getInstance(this)
+    }
 
-    lateinit var browserEngine: BrowserEngine
-        private set
+    val browserEngine: BrowserEngine by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        WebViewBrowserEngine(
+            context = this,
+            adblockController = adblockController,
+        )
+    }
 
     val localSummarizer: LocalSummarizer by lazy(LazyThreadSafetyMode.PUBLICATION) {
         OnDeviceSummarizer(appContext = this)
@@ -81,31 +94,36 @@ class FocalApplication : Application(), Configuration.Provider {
         CloudAiConnectionManager()
     }
 
-    val syncManager: SyncRelaySessionManager by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    private val syncManagerLazy = lazy(LazyThreadSafetyMode.PUBLICATION) {
         SyncRelaySessionManager(
             context = this,
             autoConnectRestoredSession = false,
         )
     }
 
+    val syncManager: SyncRelaySessionManager
+        get() = syncManagerLazy.value
+
+    /**
+     * Returns [syncManager] only if it has already been initialized so cold-launch lifecycle
+     * callbacks (`onStart`/`onStop`) never force OkHttp/SharedPreferences creation on Frame 1.
+     */
+    fun getSyncManagerIfInitialized(): SyncRelaySessionManager? =
+        if (syncManagerLazy.isInitialized()) syncManagerLazy.value else null
+
+    /**
+     * Fast file-existence check (no SharedPreferences XML parse) indicating whether the user has
+     * ever saved a desktop sync pairing on this device.
+     */
+    fun hasPersistedSyncPrefs(): Boolean {
+        val prefsDir = File(applicationInfo.dataDir, "shared_prefs")
+        return File(prefsDir, "focal_sync_e2ee_secure_prefs.xml").isFile
+    }
+
     override fun onCreate() {
         super.onCreate()
-
-        // Start XML loading for hot cold-start SharedPreferences immediately off the main thread
-        applicationScope.launch(Dispatchers.IO) {
-            runCatching { getSharedPreferences("focal_launch_keyboard", MODE_PRIVATE) }
-            runCatching { getSharedPreferences("focal_browser_settings", MODE_PRIVATE) }
-            runCatching { getSharedPreferences("focal_appearance_prefs", MODE_PRIVATE) }
-        }
-
-        // Zero heavy I/O, JNI, WebView startup, or socket connections on headless background wakeups
-        nativeAdblockController = NativeAdblockController(autoLoadNativeLibrary = false)
-        adblockController = nativeAdblockController
-        database = FocalDatabase.getInstance(this)
-        browserEngine = WebViewBrowserEngine(
-            context = this,
-            adblockController = adblockController,
-        )
+        // Zero eager work on Application.onCreate() — all services initialize lazily on demand
+        // or post-Frame-1 inside ensureInteractiveServicesStarted().
     }
 
     /**
@@ -117,6 +135,9 @@ class FocalApplication : Application(), Configuration.Provider {
         browserEngine.warmup()
         applicationScope.launch(Dispatchers.IO) {
             launch {
+                if (!immediateAdblock) {
+                    delay(250L)
+                }
                 FocalDatabaseDefaults.seedIfEmpty(database)
             }
             launch {

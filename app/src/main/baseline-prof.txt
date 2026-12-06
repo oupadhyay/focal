@@ -73,20 +73,42 @@ HSPLapp/focal/feature/tabs/TabSwitcherSheetKt;->**(**)**
 Lapp/focal/feature/tabs/TabDeckPhysics;
 HSPLapp/focal/feature/tabs/TabDeckPhysics;->**(**)**
 
-# Hot AndroidX Activity, Compose, Lifecycle & Room Cold-Start Packages
+# Full Jetpack Compose Cold-Start & 120Hz Pipeline (eliminates ART interpreter overhead on Frame 1)
 Landroidx/activity/**;
 HSPLandroidx/activity/**;->**(**)**
 Landroidx/compose/runtime/**;
 HSPLandroidx/compose/runtime/**;->**(**)**
-Landroidx/compose/ui/platform/**;
-HSPLandroidx/compose/ui/platform/**;->**(**)**
-Landroidx/compose/ui/node/**;
-HSPLandroidx/compose/ui/node/**;->**(**)**
-Landroidx/compose/foundation/layout/**;
-HSPLandroidx/compose/foundation/layout/**;->**(**)**
-Landroidx/compose/foundation/text/**;
-HSPLandroidx/compose/foundation/text/**;->**(**)**
+Landroidx/compose/ui/**;
+HSPLandroidx/compose/ui/**;->**(**)**
+Landroidx/compose/foundation/**;
+HSPLandroidx/compose/foundation/**;->**(**)**
+Landroidx/compose/material3/**;
+HSPLandroidx/compose/material3/**;->**(**)**
+Landroidx/compose/animation/**;
+HSPLandroidx/compose/animation/**;->**(**)**
+Landroidx/core/**;
+HSPLandroidx/core/**;->**(**)**
 Landroidx/lifecycle/**;
 HSPLandroidx/lifecycle/**;->**(**)**
+Landroidx/savedstate/**;
+HSPLandroidx/savedstate/**;->**(**)**
+Landroidx/collection/**;
+HSPLandroidx/collection/**;->**(**)**
 Landroidx/room/**;
 HSPLandroidx/room/**;->**(**)**
+Landroidx/sqlite/**;
+HSPLandroidx/sqlite/**;->**(**)**
+
+# Kotlin Runtime, Coroutines & Immutable Collections Hot Paths
+Lkotlinx/coroutines/**;
+HSPLkotlinx/coroutines/**;->**(**)**
+Lkotlinx/collections/immutable/**;
+HSPLkotlinx/collections/immutable/**;->**(**)**
+Lkotlin/collections/**;
+HSPLkotlin/collections/**;->**(**)**
+Lkotlin/text/**;
+HSPLkotlin/text/**;->**(**)**
+Lkotlin/coroutines/**;
+HSPLkotlin/coroutines/**;->**(**)**
+Lkotlin/jvm/internal/**;
+HSPLkotlin/jvm/internal/**;->**(**)**

@@ -27,6 +27,9 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.delay
+
 /**
  * ViewModel-owned coordinator managing E2EE Spaces/Bookmarks snapshots, Desktop presence tab
  * broadcasting, and SAS-verified pairing confirmation flows.
@@ -34,11 +37,20 @@ import kotlinx.coroutines.launch
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 internal class BrowserSyncCoordinator(
     private val scope: CoroutineScope,
-    private val database: FocalDatabase,
-    private val syncManager: SyncRelaySessionManager,
+    private val databaseProvider: () -> FocalDatabase,
+    private val syncManagerProvider: () -> SyncRelaySessionManager,
     private val selectedTabIdFlow: StateFlow<String?>,
     private val onPairingConfirmed: () -> Unit,
+    private val hasPersistedPairing: () -> Boolean = { true },
 ) {
+    private val database: FocalDatabase
+        get() = databaseProvider()
+
+    private val syncManager: SyncRelaySessionManager
+        get() = syncManagerProvider()
+
+    private val observingStarted = AtomicBoolean(false)
+
     private val _pendingPairingRequest = MutableStateFlow<PendingPairingRequest?>(null)
     val pendingPairingRequest: StateFlow<PendingPairingRequest?> = _pendingPairingRequest.asStateFlow()
 
@@ -52,9 +64,19 @@ internal class BrowserSyncCoordinator(
     private var lastAppliedSnapshotUpdatedAtMs: Long = 0L
 
     fun startObserving() {
+        if (!observingStarted.compareAndSet(false, true)) return
         observeIncomingSpacesSnapshots()
         observeOutboundPresenceTabs()
         observeOutboundSpacesSnapshots()
+    }
+
+    fun startObservingIfPairedDeferred(delayMs: Long = 1_200L) {
+        scope.launch(Dispatchers.IO) {
+            if (delayMs > 0L) delay(delayMs)
+            if (hasPersistedPairing()) {
+                startObserving()
+            }
+        }
     }
 
     fun stageIncomingPairingUri(rawUri: String) {
@@ -80,6 +102,7 @@ internal class BrowserSyncCoordinator(
             return
         }
         _pendingPairingRequest.value = null
+        startObserving()
         runCatching {
             syncManager.joinFromPairingUri(preview.normalizedUri, connectRelay = true)
         }
@@ -91,14 +114,24 @@ internal class BrowserSyncCoordinator(
     }
 
     fun startBootstrapPairing() {
+        startObserving()
         syncManager.bootstrapPairingSession(connectRelay = true)
     }
 
-    fun setDeviceName(rawName: String): String = syncManager.setDeviceName(rawName)
+    fun setDeviceName(rawName: String): String {
+        startObserving()
+        return syncManager.setDeviceName(rawName)
+    }
 
-    fun setCustomRelayBaseUrl(rawUrl: String?): Result<String> = syncManager.setCustomRelayBaseUrl(rawUrl)
+    fun setCustomRelayBaseUrl(rawUrl: String?): Result<String> {
+        startObserving()
+        return syncManager.setCustomRelayBaseUrl(rawUrl)
+    }
 
-    fun reconnect(): Boolean = syncManager.reconnect()
+    fun reconnect(): Boolean {
+        startObserving()
+        return syncManager.reconnect()
+    }
 
     fun unpair() {
         syncManager.unpair()
@@ -114,6 +147,7 @@ internal class BrowserSyncCoordinator(
         spaceId: String? = null,
         strippedParams: List<String>? = null,
     ): Boolean {
+        startObserving()
         return syncManager.publishTabHandoff(
             url = url,
             title = title,

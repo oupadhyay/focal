@@ -33,7 +33,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -59,6 +58,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +66,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -115,6 +116,8 @@ import app.focal.feature.browser.ScrollVelocityBarController
 import app.focal.feature.media.FocalMediaBridge
 import app.focal.feature.reader.AdblockFilterListUiItem
 import app.focal.feature.reader.AdblockFiltersUiState
+import app.focal.feature.browser.PageAssistantUiState
+import app.focal.feature.reader.AiSettingsUiState
 import app.focal.feature.reader.PageMenuTab
 import app.focal.feature.reader.PasskeyStatusUiInfo
 import app.focal.feature.reader.ReaderDefaultsStore
@@ -123,6 +126,7 @@ import app.focal.feature.reader.SettingsSubPage
 import app.focal.feature.search.DefaultSearchSquirclePins
 import app.focal.feature.search.QuickSquirclePin
 import app.focal.sync.SyncRelaySessionManager
+import app.focal.sync.SyncSessionUiState
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
@@ -195,20 +199,28 @@ class MainActivity : ComponentActivity() {
         val focalApp = application as FocalApplication
         val immediateAdblock = initialLaunchUrl != null &&
             !initialLaunchUrl.trim().startsWith("focal-pair://", ignoreCase = true)
-        focalApp.ensureInteractiveServicesStarted(immediateAdblock = immediateAdblock)
+        if (initialLaunchUrl != null) {
+            focalApp.ensureInteractiveServicesStarted(immediateAdblock = immediateAdblock)
+        }
 
         setContent {
             FocalRootCoordinator(
                 activity = this,
                 sessionVm = sessionVm,
-                adblockController = focalApp.adblockController,
+                adblockControllerProvider = { focalApp.adblockController },
                 adblockFilterListManagerProvider = { focalApp.adblockFilterListManager },
-                database = focalApp.database,
-                localSummarizer = focalApp.localSummarizer,
-                cloudAiStore = focalApp.cloudAiStore,
-                cloudPageAssistant = focalApp.cloudPageAssistant,
-                cloudAiConnectionManager = focalApp.cloudAiConnectionManager,
-                syncManager = focalApp.syncManager,
+                databaseProvider = { focalApp.database },
+                localSummarizerProvider = { focalApp.localSummarizer },
+                cloudAiStoreProvider = { focalApp.cloudAiStore },
+                cloudPageAssistantProvider = { focalApp.cloudPageAssistant },
+                cloudAiConnectionManagerProvider = { focalApp.cloudAiConnectionManager },
+                syncManagerProvider = { focalApp.syncManager },
+                getSyncManagerIfInitialized = { focalApp.getSyncManagerIfInitialized() },
+                hasPersistedSyncPrefs = { focalApp.hasPersistedSyncPrefs() },
+                onStartInteractiveServicesAfterFirstFrame = {
+                    focalApp.ensureInteractiveServicesStarted(immediateAdblock = false)
+                },
+                skipFirstFrameDeferral = initialLaunchUrl != null,
                 isAppInForeground = isAppInForegroundState,
                 isInPictureInPictureMode = isInPipModeState,
                 externalIntentUri = pendingExternalUri,
@@ -250,7 +262,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         isAppInForegroundState = true
         sessionVm.onAppForegroundChanged(inForeground = true)
-        (application as? FocalApplication)?.syncManager?.onAppForegroundChanged(inForeground = true)
+        (application as? FocalApplication)?.getSyncManagerIfInitialized()?.onAppForegroundChanged(inForeground = true)
     }
 
     override fun onStop() {
@@ -262,7 +274,7 @@ class MainActivity : ComponentActivity() {
             )
         }
         sessionVm.onAppForegroundChanged(inForeground = false)
-        (application as? FocalApplication)?.syncManager?.onAppForegroundChanged(inForeground = false)
+        (application as? FocalApplication)?.getSyncManagerIfInitialized()?.onAppForegroundChanged(inForeground = false)
         super.onStop()
     }
 
@@ -321,14 +333,18 @@ class MainActivity : ComponentActivity() {
 private fun FocalRootCoordinator(
     activity: ComponentActivity,
     sessionVm: BrowserSessionViewModel,
-    adblockController: AdblockController,
+    adblockControllerProvider: () -> AdblockController,
     adblockFilterListManagerProvider: () -> AdblockFilterListManager,
-    database: FocalDatabase,
-    localSummarizer: LocalSummarizer,
-    cloudAiStore: CloudAiSettingsStore,
-    cloudPageAssistant: CloudPageAssistant,
-    cloudAiConnectionManager: CloudAiConnectionManager,
-    syncManager: SyncRelaySessionManager,
+    databaseProvider: () -> FocalDatabase,
+    localSummarizerProvider: () -> LocalSummarizer,
+    cloudAiStoreProvider: () -> CloudAiSettingsStore,
+    cloudPageAssistantProvider: () -> CloudPageAssistant,
+    cloudAiConnectionManagerProvider: () -> CloudAiConnectionManager,
+    syncManagerProvider: () -> SyncRelaySessionManager,
+    getSyncManagerIfInitialized: () -> SyncRelaySessionManager?,
+    hasPersistedSyncPrefs: () -> Boolean,
+    onStartInteractiveServicesAfterFirstFrame: () -> Unit,
+    skipFirstFrameDeferral: Boolean,
     isAppInForeground: Boolean,
     isInPictureInPictureMode: Boolean,
     externalIntentUri: String?,
@@ -344,6 +360,16 @@ private fun FocalRootCoordinator(
     val view = LocalView.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+
+    // On pure launcher cold starts, render SearchSheet on Frame 1 before opening Room/WebView/Adblock
+    var postFirstFrameReady by remember { mutableStateOf(skipFirstFrameDeferral) }
+    LaunchedEffect(Unit) {
+        if (!postFirstFrameReady) {
+            withFrameNanos { }
+            postFirstFrameReady = true
+            onStartInteractiveServicesAfterFirstFrame()
+        }
+    }
 
     // Off-thread 16x16 PixelCopy AdaptiveGlassController (0.44f / 0.52f hysteresis)
     val adaptiveGlass = remember { AdaptiveGlassController(initialDarkGlass = true) }
@@ -366,19 +392,19 @@ private fun FocalRootCoordinator(
     val closedTabIds by sessionVm.closedTabIds.collectAsStateWithLifecycle()
     val activeAutoReloadUiState by sessionVm.activeAutoReloadUiState.collectAsStateWithLifecycle()
 
-    // Room reactive streams wrapped in remember { ... } so recompositions never re-query SQLite
-    val spaces by remember(database) {
-        database.spaceDao().observeSpaces()
+    // Defer Room SQLite open & reactive Flow subscriptions until Frame 2 on cold launcher starts
+    val spaces by remember(databaseProvider, postFirstFrameReady) {
+        if (!postFirstFrameReady) flowOf(emptyList()) else databaseProvider().spaceDao().observeSpaces()
     }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val allBookmarks by remember(database) {
-        database.bookmarkDao().observeAllBookmarks()
+    val allBookmarks by remember(databaseProvider, postFirstFrameReady) {
+        if (!postFirstFrameReady) flowOf(emptyList()) else databaseProvider().bookmarkDao().observeAllBookmarks()
     }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val quickSearchBookmarks by remember(database) {
-        database.bookmarkDao().observeQuickSearchPins(limit = 5)
+    val quickSearchBookmarks by remember(databaseProvider, postFirstFrameReady) {
+        if (!postFirstFrameReady) flowOf(emptyList()) else databaseProvider().bookmarkDao().observeQuickSearchPins(limit = 5)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    val rawAllActiveTabs by remember(database) {
-        database.tabMetadataDao().observeAllActiveTabs()
+    val rawAllActiveTabs by remember(databaseProvider, postFirstFrameReady) {
+        if (!postFirstFrameReady) flowOf(emptyList()) else databaseProvider().tabMetadataDao().observeAllActiveTabs()
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     // Exclude closed tab IDs synchronously on frame 0 so stale Room emissions can never leave ghost cards
     val allActiveTabs = remember(rawAllActiveTabs, closedTabIds) {
@@ -400,7 +426,22 @@ private fun FocalRootCoordinator(
         allActiveTabs.groupingBy { it.spaceId }.eachCount().toImmutableMap()
     }
 
-    val syncUiState by syncManager.state.collectAsStateWithLifecycle()
+    // Only instantiate SyncRelaySessionManager/OkHttp when paired or when Sync/Bookmarks/Settings UI opens
+    var syncPrefsPresent by remember { mutableStateOf(false) }
+    LaunchedEffect(postFirstFrameReady) {
+        if (postFirstFrameReady && !syncPrefsPresent) {
+            delay(1_200L)
+            syncPrefsPresent = withContext(Dispatchers.IO) { hasPersistedSyncPrefs() }
+        }
+    }
+    val shouldObserveSync = getSyncManagerIfInitialized() != null ||
+        syncPrefsPresent ||
+        overlaySheet == ActiveOverlaySheet.GlobalSettings ||
+        overlaySheet == ActiveOverlaySheet.Bookmarks ||
+        pendingPairingRequest != null
+    val syncUiState by remember(syncManagerProvider, shouldObserveSync) {
+        if (shouldObserveSync) syncManagerProvider().state else flowOf(SyncSessionUiState())
+    }.collectAsStateWithLifecycle(initialValue = SyncSessionUiState())
     val mediaBridgeState by FocalMediaBridge.activeMedia.collectAsStateWithLifecycle()
     val dockMediaState by FocalMediaBridge.dockMedia.collectAsStateWithLifecycle()
     val latestIsAppInForeground by rememberUpdatedState(isAppInForeground)
@@ -472,22 +513,26 @@ private fun FocalRootCoordinator(
         sessionVm.setBlockCookieBanners(browserSettings.blockCookieBanners)
     }
 
-    // Live system DownloadManager progress & completion monitor (deferred past Frame 1; zero idle battery drain)
-    val downloadProgressMonitor = remember(context, database, scope) {
-        DownloadProgressMonitor(
-            context = context,
-            downloadRecordDao = database.downloadRecordDao(),
-            scope = scope,
-        )
+    // Live system DownloadManager progress & completion monitor (lazily allocated after Frame 1)
+    val downloadProgressMonitorLazy = remember(context, databaseProvider, scope) {
+        lazy(LazyThreadSafetyMode.NONE) {
+            DownloadProgressMonitor(
+                context = context,
+                downloadRecordDao = databaseProvider().downloadRecordDao(),
+                scope = scope,
+            )
+        }
     }
     val activeHttpDownloadJobs = remember { ConcurrentHashMap<String, Job>() }
-    LaunchedEffect(downloadProgressMonitor) {
+    LaunchedEffect(downloadProgressMonitorLazy) {
         delay(1_000L)
-        downloadProgressMonitor.start()
+        downloadProgressMonitorLazy.value.start()
     }
-    DisposableEffect(downloadProgressMonitor) {
+    DisposableEffect(downloadProgressMonitorLazy) {
         onDispose {
-            downloadProgressMonitor.stop()
+            if (downloadProgressMonitorLazy.isInitialized()) {
+                downloadProgressMonitorLazy.value.stop()
+            }
             for ((_, job) in activeHttpDownloadJobs) {
                 job.cancel()
             }
@@ -568,9 +613,11 @@ private fun FocalRootCoordinator(
     }
 
     // ViewModel-hosted in-app updater state (survives Activity recreation & unknown-sources permission flow, P1-5)
-    val updateCheckStore = remember(context) { FocalUpdateCheckStore(context) }
+    val updateCheckStoreLazy = remember(context) {
+        lazy(LazyThreadSafetyMode.NONE) { FocalUpdateCheckStore(context) }
+    }
     val updateBannerState by sessionVm.updateBannerState.collectAsStateWithLifecycle()
-    var dismissedUpdatePillTag by remember(updateCheckStore) {
+    var dismissedUpdatePillTag by remember(updateCheckStoreLazy) {
         mutableStateOf<String?>(null)
     }
 
@@ -599,7 +646,7 @@ private fun FocalRootCoordinator(
     }
 
     val runManualUpdateCheck: () -> Unit = {
-        sessionVm.runManualUpdateCheck(context, updateCheckStore)
+        sessionVm.runManualUpdateCheck(context, updateCheckStoreLazy.value)
     }
 
     // Receive Android PackageInstaller.Session callbacks cleanly inside Focal
@@ -628,7 +675,7 @@ private fun FocalRootCoordinator(
                 updateBannerState is app.focal.feature.reader.UpdateBannerState.PermissionRequired)
         ) {
             dismissedUpdatePillTag = withContext(Dispatchers.IO) {
-                updateCheckStore.readDismissedTag()
+                updateCheckStoreLazy.value.readDismissedTag()
             }
         }
     }
@@ -640,12 +687,12 @@ private fun FocalRootCoordinator(
         if (!browserSettings.autoCheckUpdatesEnabled || isPrivateAperture) return@LaunchedEffect
         if (dismissedUpdatePillTag == null) {
             dismissedUpdatePillTag = withContext(Dispatchers.IO) {
-                updateCheckStore.readDismissedTag()
+                updateCheckStoreLazy.value.readDismissedTag()
             }
         }
         sessionVm.runAutoUpdateCheckIfDue(
             context = context,
-            updateCheckStore = updateCheckStore,
+            updateCheckStore = updateCheckStoreLazy.value,
             autoCheckEnabled = browserSettings.autoCheckUpdatesEnabled,
         )
     }
@@ -665,11 +712,11 @@ private fun FocalRootCoordinator(
     // Observe per-origin overrides strictly for non-private sessions & non-blank origins (Security P2-4 & Logic P0-2)
     val effectiveIsPrivateSession = activeSession?.isPrivate == true || isPrivateAperture
     val currentOrigin = activeSessionState?.domain.orEmpty()
-    val savedOverrideEntity by remember(database, currentOrigin, effectiveIsPrivateSession) {
+    val savedOverrideEntity by remember(databaseProvider, currentOrigin, effectiveIsPrivateSession) {
         if (currentOrigin.isBlank() || effectiveIsPrivateSession) {
             flowOf<OriginOverrideEntity?>(null)
         } else {
-            database.originOverrideDao().observeOverrideForOrigin(currentOrigin)
+            databaseProvider().originOverrideDao().observeOverrideForOrigin(currentOrigin)
         }
     }.collectAsStateWithLifecycle(initialValue = null)
     var privateOverridesByOrigin by remember(isPrivateAperture) {
@@ -693,15 +740,17 @@ private fun FocalRootCoordinator(
         }
     }
 
-    val readerDefaultsStore = remember(context) { ReaderDefaultsStore(context) }
-    var globalReaderDefaults by remember(readerDefaultsStore) {
+    val readerDefaultsStoreLazy = remember(context) {
+        lazy(LazyThreadSafetyMode.NONE) { ReaderDefaultsStore(context) }
+    }
+    var globalReaderDefaults by remember(readerDefaultsStoreLazy) {
         mutableStateOf(app.focal.feature.reader.ReaderPreferences())
     }
-    var readerDefaultsLoaded by remember(readerDefaultsStore) { mutableStateOf(false) }
-    LaunchedEffect(overlaySheet is ActiveOverlaySheet.Reader, readerDefaultsStore) {
+    var readerDefaultsLoaded by remember(readerDefaultsStoreLazy) { mutableStateOf(false) }
+    LaunchedEffect(overlaySheet is ActiveOverlaySheet.Reader, readerDefaultsStoreLazy) {
         if (overlaySheet is ActiveOverlaySheet.Reader && !readerDefaultsLoaded) {
             readerDefaultsLoaded = true
-            globalReaderDefaults = withContext(Dispatchers.IO) { readerDefaultsStore.read() }
+            globalReaderDefaults = withContext(Dispatchers.IO) { readerDefaultsStoreLazy.value.read() }
         }
     }
     var privateReaderPrefsOverride by remember(isPrivateAperture) {
@@ -737,7 +786,7 @@ private fun FocalRootCoordinator(
             }
         } else if (updated.origin.isNotBlank()) {
             scope.launch(Dispatchers.IO) {
-                database.originOverrideDao().upsertOverride(
+                databaseProvider().originOverrideDao().upsertOverride(
                     updated.toEntity(updatedAtEpochMs = System.currentTimeMillis()),
                 )
             }
@@ -848,9 +897,6 @@ private fun FocalRootCoordinator(
         }
     }
 
-    // Shared viewport GraphicsLayer for SmokedGlassBox live refraction across bars & modal sheets (P1-4)
-    val viewportBackdropLayer = rememberGraphicsLayer()
-
     // Gesture & Shader FloatStates (read strictly inside Modifier.graphicsLayer for 0 recompositions)
     val pinchProgressState = remember { mutableFloatStateOf(0f) }
     val pinchCenterYState = remember { mutableFloatStateOf(0.5f) }
@@ -942,23 +988,32 @@ private fun FocalRootCoordinator(
         resetPullToRefresh()
     }
 
-    val assistantController = remember(
-        localSummarizer,
-        cloudPageAssistant,
-        cloudAiConnectionManager,
-        cloudAiStore,
+    val assistantControllerLazy = remember(
+        localSummarizerProvider,
+        cloudPageAssistantProvider,
+        cloudAiConnectionManagerProvider,
+        cloudAiStoreProvider,
     ) {
-        PageAssistantController(
-            scope = scope,
-            localSummarizer = localSummarizer,
-            cloudAssistant = cloudPageAssistant,
-            connectionManager = cloudAiConnectionManager,
-            settingsStore = cloudAiStore,
-            deferInitialSettingsLoad = true,
-        )
+        lazy(LazyThreadSafetyMode.NONE) {
+            PageAssistantController(
+                scope = scope,
+                localSummarizer = localSummarizerProvider(),
+                cloudAssistant = cloudPageAssistantProvider(),
+                connectionManager = cloudAiConnectionManagerProvider(),
+                settingsStore = cloudAiStoreProvider(),
+                deferInitialSettingsLoad = true,
+            )
+        }
     }
-    val assistantUiState by assistantController.uiState.collectAsStateWithLifecycle()
-    val aiSettingsUiState by assistantController.settingsUiState.collectAsStateWithLifecycle()
+    val shouldObserveAssistant = assistantControllerLazy.isInitialized() ||
+        overlaySheet == ActiveOverlaySheet.PinchSummary ||
+        overlaySheet == ActiveOverlaySheet.GlobalSettings
+    val assistantUiState by remember(assistantControllerLazy, shouldObserveAssistant) {
+        if (shouldObserveAssistant) assistantControllerLazy.value.uiState else flowOf(PageAssistantUiState())
+    }.collectAsStateWithLifecycle(initialValue = PageAssistantUiState())
+    val aiSettingsUiState by remember(assistantControllerLazy, shouldObserveAssistant) {
+        if (shouldObserveAssistant) assistantControllerLazy.value.settingsUiState else flowOf(AiSettingsUiState())
+    }.collectAsStateWithLifecycle(initialValue = AiSettingsUiState())
 
     var settingsSubPage by remember { mutableStateOf(SettingsSubPage.Root) }
     var pageMenuTab by remember { mutableStateOf(PageMenuTab.MENU) }
@@ -970,14 +1025,16 @@ private fun FocalRootCoordinator(
     val openGlobalSettings: (SettingsSubPage) -> Unit = { targetPage ->
         syncStatusMessage = null
         settingsSubPage = targetPage
-        assistantController.refreshSettingsUi()
+        assistantControllerLazy.value.refreshSettingsUi()
         sessionVm.setOverlaySheet(ActiveOverlaySheet.GlobalSettings)
     }
     var openRouterOAuthTabId by remember { mutableStateOf<String?>(null) }
     var bookmarksOpenedFromSwitcher by remember { mutableStateOf(false) }
 
     val cancelActiveSummarization: () -> Unit = {
-        assistantController.cancelAll()
+        if (assistantControllerLazy.isInitialized()) {
+            assistantControllerLazy.value.cancelAll()
+        }
     }
     val triggerSummarizeActivePage: (Boolean) -> Unit = { animatePinch ->
         val session = activeSession
@@ -993,7 +1050,7 @@ private fun FocalRootCoordinator(
                     }
                 }
             }
-            assistantController.startForSession(session)
+            assistantControllerLazy.value.startForSession(session)
         }
     }
     LaunchedEffect(activeSession?.sessionId) {
@@ -1166,7 +1223,7 @@ private fun FocalRootCoordinator(
             if (CloudAiConnectionManager.isOpenRouterCallbackUrl(req.url)) {
                 val oauthTabId = latestOpenRouterOAuthTabId
                 openRouterOAuthTabId = null
-                assistantController.handleOpenRouterCallback(req.url) { _ -> }
+                assistantControllerLazy.value.handleOpenRouterCallback(req.url) { _ -> }
                 if (oauthTabId != null) {
                     sessionVm.closeTab(oauthTabId, latestImmutableActiveTabs)
                 } else if (session.state.value.canGoBack) {
@@ -1524,7 +1581,7 @@ private fun FocalRootCoordinator(
                         try {
                             val hasSessionCookies = !isInlineData && !session.getCookieHeader(event.url.trim()).isNullOrBlank()
                             if (!isPriv && !isInlineData && hasSessionCookies) {
-                                database.downloadRecordDao().upsert(
+                                databaseProvider().downloadRecordDao().upsert(
                                     DownloadRecordEntity(
                                         id = recordId,
                                         url = event.url.trim(),
@@ -1548,7 +1605,7 @@ private fun FocalRootCoordinator(
                                 onProgress = if (!isPriv && !isInlineData) {
                                     { bytesDown, totalBytes ->
                                         scope.launch(Dispatchers.IO) {
-                                            database.downloadRecordDao().updateRunningProgress(
+                                            databaseProvider().downloadRecordDao().updateRunningProgress(
                                                 id = recordId,
                                                 bytesDownloaded = bytesDown,
                                                 totalBytes = totalBytes,
@@ -1563,8 +1620,8 @@ private fun FocalRootCoordinator(
                             when (outcome) {
                                 is BrowserDownloadOutcome.Started -> {
                                     if (!isPriv) {
-                                        database.downloadRecordDao().upsert(outcome.record)
-                                        downloadProgressMonitor.notifyDownloadEnqueued()
+                                        databaseProvider().downloadRecordDao().upsert(outcome.record)
+                                        downloadProgressMonitorLazy.value.notifyDownloadEnqueued()
                                     }
                                     withContext(Dispatchers.Main.immediate) {
                                         downloadBannerNotice = DownloadBannerNotice(
@@ -1576,7 +1633,7 @@ private fun FocalRootCoordinator(
                                 }
                                 is BrowserDownloadOutcome.Completed -> {
                                     if (!isPriv) {
-                                        database.downloadRecordDao().upsert(outcome.record)
+                                        databaseProvider().downloadRecordDao().upsert(outcome.record)
                                     }
                                     withContext(Dispatchers.Main.immediate) {
                                         downloadBannerNotice = DownloadBannerNotice(
@@ -1589,7 +1646,7 @@ private fun FocalRootCoordinator(
                                 }
                                 is BrowserDownloadOutcome.Failed -> {
                                     if (!isPriv && !isInlineData) {
-                                        database.downloadRecordDao().upsert(
+                                        databaseProvider().downloadRecordDao().upsert(
                                             DownloadRecordEntity(
                                                 id = recordId,
                                                 url = event.url.trim(),
@@ -1614,7 +1671,7 @@ private fun FocalRootCoordinator(
                         } catch (ce: CancellationException) {
                             if (!isPriv) {
                                 withContext(NonCancellable + Dispatchers.IO) {
-                                    database.downloadRecordDao().updateProgressAndStatus(
+                                    databaseProvider().downloadRecordDao().updateProgressAndStatus(
                                         id = recordId,
                                         status = DownloadRecordStatus.CANCELLED,
                                         bytesDownloaded = 0L,
@@ -1639,7 +1696,7 @@ private fun FocalRootCoordinator(
                         when (outcome) {
                             is BrowserDownloadOutcome.Completed -> {
                                 if (!isPriv) {
-                                    database.downloadRecordDao().upsert(outcome.record)
+                                    databaseProvider().downloadRecordDao().upsert(outcome.record)
                                 }
                                 withContext(Dispatchers.Main.immediate) {
                                     downloadBannerNotice = DownloadBannerNotice(
@@ -1746,7 +1803,7 @@ private fun FocalRootCoordinator(
                     pageMenuTab = PageMenuTab.MENU
                 }
                 overlaySheet == ActiveOverlaySheet.PinchSummary && assistantUiState.isCollapsedForCitation -> {
-                    assistantController.restoreFromCitation()
+                    if (assistantControllerLazy.isInitialized()) assistantControllerLazy.value.restoreFromCitation()
                 }
                 overlaySheet == ActiveOverlaySheet.TabSwitcher -> {
                     sessionVm.dismissTabSwitcher(immutableActiveTabs)
@@ -1839,8 +1896,8 @@ private fun FocalRootCoordinator(
             when (outcome) {
                 is BrowserDownloadOutcome.Started -> {
                     if (!isPriv) {
-                        database.downloadRecordDao().upsert(outcome.record)
-                        downloadProgressMonitor.notifyDownloadEnqueued()
+                        databaseProvider().downloadRecordDao().upsert(outcome.record)
+                        downloadProgressMonitorLazy.value.notifyDownloadEnqueued()
                     }
                     withContext(Dispatchers.Main.immediate) {
                         downloadBannerNotice = DownloadBannerNotice(
@@ -1851,7 +1908,7 @@ private fun FocalRootCoordinator(
                 }
                 is BrowserDownloadOutcome.Completed -> {
                     if (!isPriv) {
-                        database.downloadRecordDao().upsert(outcome.record)
+                        databaseProvider().downloadRecordDao().upsert(outcome.record)
                     }
                     withContext(Dispatchers.Main.immediate) {
                         downloadBannerNotice = DownloadBannerNotice(
@@ -1879,7 +1936,7 @@ private fun FocalRootCoordinator(
             BrowserDownloadManager.cancelSystemDownload(context, record.downloadManagerId)
         }
         scope.launch(Dispatchers.IO) {
-            database.downloadRecordDao().updateProgressAndStatus(
+            databaseProvider().downloadRecordDao().updateProgressAndStatus(
                 id = record.id,
                 status = DownloadRecordStatus.CANCELLED,
                 bytesDownloaded = record.bytesDownloaded,
@@ -1898,7 +1955,7 @@ private fun FocalRootCoordinator(
             )
             val job = scope.launch(Dispatchers.IO) {
                 try {
-                    database.downloadRecordDao().upsert(
+                    databaseProvider().downloadRecordDao().upsert(
                         record.copy(
                             status = DownloadRecordStatus.RUNNING,
                             bytesDownloaded = 0L,
@@ -1927,7 +1984,7 @@ private fun FocalRootCoordinator(
                         recordId = recordId,
                         onProgress = { bytesDown, totalBytes ->
                             scope.launch(Dispatchers.IO) {
-                                database.downloadRecordDao().updateRunningProgress(
+                                databaseProvider().downloadRecordDao().updateRunningProgress(
                                     id = recordId,
                                     bytesDownloaded = bytesDown,
                                     totalBytes = totalBytes,
@@ -1938,8 +1995,8 @@ private fun FocalRootCoordinator(
                     )
                     when (outcome) {
                         is BrowserDownloadOutcome.Started -> {
-                            database.downloadRecordDao().upsert(outcome.record)
-                            downloadProgressMonitor.notifyDownloadEnqueued()
+                            databaseProvider().downloadRecordDao().upsert(outcome.record)
+                            downloadProgressMonitorLazy.value.notifyDownloadEnqueued()
                             withContext(Dispatchers.Main.immediate) {
                                 downloadBannerNotice = DownloadBannerNotice(
                                     fileName = outcome.record.fileName,
@@ -1948,7 +2005,7 @@ private fun FocalRootCoordinator(
                             }
                         }
                         is BrowserDownloadOutcome.Completed -> {
-                            database.downloadRecordDao().upsert(outcome.record)
+                            databaseProvider().downloadRecordDao().upsert(outcome.record)
                             withContext(Dispatchers.Main.immediate) {
                                 downloadBannerNotice = DownloadBannerNotice(
                                     fileName = outcome.record.fileName,
@@ -1958,7 +2015,7 @@ private fun FocalRootCoordinator(
                             }
                         }
                         is BrowserDownloadOutcome.Failed -> {
-                            database.downloadRecordDao().upsert(
+                            databaseProvider().downloadRecordDao().upsert(
                                 record.copy(
                                     status = DownloadRecordStatus.FAILED,
                                     failureReason = outcome.reason,
@@ -1974,7 +2031,7 @@ private fun FocalRootCoordinator(
                     }
                 } catch (ce: CancellationException) {
                     withContext(NonCancellable + Dispatchers.IO) {
-                        database.downloadRecordDao().updateProgressAndStatus(
+                        databaseProvider().downloadRecordDao().updateProgressAndStatus(
                             id = recordId,
                             status = DownloadRecordStatus.CANCELLED,
                             bytesDownloaded = 0L,
@@ -2054,7 +2111,7 @@ private fun FocalRootCoordinator(
                             )
                             if (!isPriv) {
                                 withContext(Dispatchers.IO) {
-                                    database.downloadRecordDao().upsert(record)
+                                    databaseProvider().downloadRecordDao().upsert(record)
                                 }
                             }
                             downloadBannerNotice = DownloadBannerNotice(
@@ -2247,7 +2304,7 @@ private fun FocalRootCoordinator(
                         true
                     }
                     overlaySheet == ActiveOverlaySheet.PinchSummary && assistantUiState.isCollapsedForCitation -> {
-                        assistantController.restoreFromCitation()
+                        if (assistantControllerLazy.isInitialized()) assistantControllerLazy.value.restoreFromCitation()
                         true
                     }
                     overlaySheet == ActiveOverlaySheet.TabSwitcher -> {
@@ -2302,21 +2359,25 @@ private fun FocalRootCoordinator(
         isPrivateAperture = isPrivateAperture,
     ) {
         CompositionLocalProvider(LocalGestureLeaseController provides gestureLeaseController) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val configuration = LocalConfiguration.current
+            Box(modifier = Modifier.fillMaxSize()) {
                 val windowPosture = rememberFocalWindowPosture(
                     activity = activity,
-                    windowWidthDp = maxWidth.value,
-                    windowHeightDp = maxHeight.value,
+                    windowWidthDp = configuration.screenWidthDp.toFloat(),
+                    windowHeightDp = configuration.screenHeightDp.toFloat(),
                 )
                 val showSidebar = windowPosture.showAdaptiveSidebar && !isInPictureInPictureMode
                 val displayedSidebarTabs = if (isPrivateAperture) privateTabs else immutableActiveTabs
                 val sidebarPeerDevices = remember(syncUiState.peerDevices, isPrivateAperture) {
                     if (isPrivateAperture) persistentListOf() else syncUiState.peerDevices.toImmutableList()
                 }
+                val shouldComposeViewport = postFirstFrameReady ||
+                    hasLoadedWebUrl ||
+                    overlaySheet != ActiveOverlaySheet.Search
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     Row(modifier = Modifier.fillMaxSize()) {
-                        if (showSidebar) {
+                        if (showSidebar && postFirstFrameReady) {
                             FocalAdaptiveSidebar(
                                 spaces = immutableSpaces,
                                 activeSpaceId = activeSpaceId,
@@ -2372,140 +2433,145 @@ private fun FocalRootCoordinator(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight(),
+                                .fillMaxHeight()
+                                .background(FocalTheme.colors.canvasBackground),
                         ) {
-                            BrowserViewportScreen(
-                                activeSession = activeSession,
-                                tabCount = displayedTabCount,
-                                isPrivateAperture = isPrivateAperture,
-                                adaptiveBottomBarDarkGlass = glassState.isDarkGlass,
-                                isOverlaySheetOpen = overlaySheet != ActiveOverlaySheet.None,
-                                isInPictureInPictureMode = isInPictureInPictureMode,
-                                backdropGraphicsLayer = viewportBackdropLayer,
-                                continuityHandoff = if (isPrivateAperture) null else syncUiState.incomingHandoff,
-                                mediaMiniPlayerInfo = dockMediaState?.media,
-                                isMediaMiniPlayerSuppressed = mediaBridgeState != null && dockMediaState == null,
-                                isMediaFromBackgroundTab = dockMediaState != null && dockMediaState?.sessionTabId != selectedTabId,
-                                pinchProgressState = pinchProgressState,
-                                pinchCenterYState = pinchCenterYState,
-                                predictiveBackProgressState = predictiveBackProgressState,
-                                bottomBarScrollHideFraction = bottomBarScrollHideState,
-                                onOpenSearchSheet = {
-                                    sessionVm.openSearchSheet(forNewTab = false)
-                                },
-                                onOpenTabSwitcher = {
-                                    sessionVm.openTabSwitcher()
-                                },
-                                onCloseCurrentTab = {
-                                    val closingId = selectedTabId
-                                    if (closingId != null) {
-                                        sessionVm.closeTab(closingId, immutableActiveTabs)
-                                    }
-                                },
-                                onOpenNewPrivateTab = {
-                                    requestPrivateAperture(true) {
-                                        sessionVm.openSearchSheet(forNewTab = true, privateMode = true)
-                                    }
-                                },
-                                onStepToAdjacentTab = { delta ->
-                                    sessionVm.stepToAdjacentTab(delta, immutableActiveTabs)
-                                },
-                                onOpenPageMenu = {
-                                    sessionVm.setOverlaySheet(ActiveOverlaySheet.PageMenu)
-                                },
-                                onOpenReaderMode = {
-                                    activeSession?.extractReadableArticle { doc ->
-                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.Reader(doc))
-                                    }
-                                },
-                                onTranslatePage = translateActivePage,
-                                onPinchSnapSummarize = {
-                                    triggerSummarizeActivePage(true)
-                                },
-                                onPinchSnapCancelled = {
-                                    scope.launch {
-                                        Animatable(pinchProgressState.floatValue).animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = FocalMotion.pinchSnapSpring(),
-                                        ) {
-                                            pinchProgressState.floatValue = value
+                            if (shouldComposeViewport) {
+                                // Shared viewport GraphicsLayer for SmokedGlassBox live refraction across bars & modal sheets (P1-4)
+                                val viewportBackdropLayer = rememberGraphicsLayer()
+                                BrowserViewportScreen(
+                                    activeSession = activeSession,
+                                    tabCount = displayedTabCount,
+                                    isPrivateAperture = isPrivateAperture,
+                                    adaptiveBottomBarDarkGlass = glassState.isDarkGlass,
+                                    isOverlaySheetOpen = overlaySheet != ActiveOverlaySheet.None,
+                                    isInPictureInPictureMode = isInPictureInPictureMode,
+                                    backdropGraphicsLayer = viewportBackdropLayer,
+                                    continuityHandoff = if (isPrivateAperture) null else syncUiState.incomingHandoff,
+                                    mediaMiniPlayerInfo = dockMediaState?.media,
+                                    isMediaMiniPlayerSuppressed = mediaBridgeState != null && dockMediaState == null,
+                                    isMediaFromBackgroundTab = dockMediaState != null && dockMediaState?.sessionTabId != selectedTabId,
+                                    pinchProgressState = pinchProgressState,
+                                    pinchCenterYState = pinchCenterYState,
+                                    predictiveBackProgressState = predictiveBackProgressState,
+                                    bottomBarScrollHideFraction = bottomBarScrollHideState,
+                                    onOpenSearchSheet = {
+                                        sessionVm.openSearchSheet(forNewTab = false)
+                                    },
+                                    onOpenTabSwitcher = {
+                                        sessionVm.openTabSwitcher()
+                                    },
+                                    onCloseCurrentTab = {
+                                        val closingId = selectedTabId
+                                        if (closingId != null) {
+                                            sessionVm.closeTab(closingId, immutableActiveTabs)
                                         }
-                                    }
-                                },
-                                onOpenContinuityHandoff = { handoff ->
-                                    syncManager.dismissIncomingHandoff()
-                                    sessionVm.openUrlInTab(
-                                        url = handoff.url,
-                                        privateMode = isPrivateAperture,
-                                        openInBackground = false,
-                                        forceNewTab = false,
-                                    )
-                                },
-                                onToggleMediaPlayPause = { play ->
-                                    FocalMediaBridge.dispatchTogglePlayPause(
-                                        play = play,
-                                        targetTabId = dockMediaState?.sessionTabId,
-                                    )
-                                },
-                                onCycleMediaPlaybackRate = { rate ->
-                                    FocalMediaBridge.dispatchPlaybackRate(
-                                        rate = rate,
-                                        targetTabId = dockMediaState?.sessionTabId,
-                                    )
-                                },
-                                onEnterPictureInPicture = {
-                                    FocalMediaBridge.dispatchRequestPip(targetTabId = dockMediaState?.sessionTabId)
-                                    onEnterSystemPip()
-                                },
-                                onFocusMediaTab = dockMediaState
-                                    ?.takeIf { it.sessionTabId != selectedTabId }
-                                    ?.let { mediaTarget ->
-                                        {
-                                            if (mediaTarget.isPrivate) {
-                                                requestPrivateAperture(true) {
-                                                    sessionVm.selectTab(mediaTarget.sessionTabId, allActiveTabs)
-                                                }
-                                            } else {
-                                                sessionVm.selectTab(mediaTarget.sessionTabId, allActiveTabs)
+                                    },
+                                    onOpenNewPrivateTab = {
+                                        requestPrivateAperture(true) {
+                                            sessionVm.openSearchSheet(forNewTab = true, privateMode = true)
+                                        }
+                                    },
+                                    onStepToAdjacentTab = { delta ->
+                                        sessionVm.stepToAdjacentTab(delta, immutableActiveTabs)
+                                    },
+                                    onOpenPageMenu = {
+                                        sessionVm.setOverlaySheet(ActiveOverlaySheet.PageMenu)
+                                    },
+                                    onOpenReaderMode = {
+                                        activeSession?.extractReadableArticle { doc ->
+                                            sessionVm.setOverlaySheet(ActiveOverlaySheet.Reader(doc))
+                                        }
+                                    },
+                                    onTranslatePage = translateActivePage,
+                                    onPinchSnapSummarize = {
+                                        triggerSummarizeActivePage(true)
+                                    },
+                                    onPinchSnapCancelled = {
+                                        scope.launch {
+                                            Animatable(pinchProgressState.floatValue).animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = FocalMotion.pinchSnapSpring(),
+                                            ) {
+                                                pinchProgressState.floatValue = value
                                             }
                                         }
                                     },
-                                onDismissMediaMiniPlayer = {
-                                    FocalMediaBridge.dismissMiniPlayer(dockMediaState?.sessionTabId)
-                                },
-                                fullHideBottomBarOnScroll = browserSettings.fullHideBottomBarOnScroll,
-                                isBottomBarHidden = bottomBarHiddenTarget,
-                                adaptiveSurfaceColor = glassState.sampledSurfaceArgb?.let(::Color),
-                                isFindInPageOpen = isFindInPageOpen,
-                                onFindQueryChange = { query ->
-                                    activeSession?.findInPage(query)
-                                },
-                                onFindNext = { forward ->
-                                    activeSession?.findNext(forward)
-                                },
-                                onCloseFindInPage = {
-                                    isFindInPageOpen = false
-                                    activeSession?.clearFindInPage()
-                                },
-                                onExitElementZapper = {
-                                    activeSession?.setElementZapperActive(false)
-                                },
-                                onBottomChromeInsetChanged = { insetPx ->
-                                    activeSession?.setBottomChromeInsetPx(insetPx)
-                                },
-                                historyBackPreview = historyBackPreview,
-                                predictiveBackSwipeEdgeState = predictiveBackSwipeEdgeState,
-                                pullToRefreshProgressState = pullToRefreshProgressState,
-                                isPullRefreshing = isPullRefreshing,
-                                openInAppLabel = currentPageExternalApp?.pillLabel,
-                                onOpenInApp = {
-                                    currentPageExternalApp?.let(openResolvedAppFromUserAction)
-                                },
-                                errorRecovery = activeErrorRecovery,
-                                onRetryFailedLoad = { sessionVm.reloadActiveTab() },
-                                onCancelAutoReload = { sessionVm.cancelActiveAutoReload() },
-                                onErrorGoBack = { activeSession?.goBack() },
-                            )
+                                    onOpenContinuityHandoff = { handoff ->
+                                        syncManagerProvider().dismissIncomingHandoff()
+                                        sessionVm.openUrlInTab(
+                                            url = handoff.url,
+                                            privateMode = isPrivateAperture,
+                                            openInBackground = false,
+                                            forceNewTab = false,
+                                        )
+                                    },
+                                    onToggleMediaPlayPause = { play ->
+                                        FocalMediaBridge.dispatchTogglePlayPause(
+                                            play = play,
+                                            targetTabId = dockMediaState?.sessionTabId,
+                                        )
+                                    },
+                                    onCycleMediaPlaybackRate = { rate ->
+                                        FocalMediaBridge.dispatchPlaybackRate(
+                                            rate = rate,
+                                            targetTabId = dockMediaState?.sessionTabId,
+                                        )
+                                    },
+                                    onEnterPictureInPicture = {
+                                        FocalMediaBridge.dispatchRequestPip(targetTabId = dockMediaState?.sessionTabId)
+                                        onEnterSystemPip()
+                                    },
+                                    onFocusMediaTab = dockMediaState
+                                        ?.takeIf { it.sessionTabId != selectedTabId }
+                                        ?.let { mediaTarget ->
+                                            {
+                                                if (mediaTarget.isPrivate) {
+                                                    requestPrivateAperture(true) {
+                                                        sessionVm.selectTab(mediaTarget.sessionTabId, allActiveTabs)
+                                                    }
+                                                } else {
+                                                    sessionVm.selectTab(mediaTarget.sessionTabId, allActiveTabs)
+                                                }
+                                            }
+                                        },
+                                    onDismissMediaMiniPlayer = {
+                                        FocalMediaBridge.dismissMiniPlayer(dockMediaState?.sessionTabId)
+                                    },
+                                    fullHideBottomBarOnScroll = browserSettings.fullHideBottomBarOnScroll,
+                                    isBottomBarHidden = bottomBarHiddenTarget,
+                                    adaptiveSurfaceColor = glassState.sampledSurfaceArgb?.let(::Color),
+                                    isFindInPageOpen = isFindInPageOpen,
+                                    onFindQueryChange = { query ->
+                                        activeSession?.findInPage(query)
+                                    },
+                                    onFindNext = { forward ->
+                                        activeSession?.findNext(forward)
+                                    },
+                                    onCloseFindInPage = {
+                                        isFindInPageOpen = false
+                                        activeSession?.clearFindInPage()
+                                    },
+                                    onExitElementZapper = {
+                                        activeSession?.setElementZapperActive(false)
+                                    },
+                                    onBottomChromeInsetChanged = { insetPx ->
+                                        activeSession?.setBottomChromeInsetPx(insetPx)
+                                    },
+                                    historyBackPreview = historyBackPreview,
+                                    predictiveBackSwipeEdgeState = predictiveBackSwipeEdgeState,
+                                    pullToRefreshProgressState = pullToRefreshProgressState,
+                                    isPullRefreshing = isPullRefreshing,
+                                    openInAppLabel = currentPageExternalApp?.pillLabel,
+                                    onOpenInApp = {
+                                        currentPageExternalApp?.let(openResolvedAppFromUserAction)
+                                    },
+                                    errorRecovery = activeErrorRecovery,
+                                    onRetryFailedLoad = { sessionVm.reloadActiveTab() },
+                                    onCancelAutoReload = { sessionVm.cancelActiveAutoReload() },
+                                    onErrorGoBack = { activeSession?.goBack() },
+                                )
+                            }
 
                             // Viewport-level Undo Close Tab pill (surfaces after Ctrl+W or bottom-bar close)
                             val viewportUndoRecord = lastClosedTab?.takeIf {
@@ -2585,8 +2651,8 @@ private fun FocalRootCoordinator(
                         FocalOverlaySheetRouter(
                             activity = activity,
                             sessionVm = sessionVm,
-                            adblockController = adblockController,
-                            database = database,
+                            adblockControllerProvider = adblockControllerProvider,
+                            databaseProvider = databaseProvider,
                             overlaySheet = overlaySheet,
                             isPrivateAperture = isPrivateAperture,
                             effectiveIsPrivateSession = effectiveIsPrivateSession,
@@ -2613,7 +2679,7 @@ private fun FocalRootCoordinator(
                             downloadBannerNotice = downloadBannerNotice,
                             aiSettingsUiState = aiSettingsUiState,
                             assistantUiState = assistantUiState,
-                            assistantController = assistantController,
+                            assistantControllerProvider = { assistantControllerLazy.value },
                             adblockFiltersUiState = adblockFiltersUiState,
                             passkeyStatusUiInfo = passkeyStatusUiInfo,
                             settingsSubPage = settingsSubPage,
@@ -2646,7 +2712,7 @@ private fun FocalRootCoordinator(
                                     privateReaderPrefsOverride = updatedPrefs
                                 } else {
                                     globalReaderDefaults = updatedPrefs
-                                    readerDefaultsStore.write(updatedPrefs)
+                                    readerDefaultsStoreLazy.value.write(updatedPrefs)
                                 }
                             },
                             onDismissAutoReaderForUrl = { url ->
@@ -2664,7 +2730,7 @@ private fun FocalRootCoordinator(
                             onSendActiveTabToPairedDevices = {
                                 val rawUrl = activeSessionState?.url.orEmpty()
                                 val cleaned = if (rawUrl.isNotBlank() && rawUrl != "about:blank") {
-                                    adblockController.cleanTrackingUrl(rawUrl)
+                                    adblockControllerProvider().cleanTrackingUrl(rawUrl)
                                 } else {
                                     null
                                 }
@@ -2743,7 +2809,7 @@ private fun FocalRootCoordinator(
                             onRequestInstallPermission = requestInstallPermission,
                             onDismissUpdatePill = { tag ->
                                 dismissedUpdatePillTag = tag
-                                updateCheckStore.dismissTag(tag)
+                                updateCheckStoreLazy.value.dismissTag(tag)
                                 sessionVm.dismissUpdateBannerToAvailable()
                             },
                             onDismissDownloadBanner = { downloadBannerNotice = null },

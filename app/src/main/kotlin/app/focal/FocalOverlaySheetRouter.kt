@@ -98,8 +98,8 @@ import java.util.UUID
 internal fun FocalOverlaySheetRouter(
     activity: ComponentActivity,
     sessionVm: BrowserSessionViewModel,
-    adblockController: AdblockController,
-    database: FocalDatabase,
+    adblockControllerProvider: () -> AdblockController,
+    databaseProvider: () -> FocalDatabase,
     overlaySheet: ActiveOverlaySheet,
     isPrivateAperture: Boolean,
     effectiveIsPrivateSession: Boolean,
@@ -126,7 +126,7 @@ internal fun FocalOverlaySheetRouter(
     downloadBannerNotice: DownloadBannerNotice?,
     aiSettingsUiState: AiSettingsUiState,
     assistantUiState: PageAssistantUiState,
-    assistantController: PageAssistantController,
+    assistantControllerProvider: () -> PageAssistantController,
     adblockFiltersUiState: AdblockFiltersUiState,
     passkeyStatusUiInfo: PasskeyStatusUiInfo,
     settingsSubPage: SettingsSubPage,
@@ -282,11 +282,11 @@ internal fun FocalOverlaySheetRouter(
                                 historyReady = true
                             }
                         }
-                        val searchHistory by remember(database, isPrivateAperture, historyReady) {
+                        val searchHistory by remember(databaseProvider, isPrivateAperture, historyReady) {
                             if (isPrivateAperture || !historyReady) {
                                 flowOf(emptyList())
                             } else {
-                                database.historyDao().observeRecentHistory(limit = 200)
+                                databaseProvider().historyDao().observeRecentHistory(limit = 200)
                             }
                         }.collectAsStateWithLifecycle(initialValue = emptyList())
                         val immutableSearchHistory = remember(searchHistory) {
@@ -364,13 +364,13 @@ internal fun FocalOverlaySheetRouter(
                             },
                             onDeleteBookmark = { bookmarkId ->
                                 scope.launch(Dispatchers.IO) {
-                                    database.bookmarkDao().deleteBookmark(bookmarkId)
+                                    databaseProvider().bookmarkDao().deleteBookmark(bookmarkId)
                                 }
                             },
                             onCreateFolder = { spaceId, folderName ->
                                 val now = System.currentTimeMillis()
                                 scope.launch(Dispatchers.IO) {
-                                    database.bookmarkDao().upsertBookmark(
+                                    databaseProvider().bookmarkDao().upsertBookmark(
                                         BookmarkEntity(
                                             id = "folder-${UUID.randomUUID()}",
                                             spaceId = spaceId,
@@ -409,9 +409,9 @@ internal fun FocalOverlaySheetRouter(
                                 syncUiState.peerDevices.toImmutableList()
                             }
                         }
-                        val archivedTabs by remember(database) {
+                        val archivedTabs by remember(databaseProvider) {
                             val retentionStart = System.currentTimeMillis() - TabMetadataEntity.ARCHIVE_RETENTION_MS
-                            database.tabMetadataDao().observeArchivedTabs(retentionStart)
+                            databaseProvider().tabMetadataDao().observeArchivedTabs(retentionStart)
                         }.collectAsStateWithLifecycle(initialValue = emptyList())
                         val immutableArchivedTabs = remember(archivedTabs) {
                             archivedTabs.toImmutableList()
@@ -507,12 +507,13 @@ internal fun FocalOverlaySheetRouter(
                     }
 
                     ActiveOverlaySheet.PageMenu -> {
+                        val adblock = adblockControllerProvider()
                         val rawUrl = activeSessionState?.url.orEmpty()
                         val cleanedCurrentUrl = remember(rawUrl) {
                             if (rawUrl.isBlank() || rawUrl == "about:blank") {
                                 ""
                             } else {
-                                adblockController.cleanTrackingUrl(rawUrl).cleanUrl
+                                adblock.cleanTrackingUrl(rawUrl).cleanUrl
                             }
                         }
                         val existingBookmark = remember(immutableAllBookmarks, cleanedCurrentUrl) {
@@ -560,7 +561,7 @@ internal fun FocalOverlaySheetRouter(
                                 sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
                             },
                             onCopyCleanLink = {
-                                val cleaned = adblockController.cleanTrackingUrl(rawUrl).cleanUrl
+                                val cleaned = adblock.cleanTrackingUrl(rawUrl).cleanUrl
                                 copyTextToClipboard(
                                     context = context,
                                     label = "Clean URL",
@@ -570,7 +571,7 @@ internal fun FocalOverlaySheetRouter(
                                 sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
                             },
                             onShareCleanLink = {
-                                val cleaned = adblockController.cleanTrackingUrl(rawUrl).cleanUrl
+                                val cleaned = adblock.cleanTrackingUrl(rawUrl).cleanUrl
                                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, cleaned)
@@ -583,12 +584,12 @@ internal fun FocalOverlaySheetRouter(
                                     val currentSaved = existingBookmark
                                     if (currentSaved != null) {
                                         scope.launch(Dispatchers.IO) {
-                                            database.bookmarkDao().deleteBookmark(currentSaved.id)
+                                            databaseProvider().bookmarkDao().deleteBookmark(currentSaved.id)
                                         }
                                     } else {
                                         val now = System.currentTimeMillis()
                                         scope.launch(Dispatchers.IO) {
-                                            database.bookmarkDao().upsertBookmark(
+                                            databaseProvider().bookmarkDao().upsertBookmark(
                                                 BookmarkEntity(
                                                     id = "bm-${UUID.randomUUID()}",
                                                     spaceId = activeSpaceId,
@@ -679,16 +680,17 @@ internal fun FocalOverlaySheetRouter(
                     }
 
                     ActiveOverlaySheet.History -> {
+                        val db = databaseProvider()
                         var historySearchQuery by remember { mutableStateOf("") }
                         val trimmedHistoryQuery = historySearchQuery.trim()
-                        val recentHistory by remember(database) {
-                            database.historyDao().observeRecentHistory(limit = 200)
+                        val recentHistory by remember(db) {
+                            db.historyDao().observeRecentHistory(limit = 200)
                         }.collectAsStateWithLifecycle(initialValue = emptyList())
-                        val searchedHistory by remember(database, trimmedHistoryQuery) {
+                        val searchedHistory by remember(db, trimmedHistoryQuery) {
                             if (trimmedHistoryQuery.isEmpty()) {
                                 flowOf(emptyList())
                             } else {
-                                database.historyDao().observeMatchingHistory(
+                                db.historyDao().observeMatchingHistory(
                                     escapedQuery = escapeSqlLikePattern(trimmedHistoryQuery),
                                     limit = 200,
                                 )
@@ -717,12 +719,12 @@ internal fun FocalOverlaySheetRouter(
                             },
                             onDeleteEntry = { entryId ->
                                 scope.launch(Dispatchers.IO) {
-                                    database.historyDao().deleteById(entryId)
+                                    db.historyDao().deleteById(entryId)
                                 }
                             },
                             onClearAllHistory = {
                                 scope.launch(Dispatchers.IO) {
-                                    database.historyDao().clearAll()
+                                    db.historyDao().clearAll()
                                 }
                             },
                             onDismiss = {
@@ -732,8 +734,9 @@ internal fun FocalOverlaySheetRouter(
                     }
 
                     ActiveOverlaySheet.Downloads -> {
-                        val recentDownloads by remember(database) {
-                            database.downloadRecordDao().observeRecentDownloads(limit = 100)
+                        val db = databaseProvider()
+                        val recentDownloads by remember(db) {
+                            db.downloadRecordDao().observeRecentDownloads(limit = 100)
                         }.collectAsStateWithLifecycle(initialValue = emptyList())
                         val immutableDownloads = remember(recentDownloads) {
                             recentDownloads.toImmutableList()
@@ -764,12 +767,12 @@ internal fun FocalOverlaySheetRouter(
                             },
                             onDeleteDownload = { downloadId ->
                                 scope.launch(Dispatchers.IO) {
-                                    database.downloadRecordDao().deleteById(downloadId)
+                                    db.downloadRecordDao().deleteById(downloadId)
                                 }
                             },
                             onClearAll = {
                                 scope.launch(Dispatchers.IO) {
-                                    database.downloadRecordDao().clearAll()
+                                    db.downloadRecordDao().clearAll()
                                 }
                             },
                             onCancelDownload = onCancelDownload,
@@ -858,11 +861,11 @@ internal fun FocalOverlaySheetRouter(
                             onRemoveCustomFilterList = onRemoveCustomFilterList,
                             onRefreshFilterLists = onRefreshFilterLists,
                             onOpenPasskeySystemSettings = onOpenPasskeySystemSettings,
-                            onSetAiEngineModeCloud = { assistantController.setEngineModeCloud(it) },
-                            onSetActiveAiProvider = { assistantController.setActiveProvider(it) },
-                            onSetReserveGeminiForDeepAnalysis = { assistantController.setReserveGeminiForDeepAnalysis(it) },
-                            onConnectGeminiKey = { assistantController.connectGeminiKey(it) },
-                            onDisconnectGemini = { assistantController.disconnectGemini() },
+                            onSetAiEngineModeCloud = { assistantControllerProvider().setEngineModeCloud(it) },
+                            onSetActiveAiProvider = { assistantControllerProvider().setActiveProvider(it) },
+                            onSetReserveGeminiForDeepAnalysis = { assistantControllerProvider().setReserveGeminiForDeepAnalysis(it) },
+                            onConnectGeminiKey = { assistantControllerProvider().connectGeminiKey(it) },
+                            onDisconnectGemini = { assistantControllerProvider().disconnectGemini() },
                             onOpenGeminiKeyPage = {
                                 sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
                                 sessionVm.openUrlInTab(
@@ -872,7 +875,7 @@ internal fun FocalOverlaySheetRouter(
                                 )
                             },
                             onStartOpenRouterOAuth = {
-                                val authUrl = assistantController.startOpenRouterOAuth()
+                                val authUrl = assistantControllerProvider().startOpenRouterOAuth()
                                 sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
                                 sessionVm.openUrlInTab(
                                     url = authUrl,
@@ -881,9 +884,9 @@ internal fun FocalOverlaySheetRouter(
                                 )
                                 onOpenRouterOAuthTabStarted(sessionVm.selectedTabId.value)
                             },
-                            onConnectOpenRouterKey = { assistantController.connectOpenRouterKey(it) },
-                            onDisconnectOpenRouter = { assistantController.disconnectOpenRouter() },
-                            onSelectOpenRouterModel = { assistantController.selectOpenRouterModel(it) },
+                            onConnectOpenRouterKey = { assistantControllerProvider().connectOpenRouterKey(it) },
+                            onDisconnectOpenRouter = { assistantControllerProvider().disconnectOpenRouter() },
+                            onSelectOpenRouterModel = { assistantControllerProvider().selectOpenRouterModel(it) },
                             onOpenOpenRouterPrivacyPage = {
                                 sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
                                 sessionVm.openUrlInTab(
@@ -942,6 +945,7 @@ internal fun FocalOverlaySheetRouter(
                     }
 
                     ActiveOverlaySheet.PinchSummary -> {
+                        val assistant = assistantControllerProvider()
                         val unpinchAndClose: () -> Unit = {
                             onCancelActiveSummarization()
                             sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
@@ -958,7 +962,7 @@ internal fun FocalOverlaySheetRouter(
                         PageAssistantSheet(
                             state = assistantUiState,
                             onJumpToParagraph = { paraId ->
-                                assistantController.collapseForCitation(paraId)
+                                assistant.collapseForCitation(paraId)
                                 scope.launch {
                                     Animatable(pinchProgressState.floatValue).animateTo(
                                         targetValue = 0f,
@@ -970,16 +974,16 @@ internal fun FocalOverlaySheetRouter(
                                 activeSession?.scrollToGroundedParagraph(paraId)
                             },
                             onRestoreFromCitation = {
-                                assistantController.restoreFromCitation()
+                                assistant.restoreFromCitation()
                             },
                             onAskFollowUp = { question ->
-                                assistantController.askFollowUp(question)
+                                assistant.askFollowUp(question)
                             },
-                            onRetry = { assistantController.retrySummary() },
-                            onRetryTurn = { turnId -> assistantController.retryTurn(turnId) },
-                            onUseOnDevice = { assistantController.useOnDevice() },
-                            onConsentPrivateCloudOnce = { assistantController.consentPrivateCloudOnce() },
-                            onDeclinePrivateCloud = { assistantController.declinePrivateCloud() },
+                            onRetry = { assistant.retrySummary() },
+                            onRetryTurn = { turnId -> assistant.retryTurn(turnId) },
+                            onUseOnDevice = { assistant.useOnDevice() },
+                            onConsentPrivateCloudOnce = { assistant.consentPrivateCloudOnce() },
+                            onDeclinePrivateCloud = { assistant.declinePrivateCloud() },
                             onOpenAiSettings = {
                                 onCancelActiveSummarization()
                                 pinchProgressState.floatValue = 0f
@@ -993,22 +997,23 @@ internal fun FocalOverlaySheetRouter(
                                     forceNewTab = true,
                                 )
                             },
-                            onDismissConnectPrompt = { assistantController.dismissConnectPrompt() },
-                            onRunDeepAnalysis = { assistantController.runDeepAnalysis() },
-                            onToggleOneOffHydrogenFollowUp = { assistantController.toggleOneOffHydrogenFollowUp() },
+                            onDismissConnectPrompt = { assistant.dismissConnectPrompt() },
+                            onRunDeepAnalysis = { assistant.runDeepAnalysis() },
+                            onToggleOneOffHydrogenFollowUp = { assistant.toggleOneOffHydrogenFollowUp() },
                             onDismiss = unpinchAndClose,
                         )
                     }
 
                     is ActiveOverlaySheet.LinkPeek -> {
+                        val adblock = adblockControllerProvider()
                         val rawCleaned = remember(currentOverlay.rawUrl) {
-                            adblockController.cleanTrackingUrl(currentOverlay.rawUrl)
+                            adblock.cleanTrackingUrl(currentOverlay.rawUrl)
                         }
                         val effectiveCleaned = remember(rawCleaned, browserSettings.deAmpEnabled) {
                             if (!browserSettings.deAmpEnabled) {
                                 rawCleaned to false
                             } else {
-                                val deAmped = adblockController.deampUrl(rawCleaned.cleanUrl)
+                                val deAmped = adblock.deampUrl(rawCleaned.cleanUrl)
                                 if (deAmped.wasDeAmped) {
                                     rawCleaned.copy(cleanUrl = deAmped.url) to true
                                 } else {
@@ -1057,7 +1062,7 @@ internal fun FocalOverlaySheetRouter(
                         LinkPeekSheet(
                             rawUrl = currentOverlay.rawUrl,
                             cleanedResult = cleaned,
-                            adblockController = adblockController,
+                            adblockController = adblock,
                             imageUrl = currentOverlay.imageUrl,
                             gpcEnabled = browserSettings.globalPrivacyControlEnabled,
                             blockCookieBanners = browserSettings.blockCookieBanners,

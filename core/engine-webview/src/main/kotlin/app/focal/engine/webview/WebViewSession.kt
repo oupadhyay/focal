@@ -2996,7 +2996,6 @@ class WebViewSession internal constructor(
                     webView.context.applicationContext
             }
             runCatching { webView.stopLoading() }
-            runCatching { webView.onPause() }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 runCatching {
                     webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
