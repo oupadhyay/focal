@@ -2,6 +2,7 @@ package app.focal
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
@@ -14,6 +15,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -335,19 +337,21 @@ private fun FocalRootCoordinator(
         allActiveTabs.groupingBy { it.spaceId }.eachCount().toImmutableMap()
     }
 
-    // Only instantiate SyncRelaySessionManager/OkHttp when paired or when Sync/Bookmarks/Settings UI opens
+    // Only instantiate SyncRelaySessionManager/OkHttp when cloud sync is enabled and paired or Sync/Bookmarks/Settings UI opens
     var syncPrefsPresent by remember { mutableStateOf(false) }
     LaunchedEffect(postFirstFrameReady) {
-        if (postFirstFrameReady && !syncPrefsPresent) {
+        if (FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED && postFirstFrameReady && !syncPrefsPresent) {
             delay(1_200L)
             syncPrefsPresent = withContext(Dispatchers.IO) { hasPersistedSyncPrefs() }
         }
     }
-    val shouldObserveSync = getSyncManagerIfInitialized() != null ||
-        syncPrefsPresent ||
-        overlaySheet == ActiveOverlaySheet.GlobalSettings ||
-        overlaySheet == ActiveOverlaySheet.Bookmarks ||
-        pendingPairingRequest != null
+    val shouldObserveSync = FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED && (
+        getSyncManagerIfInitialized() != null ||
+            syncPrefsPresent ||
+            overlaySheet == ActiveOverlaySheet.GlobalSettings ||
+            overlaySheet == ActiveOverlaySheet.Bookmarks ||
+            pendingPairingRequest != null
+        )
     val syncUiState by remember(syncManagerProvider, shouldObserveSync) {
         if (shouldObserveSync) syncManagerProvider().state else flowOf(SyncSessionUiState())
     }.collectAsStateWithLifecycle(initialValue = SyncSessionUiState())
@@ -732,20 +736,60 @@ private fun FocalRootCoordinator(
         }
     }
 
-    // Native Site Permission Prompt Sheet (Camera, Mic, Location, Protected Media)
+    // Native Site Permission Prompt Sheet (Camera, Mic, Location, Protected Media) + OS runtime permission grant
     var pendingSitePermission by remember {
         mutableStateOf<EngineSessionEvent.SitePermissionRequested?>(null)
+    }
+    var pendingOsPermissionRequest by remember {
+        mutableStateOf<EngineSessionEvent.SitePermissionRequested?>(null)
+    }
+    val siteOsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grantResults ->
+        val pending = pendingOsPermissionRequest
+        pendingOsPermissionRequest = null
+        if (pending != null) {
+            val allSatisfied = SiteRuntimePermissionMath.areSiteResourcesSatisfied(pending.resources) { perm ->
+                grantResults[perm] == true ||
+                    ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+            }
+            pending.onDecision(allSatisfied)
+        }
     }
     val resolvePendingSitePermission: (Boolean) -> Unit = { allow ->
         val pending = pendingSitePermission
         pendingSitePermission = null
-        pending?.onDecision?.invoke(allow)
+        if (pending != null) {
+            if (!allow) {
+                pending.onDecision(false)
+            } else {
+                val missingPermissions = SiteRuntimePermissionMath.missingAndroidPermissions(pending.resources) { perm ->
+                    ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+                }
+                if (missingPermissions.isEmpty()) {
+                    pending.onDecision(true)
+                } else {
+                    pendingOsPermissionRequest?.onDecision?.invoke(false)
+                    pendingOsPermissionRequest = pending
+                    runCatching {
+                        siteOsPermissionLauncher.launch(missingPermissions.toTypedArray())
+                    }.onFailure {
+                        val failed = pendingOsPermissionRequest
+                        pendingOsPermissionRequest = null
+                        failed?.onDecision?.invoke(false)
+                    }
+                }
+            }
+        }
     }
     DisposableEffect(activeSession) {
         onDispose {
             val pending = pendingSitePermission
             pendingSitePermission = null
             pending?.onDecision?.invoke(false)
+            val pendingOs = pendingOsPermissionRequest
+            pendingOsPermissionRequest = null
+            pendingOs?.onDecision?.invoke(false)
         }
     }
 
@@ -990,7 +1034,9 @@ private fun FocalRootCoordinator(
         val uri = externalIntentUri ?: return@LaunchedEffect
         onExternalUriConsumed()
         if (uri.trim().startsWith("focal-pair://", ignoreCase = true)) {
-            sessionVm.stageIncomingPairingUri(uri)
+            if (FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED) {
+                sessionVm.stageIncomingPairingUri(uri)
+            }
         } else {
             sessionVm.openUrlInTab(
                 url = uri,
@@ -1711,6 +1757,8 @@ private fun FocalRootCoordinator(
                 }
                 is EngineSessionEvent.SitePermissionRequested -> {
                     pendingSitePermission?.onDecision?.invoke(false)
+                    pendingOsPermissionRequest?.onDecision?.invoke(false)
+                    pendingOsPermissionRequest = null
                     pendingSitePermission = event
                 }
                 is EngineSessionEvent.ElementZapped -> {
@@ -2335,7 +2383,11 @@ private fun FocalRootCoordinator(
                 val showSidebar = windowPosture.showAdaptiveSidebar && !isInPictureInPictureMode
                 val displayedSidebarTabs = if (isPrivateAperture) privateTabs else immutableActiveTabs
                 val sidebarPeerDevices = remember(syncUiState.peerDevices, isPrivateAperture) {
-                    if (isPrivateAperture) persistentListOf() else syncUiState.peerDevices.toImmutableList()
+                    if (isPrivateAperture || !FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED) {
+                        persistentListOf()
+                    } else {
+                        syncUiState.peerDevices.toImmutableList()
+                    }
                 }
                 val shouldComposeViewport = postFirstFrameReady ||
                     hasLoadedWebUrl ||
@@ -2413,7 +2465,11 @@ private fun FocalRootCoordinator(
                                     isOverlaySheetOpen = overlaySheet != ActiveOverlaySheet.None,
                                     isInPictureInPictureMode = isInPictureInPictureMode,
                                     backdropGraphicsLayer = viewportBackdropLayer,
-                                    continuityHandoff = if (isPrivateAperture) null else syncUiState.incomingHandoff,
+                                    continuityHandoff = if (isPrivateAperture || !FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED) {
+                                        null
+                                    } else {
+                                        syncUiState.incomingHandoff
+                                    },
                                     mediaMiniPlayerInfo = dockMediaState?.media,
                                     isMediaMiniPlayerSuppressed = mediaBridgeState != null && dockMediaState == null,
                                     isMediaFromBackgroundTab = dockMediaState != null && dockMediaState?.sessionTabId != selectedTabId,

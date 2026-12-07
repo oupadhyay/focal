@@ -118,6 +118,7 @@ fun BookmarksSheet(
     onStartE2eePairing: () -> Unit,
     onJoinPairingUri: ((String) -> Unit)? = null,
     onOpenSyncSettings: (() -> Unit)? = null,
+    syncEnabled: Boolean = true,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -281,7 +282,7 @@ fun BookmarksSheet(
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
 
-                if (showPairingModal) {
+                if (syncEnabled && showPairingModal) {
                     E2eePairingCard(
                         syncState = uiState.syncState,
                         onGenerateNewSession = onStartE2eePairing,
@@ -776,19 +777,21 @@ fun BookmarksSheet(
                         }
 
                         // Multi-Device Sync (E2EE) Presence Card (Android + Desktop peers)
-                        item(key = "desktop_presence_card", contentType = "desktop_presence") {
-                            Box(modifier = Modifier.padding(top = 12.dp)) {
-                                LiveSyncedDevicesCard(
-                                    syncState = uiState.syncState,
-                                    peerDevices = syncedPeerDevices,
-                                    onOpenTab = onOpenUrl,
-                                    onOpenPairingView = {
-                                        if (uiState.syncState.pairingUri == null) {
-                                            onStartE2eePairing()
-                                        }
-                                        showPairingModal = true
-                                    },
-                                )
+                        if (syncEnabled) {
+                            item(key = "desktop_presence_card", contentType = "desktop_presence") {
+                                Box(modifier = Modifier.padding(top = 12.dp)) {
+                                    LiveSyncedDevicesCard(
+                                        syncState = uiState.syncState,
+                                        peerDevices = syncedPeerDevices,
+                                        onOpenTab = onOpenUrl,
+                                        onOpenPairingView = {
+                                            if (uiState.syncState.pairingUri == null) {
+                                                onStartE2eePairing()
+                                            }
+                                            showPairingModal = true
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

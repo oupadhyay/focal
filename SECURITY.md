@@ -20,6 +20,7 @@ When Focal updates itself in-app from GitHub Releases (`FocalReleaseUpdater`):
 - **On-device package & signature check**: Before committing to Android's `PackageInstaller.Session`, Focal inspects the downloaded APK via `PackageManager.getPackageArchiveInfo` to confirm `packageName == "app.focal"`, monotonic `longVersionCode > installedVersionCode`, and a matching signing certificate digest.
 
 ### 2. Zero-Account E2EE Continuity (`Focal Bridge`)
+> *Note: Disabled in `v0.2.0` release builds (`FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED = false`) and deferred in [`TODO.md`](TODO.md).*
 - Pairing secrets are 256-bit CSPRNG values (`focal-pair://v1?secret=<base64url>`) verified out-of-band via an explicit 4-part Short Authentication String (SAS) confirmation modal before joining any relay room.
 - Session keys and opaque room IDs are derived via `HKDF-SHA256`.
 - Every message is encrypted with `AES-256-GCM` bound to `AAD = roomId` with per-sender monotonic anti-replay counters.

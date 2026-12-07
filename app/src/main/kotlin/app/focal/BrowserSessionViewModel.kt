@@ -2415,7 +2415,9 @@ class BrowserSessionViewModel private constructor(
                         connectivityObserverProvider = { AndroidNetworkConnectivityMonitor(app) },
                         initialSettings = FocalSettingsStore(app).read(),
                         deferBackgroundObservers = true,
-                        hasPersistedSyncPairing = { app.hasPersistedSyncPrefs() },
+                        hasPersistedSyncPairing = {
+                            FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED && app.hasPersistedSyncPrefs()
+                        },
                     ) as T
                 }
             }

@@ -296,14 +296,18 @@ internal fun FocalOverlaySheetRouter(
                             initialQuery = prefillQuery,
                             isPrivateAperture = isPrivateAperture,
                             pins = searchPins,
-                            continuityHandoff = if (isPrivateAperture) null else syncUiState.incomingHandoff,
+                            continuityHandoff = if (isPrivateAperture || !FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED) {
+                                null
+                            } else {
+                                syncUiState.incomingHandoff
+                            },
                             onTogglePrivateAperture = { priv ->
                                 onRequestPrivateAperture(priv) {
                                     sessionVm.setPrivateAperture(priv)
                                 }
                             },
                             onNavigateToUrl = { targetUrl, priv ->
-                                if (!priv && syncUiState.incomingHandoff?.url == targetUrl) {
+                                if (FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED && !priv && syncUiState.incomingHandoff?.url == targetUrl) {
                                     sessionVm.dismissIncomingHandoff()
                                 }
                                 sessionVm.openUrlInTab(
@@ -386,14 +390,21 @@ internal fun FocalOverlaySheetRouter(
                                 }
                             },
                             onStartE2eePairing = {
-                                sessionVm.startBootstrapPairing()
+                                if (FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED) {
+                                    sessionVm.startBootstrapPairing()
+                                }
                             },
                             onJoinPairingUri = { uri ->
-                                sessionVm.stageIncomingPairingUri(uri)
+                                if (FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED) {
+                                    sessionVm.stageIncomingPairingUri(uri)
+                                }
                             },
-                            onOpenSyncSettings = {
-                                onOpenGlobalSettings(SettingsSubPage.SyncAndDevices)
+                            onOpenSyncSettings = if (FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED) {
+                                { onOpenGlobalSettings(SettingsSubPage.SyncAndDevices) }
+                            } else {
+                                null
                             },
+                            syncEnabled = FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED,
                             onDismiss = {
                                 sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
                             },
@@ -405,7 +416,7 @@ internal fun FocalOverlaySheetRouter(
                         val tabPreviews by sessionVm.tabPreviews.collectAsStateWithLifecycle()
                         val immutableTabPreviews = remember(tabPreviews) { tabPreviews.toImmutableMap() }
                         val immutablePeerDevices = remember(syncUiState.peerDevices, isPrivateAperture) {
-                            if (isPrivateAperture) {
+                            if (isPrivateAperture || !FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED) {
                                 persistentListOf()
                             } else {
                                 syncUiState.peerDevices.toImmutableList()
@@ -474,8 +485,10 @@ internal fun FocalOverlaySheetRouter(
                                     forceNewTab = true,
                                 )
                             },
-                            onOpenSyncSettings = {
-                                onOpenGlobalSettings(SettingsSubPage.SyncAndDevices)
+                            onOpenSyncSettings = if (FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED) {
+                                { onOpenGlobalSettings(SettingsSubPage.SyncAndDevices) }
+                            } else {
+                                null
                             },
                             onOpenBookmarks = {
                                 onBookmarksOpenedFromSwitcherChange(true)
@@ -532,7 +545,8 @@ internal fun FocalOverlaySheetRouter(
                         val sessionTelemetry = key(activeSession?.sessionId) {
                             activeSession?.telemetry?.collectAsStateWithLifecycle()?.value
                         }
-                        val canSendTabToDevices = !isPrivateAperture &&
+                        val canSendTabToDevices = FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED &&
+                            !isPrivateAperture &&
                             activeSession?.isPrivate != true &&
                             syncUiState.status == SyncConnectionStatus.CONNECTED &&
                             cleanedCurrentUrl.isNotBlank()
@@ -805,6 +819,7 @@ internal fun FocalOverlaySheetRouter(
                             passkeyStatus = passkeyStatusUiInfo,
                             syncState = syncUiState,
                             syncStatusMessage = syncStatusMessage,
+                            syncEnabled = FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED,
                             currentSubPage = settingsSubPage,
                             onSubPageChange = onSettingsSubPageChange,
                             onUpdateSettings = { updated ->
@@ -1216,7 +1231,7 @@ internal fun FocalOverlaySheetRouter(
             }
 
             // Explicit SAS & Relay Host Confirmation Sheet for focal-pair:// intents (P0-6)
-            if (pendingPairingRequest != null) {
+            if (FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED && pendingPairingRequest != null) {
                 IncomingPairingConfirmationModal(
                     request = pendingPairingRequest,
                     onConfirmAndPair = { sessionVm.confirmPendingPairing() },

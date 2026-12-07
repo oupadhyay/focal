@@ -72,6 +72,15 @@ jobs:
           key: robolectric-sdk-4.14.1-${{ hashFiles('gradle/libs.versions.toml') }}
           restore-keys: robolectric-sdk-4.14.1-
 
+      - name: Ensure Android 16 (API 36) SDK platform is installed
+        run: |
+          if [ ! -d "$ANDROID_HOME/platforms/android-36" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+            (set +o pipefail; yes | "$SDKMANAGER" "platforms;android-36")
+          fi
+          test -d "$ANDROID_HOME/platforms/android-36"
+          ls -la "$ANDROID_HOME/platforms"
+
       - name: Assemble Focal Release (R8) + Debug + AndroidTest APKs & run JVM unit tests
         run: >
           gradle :app:assembleRelease :app:assembleDebug :app:assembleDebugAndroidTest testDebugUnitTest
@@ -350,7 +359,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           COMMIT_COUNT=$(git rev-list --count HEAD)
-          TAG_NAME="v0.1.${COMMIT_COUNT}"
+          VERSION_NAME=$(grep -E '^focal\.versionName=' gradle.properties | head -n 1 | cut -d= -f2 | tr -d '[:space:]')
+          if [ -z "${VERSION_NAME}" ]; then
+            echo "ERROR: focal.versionName missing from gradle.properties"
+            exit 1
+          fi
+          TAG_NAME="v${VERSION_NAME}"
           VERSION_CODE=$((100 + COMMIT_COUNT))
           echo "Publishing release ${TAG_NAME} (versionCode ${VERSION_CODE})"
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then

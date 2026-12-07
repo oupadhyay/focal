@@ -160,6 +160,7 @@ fun GlobalSettingsSheet(
     passkeyStatus: PasskeyStatusUiInfo? = null,
     syncState: SyncSessionUiState = SyncSessionUiState(),
     syncStatusMessage: String? = null,
+    syncEnabled: Boolean = true,
     currentSubPage: SettingsSubPage? = null,
     onSubPageChange: ((SettingsSubPage) -> Unit)? = null,
     initialSubPage: SettingsSubPage = SettingsSubPage.Root,
@@ -208,12 +209,22 @@ fun GlobalSettingsSheet(
     val latestOnDismiss by rememberUpdatedState(onDismiss)
 
     var internalSubPage by remember(initialSubPage) { mutableStateOf(initialSubPage) }
-    val activeSubPage = currentSubPage ?: internalSubPage
+    val rawSubPage = currentSubPage ?: internalSubPage
+    val activeSubPage = if (!syncEnabled && rawSubPage == SettingsSubPage.SyncAndDevices) {
+        SettingsSubPage.Root
+    } else {
+        rawSubPage
+    }
     val navigateSubPage: (SettingsSubPage) -> Unit = { target ->
-        if (onSubPageChange != null) {
-            onSubPageChange(target)
+        val safeTarget = if (!syncEnabled && target == SettingsSubPage.SyncAndDevices) {
+            SettingsSubPage.Root
         } else {
-            internalSubPage = target
+            target
+        }
+        if (onSubPageChange != null) {
+            onSubPageChange(safeTarget)
+        } else {
+            internalSubPage = safeTarget
         }
     }
 
@@ -448,6 +459,7 @@ fun GlobalSettingsSheet(
                                     updateState = updateState,
                                     spaces = spaces,
                                     syncState = syncState,
+                                    syncEnabled = syncEnabled,
                                     aiSubtitle = aiSettingsState.summarySubtitle,
                                     onSelectPage = navigateSubPage,
                                 )
@@ -487,17 +499,32 @@ fun GlobalSettingsSheet(
                             }
 
                             SettingsSubPage.SyncAndDevices -> {
-                                SyncSettingsSubPage(
-                                    syncState = syncState,
-                                    statusMessage = syncStatusMessage,
-                                    onStartOrRotatePairing = onStartSyncPairing,
-                                    onStageIncomingPairingUri = onStageIncomingPairingUri,
-                                    onSetDeviceName = onSetSyncDeviceName,
-                                    onSetRelayUrl = onSetSyncRelayUrl,
-                                    onReconnect = onReconnectSync,
-                                    onUnpair = onUnpairSync,
-                                    onOpenPeerTab = onOpenPeerTab,
-                                )
+                                if (syncEnabled) {
+                                    SyncSettingsSubPage(
+                                        syncState = syncState,
+                                        statusMessage = syncStatusMessage,
+                                        onStartOrRotatePairing = onStartSyncPairing,
+                                        onStageIncomingPairingUri = onStageIncomingPairingUri,
+                                        onSetDeviceName = onSetSyncDeviceName,
+                                        onSetRelayUrl = onSetSyncRelayUrl,
+                                        onReconnect = onReconnectSync,
+                                        onUnpair = onUnpairSync,
+                                        onOpenPeerTab = onOpenPeerTab,
+                                    )
+                                } else {
+                                    SettingsRootHub(
+                                        settings = settings,
+                                        appTheme = appTheme,
+                                        currentVersionName = currentVersionName,
+                                        biometricAvailable = biometricAvailable,
+                                        updateState = updateState,
+                                        spaces = spaces,
+                                        syncState = syncState,
+                                        syncEnabled = false,
+                                        aiSubtitle = aiSettingsState.summarySubtitle,
+                                        onSelectPage = navigateSubPage,
+                                    )
+                                }
                             }
 
                             SettingsSubPage.Ai -> {
@@ -599,6 +626,7 @@ private fun SettingsRootHub(
     updateState: UpdateBannerState,
     spaces: List<SpaceEntity>,
     syncState: SyncSessionUiState,
+    syncEnabled: Boolean = true,
     aiSubtitle: String,
     onSelectPage: (SettingsSubPage) -> Unit,
 ) {
@@ -686,16 +714,18 @@ private fun SettingsRootHub(
 
         FocalHairlineDivider()
 
-        FocalMenuRow(
-            title = SettingsSubPage.SyncAndDevices.title,
-            subtitle = syncSubtitle,
-            icon = FocalGlyphs.Smartphone,
-            showChevron = true,
-            onClick = { onSelectPage(SettingsSubPage.SyncAndDevices) },
-            modifier = Modifier.testTag("settings_row_sync_devices"),
-        )
+        if (syncEnabled) {
+            FocalMenuRow(
+                title = SettingsSubPage.SyncAndDevices.title,
+                subtitle = syncSubtitle,
+                icon = FocalGlyphs.Smartphone,
+                showChevron = true,
+                onClick = { onSelectPage(SettingsSubPage.SyncAndDevices) },
+                modifier = Modifier.testTag("settings_row_sync_devices"),
+            )
 
-        FocalHairlineDivider()
+            FocalHairlineDivider()
+        }
 
         FocalMenuRow(
             title = SettingsSubPage.Ai.title,
