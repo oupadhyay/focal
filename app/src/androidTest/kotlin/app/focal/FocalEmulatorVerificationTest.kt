@@ -397,8 +397,11 @@ class FocalEmulatorVerificationTest {
         SystemClock.sleep(450L)
         captureEmulatorScreenshot("07b_emulator_yab_tab_switcher.png")
 
-        // Verify persisted tab preview in tab_thumbs_v2 captured clean light example.com WebView
-        // pixels (never Focal's dark TabSwitcherSheet / SearchSheet overlay)
+        // Verify persisted tab preview in tab_thumbs_v2 captured clean WebView-only example.com
+        // pixels (never blank and never leaking Focal's TabSwitcherSheet overlay chrome).
+        // Note: example.com adapts to prefers-color-scheme: dark under Focal's dark theme, so
+        // assert valid portrait dimensions, real rendered contrast, and absence of overlay chrome
+        // rather than assuming a bright-white page background.
         val thumbDir = File(app.cacheDir, "tab_thumbs_v2")
         val thumbDeadline = SystemClock.uptimeMillis() + 5_000L
         var thumbFile: File? = null
@@ -409,27 +412,55 @@ class FocalEmulatorVerificationTest {
             if (thumbFile == null) SystemClock.sleep(100L)
         }
         assertNotNull("Expected non-empty WebView thumbnail in tab_thumbs_v2 after opening Tab Switcher", thumbFile)
+        assertFalse(
+            "Legacy tab_thumbs directory should not exist after v2 migration",
+            File(app.cacheDir, "tab_thumbs").exists(),
+        )
         val previewBmp = android.graphics.BitmapFactory.decodeFile(thumbFile!!.absolutePath)
         assertNotNull("Expected decodable preview JPEG", previewBmp)
         try {
-            var lumaSum = 0.0
-            var samples = 0
-            for (row in 0 until 8) {
-                val y = (previewBmp!!.height * (row + 1)) / 9
-                for (col in 0 until 8) {
-                    val x = (previewBmp.width * (col + 1)) / 9
-                    val px = previewBmp.getPixel(x, y)
+            val bmp = previewBmp!!
+            assertTrue(
+                "Expected portrait thumbnail with width in 180..360, got ${bmp.width}x${bmp.height}",
+                bmp.width in 180..360 && bmp.height > bmp.width,
+            )
+            var minLuma = 1.0
+            var maxLuma = 0.0
+            for (row in 0 until 24) {
+                val y = (bmp.height * (row + 1)) / 25
+                for (col in 0 until 16) {
+                    val x = (bmp.width * (col + 1)) / 17
+                    val px = bmp.getPixel(x, y)
                     val r = (px shr 16) and 0xFF
                     val g = (px shr 8) and 0xFF
                     val b = px and 0xFF
-                    lumaSum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
-                    samples++
+                    val luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+                    if (luma < minLuma) minLuma = luma
+                    if (luma > maxLuma) maxLuma = luma
                 }
             }
-            val meanLuma = lumaSum / samples.coerceAtLeast(1)
             assertTrue(
-                "Expected clean bright example.com WebView preview (meanLuma > 0.55), got $meanLuma — overlay may have leaked into preview!",
-                meanLuma > 0.55,
+                "Expected rendered WebView page content with real contrast (spread > 0.25), got min=$minLuma max=$maxLuma",
+                (maxLuma - minLuma) > 0.25,
+            )
+            // Verify TabSwitcherSheet's coral Personal space pill dot (#F4725E) never leaked into top strip
+            var leakedCoralPixels = 0
+            val topBandBottom = (bmp.height * 0.20f).toInt().coerceAtLeast(1)
+            for (y in 0 until topBandBottom step 2) {
+                for (x in 0 until bmp.width step 2) {
+                    val px = bmp.getPixel(x, y)
+                    val r = (px shr 16) and 0xFF
+                    val g = (px shr 8) and 0xFF
+                    val b = px and 0xFF
+                    if (r > 170 && (r - b) > 70 && (r - g) > 40) {
+                        leakedCoralPixels++
+                    }
+                }
+            }
+            assertEquals(
+                "TabSwitcherSheet Space-pill chrome leaked into WebView preview top strip",
+                0,
+                leakedCoralPixels,
             )
         } finally {
             previewBmp?.recycle()
