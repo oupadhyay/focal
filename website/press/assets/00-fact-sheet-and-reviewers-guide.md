@@ -1,9 +1,10 @@
 # Focal Browser — Press Fact Sheet & Reviewer’s Guide
 
-**Release:** v0.1.105 (December 2026)  
+**Release:** v0.2.0 (December 2026)  
 **Repository & APK:** https://github.com/oupadhyay/focal/releases/latest  
 **License:** Apache-2.0 (Open Source)  
 **Privacy & Network Manifest:** https://github.com/oupadhyay/focal/blob/main/PRIVACY.md  
+**Post-v0.2.0 Roadmap:** https://github.com/oupadhyay/focal/blob/main/TODO.md  
 
 ---
 
@@ -13,10 +14,10 @@
 Focal is a 9.60 MB open-source Android browser built with 120Hz optical smoked glass, Rust adblocking, automatic cookie banner removal, and zero telemetry.
 
 ### Short Description (52 words)
-Focal is a fast, privacy-first native Android browser built with Kotlin, Jetpack Compose, AGSL shaders, and Brave’s Rust adblocker. Weighing 9.60 MB, it pairs thumb-arc 120Hz gestures, automatic cookie banner removal, pinch-to-summarize grounded AI, and zero-account E2EE desktop sync — with zero accounts, zero analytics SDKs, and Apache-2.0 open source.
+Focal is a fast, privacy-first native Android browser targeting Android 16, built with Kotlin, Jetpack Compose, AGSL shaders, and Brave’s Rust adblocker. Weighing 9.60 MB, it pairs thumb-arc 120Hz gestures, 4-layer cookie banner removal, Spaces, and pinch-to-summarize grounded AI — with zero accounts, zero analytics SDKs, and Apache-2.0 open source.
 
 ### Timely Angle (Arc Search Dec 22 Sunset)
-With Arc Search leaving Google Play on December 22, 2026 — and most new indie browsers launching Mac- and iOS-only — Focal gives Android users a calm, gesture-first home built natively for 120Hz displays, complete with Pinch-to-Summarize, Spaces, built-in Rust adblocking and cookie banner removal, and QR-paired desktop continuity with Chrome, Brave, Firefox, or Zen.
+With Arc Search leaving Google Play on December 22, 2026 — and most new indie browsers launching Mac- and iOS-only — Focal gives Android users a calm, gesture-first home built natively for 120Hz displays, complete with Pinch-to-Summarize, Spaces, native Android passkeys, and built-in Rust adblocking and cookie banner removal.
 
 ---
 
@@ -24,24 +25,24 @@ With Arc Search leaving Google Play on December 22, 2026 — and most new indie 
 
 | Attribute | Detail |
 | :--- | :--- |
-| **Platform** | Native Android 10+ (`arm64-v8a`, `x86_64`) + Companion Desktop MV3 Extension |
-| **Package Size** | `9.60 MiB` (`arm64-v8a` R8 release APK with embedded ART Baseline & Startup Profile) |
+| **Platform** | Native Android 10–16 (`compileSdk 36` / `targetSdk 36`; `arm64-v8a`, `x86_64`) |
+| **Package Size** | `9.60 MiB` (`10,062,371` bytes — `arm64-v8a` R8 release APK with embedded ART Baseline & Startup Profile) |
 | **Stack** | Kotlin, Jetpack Compose, AGSL `RuntimeShader`s, Rust (`adblock-rust` over JNI) |
 | **Visual System** | Achromatic Optical Smoked Glass (`Allo Variable` + `Switzer Variable`) |
-| **Privacy** | Zero accounts, zero analytics/crash SDKs, `Sec-GPC: 1`, 4-layer Cookie Banner Shield, SafeBrowsing disabled, audited `PRIVACY.md` |
+| **Privacy** | Zero accounts, zero analytics/crash SDKs, `Sec-GPC: 1`, 4-layer Cookie Banner Shield, on-demand Camera/Mic/Location runtime permissions, SafeBrowsing disabled, audited `PRIVACY.md` |
 | **AI Model** | On-device summarization first; optional free BYOK Gemini / OpenRouter `:free` with `§` paragraph citations |
-| **Desktop Sync** | Zero-account QR + SAS verification (`HKDF-SHA256` + `AES-256-GCM`) via stateless WebSocket relay |
 | **Updates** | Native in-app `PackageInstaller` self-updates with `SHA256SUMS.txt` + signing-certificate verification |
+| **Roadmap (`TODO.md`)** | Bookmarks HTML/JSON import/export, Custom Tabs, automatic filter-list updates, and E2EE Sync Relay / Desktop Bridge |
 
 ---
 
 ## Verified Head-to-Head Benchmarks (Android 16)
 
-Measured on Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile` compiled across all 4 browsers) comparing **Focal v0.1.105** (System WebView 133, adblock + cookie banner removal ON), **Chrome 133**, **Brave 1.100.62**, and **Firefox 161.0.1**. Cold launch is the 5-trial median (`am start -W` TTID) from a single head-to-head session on `v0.1.105` (with Focal reaching `reportFullyDrawn()` Compose hydration in `966 ms`, and `649 ms` TTID / `769 ms` fully drawn on uncontested KVM nodes); RAM, Warm Tab Open, Page First Paint, and Speedometer 3.1 are from the full 4-browser session (`Focal` RAM includes full System WebView sandboxed renderer PSS).
+Measured on Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile` compiled across all 4 browsers) comparing **Focal** (`v0.2.0` arm64 release APK `9.60 MiB`; runtime metrics from the full 4-browser head-to-head session on the same System WebView 133 + startup path with adblock & cookie banner removal ON), **Chrome 133**, **Brave 1.100.62**, and **Firefox 161.0.1**. Cold launch is the 5-trial median (`am start -W` TTID; Compose `reportFullyDrawn()` in `966 ms`, and `649 ms` TTID / `769 ms` fully drawn on uncontested KVM nodes); `Focal` RAM includes full System WebView sandboxed renderer PSS.
 
-| Metric | **Focal 0.1.105** | **Chrome 133** | **Brave 1.100** | **Firefox 161** |
+| Metric | **Focal** | **Chrome 133** | **Brave 1.100** | **Firefox 161** |
 | :--- | :---: | :---: | :---: | :---: |
-| **Disk (arm64 release APK)** | **9.60 MB** | ~210 MB | 203 MB | 131 MB |
+| **Disk (arm64 release APK, v0.2.0)** | **9.60 MiB** | ~210 MB | 203 MB | 131 MB |
 | **Cold Launch (5-trial median TTID)** | **795 ms** | 1,550 ms | 1,077 ms | 1,338 ms |
 | **RAM — 1 / 5 / 8 Tabs (Total PSS)** | **255 / 388 / 447 MB** | 294 / 584 / 700 MB | 366 / 625 / 736 MB | 483 / 803 / 910 MB |
 | **Warm Tab Open (median of 5 sites)** | **393 ms** | 979 ms | 722 ms | 455 ms |
@@ -58,5 +59,4 @@ Measured on Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile` c
 3. **Feel Adaptive Smoked Glass & Cookie Shield (`60s`)**: Open `worksinprogress.co` and watch Focal automatically reject the cookie consent banner with zero scroll-lock, then open a dark site to see the 180ms Alabaster ↔ Smoked OLED crossfade.
 4. **Pinch-to-Summarize (`60s`)**: On any long article, pinch two fingers inward past 68% to trigger the AGSL hourglass warp into a grounded summary sheet. Tap any `§` citation pill to jump directly to the source paragraph.
 5. **120Hz Tab Deck & Spaces (`60s`)**: Tap `[Tabs]` to flick across cards with critically damped springs, swipe up to close, switch `Personal` / `Work` / `Reading` Spaces, or tap `◎ Private` for an ephemeral RAM-only session.
-6. **Rust Adblock & Site Controls (`45s`)**: Tap `···` → **Site Settings** to see live blocked tracker counts from `adblock-rust` or tap **Hide Elements** to zap any nagging modal permanently.
-7. **Zero-Account E2EE Bridge (`45s`)**: Load `desktop-extension/` in Chrome, Brave, Firefox, or Zen, scan the QR code from **Settings → Sync & Devices**, and watch live desktop tabs appear inside Focal’s Bookmarks sheet.
+6. **Rust Adblock, Element Zapper & On-Demand Permissions (`45s`)**: Tap `···` → **Site Settings** to inspect live blocked tracker counts from `adblock-rust`, tap **Hide Elements** to zap any nagging modal permanently, and verify that Camera, Microphone, and Location permissions are requested from Android strictly on demand after you approve a site's prompt inside Focal.

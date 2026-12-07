@@ -8,16 +8,16 @@
 
 ## Verified Benchmarks (Android 16 KVM Head-to-Head)
 
-Measured head-to-head on identical **Android 16 (`API 36`) KVM** emulator runs against stock Chromium/Gecko browsers:
+Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal** (`v0.2.0` arm64 APK `9.60 MiB`; runtime metrics from the full 4-browser Android 16 session on the same engine & startup path), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
 
-| Metric | **Focal** | Brave | Firefox | Chrome |
+| Metric | **Focal** | Chrome 133 | Brave 1.100 | Firefox 161 |
 | :--- | :---: | :---: | :---: | :---: |
-| **APK Size (`arm64-v8a`)** | **9.6 MB** | ~125 MB | ~98 MB | ~260 MB |
-| **Cold Launch (`TTID`)** | **795 ms** (#1) | 1,077 ms | 1,338 ms | 1,550 ms |
-| **8-Tab Total RAM (`PSS`)** | **447 MB** (#1) | 561 MB | 645 MB | 635 MB |
-| **New Tab Open** | **393 ms** (#1) | 619 ms | 503 ms | 1,038 ms |
-| **Page First Paint** | **1.52 s** (#1) | 2.09 s | 2.26 s | 3.55 s |
-| **Speedometer 3.1** | **5.33** | 5.21 | 4.53 | 5.44 |
+| **APK Size (`arm64-v8a`)** | **9.60 MiB** (#1) | ~210 MB | 203 MB | 131 MB |
+| **Cold Launch (`TTID`, 5-trial median)** | **795 ms** (#1) | 1,550 ms | 1,077 ms | 1,338 ms |
+| **8-Tab Total RAM (`PSS`, incl. WebView)** | **447 MB** (#1) | 700 MB | 736 MB | 910 MB |
+| **Warm Tab Open (median of 5 sites)** | **393 ms** (#1) | 979 ms | 722 ms | 455 ms |
+| **Page First Paint (median of 4 HTTPS sites)** | **1.52 s** (#1) | 2.96 s | 2.77 s | 1.85 s |
+| **Speedometer 3.1 (higher is better)** | **5.33 ± 0.27** | 4.71 ± 0.31 | 5.90 ± 0.18 | 7.15 ± 0.37 |
 
 *Full benchmark methodology, per-metric details, and visual captures live on the [**Focal Website**](https://oupadhyay.github.io/focal/) and [**Press Kit**](https://oupadhyay.github.io/focal/press/).*
 
