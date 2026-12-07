@@ -397,6 +397,44 @@ class FocalEmulatorVerificationTest {
         SystemClock.sleep(450L)
         captureEmulatorScreenshot("07b_emulator_yab_tab_switcher.png")
 
+        // Verify persisted tab preview in tab_thumbs_v2 captured clean light example.com WebView
+        // pixels (never Focal's dark TabSwitcherSheet / SearchSheet overlay)
+        val thumbDir = File(app.cacheDir, "tab_thumbs_v2")
+        val thumbDeadline = SystemClock.uptimeMillis() + 5_000L
+        var thumbFile: File? = null
+        while (thumbFile == null && SystemClock.uptimeMillis() < thumbDeadline) {
+            thumbFile = thumbDir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".jpg") && it.length() > 0L }
+                ?.maxByOrNull { it.lastModified() }
+            if (thumbFile == null) SystemClock.sleep(100L)
+        }
+        assertNotNull("Expected non-empty WebView thumbnail in tab_thumbs_v2 after opening Tab Switcher", thumbFile)
+        val previewBmp = android.graphics.BitmapFactory.decodeFile(thumbFile!!.absolutePath)
+        assertNotNull("Expected decodable preview JPEG", previewBmp)
+        try {
+            var lumaSum = 0.0
+            var samples = 0
+            for (row in 0 until 8) {
+                val y = (previewBmp!!.height * (row + 1)) / 9
+                for (col in 0 until 8) {
+                    val x = (previewBmp.width * (col + 1)) / 9
+                    val px = previewBmp.getPixel(x, y)
+                    val r = (px shr 16) and 0xFF
+                    val g = (px shr 8) and 0xFF
+                    val b = px and 0xFF
+                    lumaSum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+                    samples++
+                }
+            }
+            val meanLuma = lumaSum / samples.coerceAtLeast(1)
+            assertTrue(
+                "Expected clean bright example.com WebView preview (meanLuma > 0.55), got $meanLuma — overlay may have leaked into preview!",
+                meanLuma > 0.55,
+            )
+        } finally {
+            previewBmp?.recycle()
+        }
+
         // 7b. Press-and-hold front tab card and drag onto "Work" pill to move tab between groups
         val frontCard = composeRule.onNodeWithTag("front_tab_card")
         val cardBounds = frontCard.fetchSemanticsNode().boundsInRoot

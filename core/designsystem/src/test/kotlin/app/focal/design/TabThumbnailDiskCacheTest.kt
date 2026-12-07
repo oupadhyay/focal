@@ -133,4 +133,24 @@ class TabThumbnailDiskCacheTest {
         assertEquals(emptyMap<String, Any>(), cache.loadAllForTabs(emptyList()))
         assertEquals(emptyMap<String, Any>(), cache.loadAllForTabs(listOf("tab-1", "tab-2")))
     }
+
+    @Test
+    fun legacyCacheDir_isPurgedLazilyOnFirstAccessWhilePreservingNewCache() {
+        val legacyDir = File(tempFolder.root, TabThumbnailDiskCache.LEGACY_DIR_NAME).apply { mkdirs() }
+        val stalePoisonedThumb = File(legacyDir, "tab-old.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val newDir = File(tempFolder.root, TabThumbnailDiskCache.DEFAULT_DIR_NAME)
+
+        val cache = TabThumbnailDiskCache(
+            cacheDir = newDir,
+            legacyCacheDirToPurge = legacyDir,
+        )
+
+        // Constructor performs zero synchronous disk I/O
+        assertTrue(stalePoisonedThumb.exists())
+
+        // First IO operation purges legacy directory cleanly and writes to new v2 dir
+        assertTrue(cache.saveEncoded("tab-fresh", isPrivate = false) { it.write(byteArrayOf(9, 8, 7)); true })
+        assertFalse("Legacy tab_thumbs directory must be purged on upgrade", legacyDir.exists())
+        assertTrue(cache.fileForTab("tab-fresh").exists())
+    }
 }

@@ -7,6 +7,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Disk-backed JPEG thumbnail cache for non-private browser tabs.
@@ -17,9 +18,25 @@ import java.security.MessageDigest
  */
 class TabThumbnailDiskCache(
     private val cacheDir: File,
+    private val legacyCacheDirToPurge: File? = null,
 ) {
 
-    constructor(context: Context) : this(File(context.cacheDir, DEFAULT_DIR_NAME))
+    private val legacyPurged = AtomicBoolean(false)
+
+    constructor(context: Context) : this(
+        cacheDir = File(context.cacheDir, DEFAULT_DIR_NAME),
+        legacyCacheDirToPurge = File(context.cacheDir, LEGACY_DIR_NAME),
+    )
+
+    private fun purgeLegacyCacheIfNeeded() {
+        val legacy = legacyCacheDirToPurge ?: return
+        if (!legacyPurged.compareAndSet(false, true)) return
+        runCatching {
+            if (legacy.exists() && legacy.canonicalFile != cacheDir.canonicalFile) {
+                legacy.deleteRecursively()
+            }
+        }
+    }
 
     /**
      * Returns a filesystem-safe filename stem for [tabId].
@@ -72,6 +89,7 @@ class TabThumbnailDiskCache(
         writer: (OutputStream) -> Boolean,
     ): Boolean {
         if (isPrivate) return false
+        purgeLegacyCacheIfNeeded()
         val targetFile = fileForTab(tabId)
         val parent = targetFile.parentFile ?: cacheDir
         if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
@@ -103,6 +121,7 @@ class TabThumbnailDiskCache(
     }
 
     fun load(tabId: String): Bitmap? {
+        purgeLegacyCacheIfNeeded()
         val file = fileForTab(tabId)
         if (!file.isFile || file.length() <= 0L) return null
         return try {
@@ -164,6 +183,7 @@ class TabThumbnailDiskCache(
     }
 
     fun loadAllForTabs(tabIds: Collection<String>): Map<String, Bitmap> {
+        purgeLegacyCacheIfNeeded()
         if (tabIds.isEmpty() || !cacheDir.isDirectory) return emptyMap()
         val result = LinkedHashMap<String, Bitmap>(tabIds.size)
         for (tabId in tabIds) {
@@ -185,6 +205,7 @@ class TabThumbnailDiskCache(
         orderedTabIds: List<String>,
         maxCount: Int = DEFAULT_RECENT_LOAD_LIMIT,
     ): Map<String, Bitmap> {
+        purgeLegacyCacheIfNeeded()
         if (orderedTabIds.isEmpty() || maxCount <= 0 || !cacheDir.isDirectory) return emptyMap()
         val result = LinkedHashMap<String, Bitmap>(minOf(orderedTabIds.size, maxCount))
         for (tabId in orderedTabIds) {
@@ -219,6 +240,7 @@ class TabThumbnailDiskCache(
     }
 
     fun clearAll() {
+        purgeLegacyCacheIfNeeded()
         if (!cacheDir.isDirectory) return
         val children = cacheDir.listFiles() ?: return
         for (child in children) {
@@ -230,7 +252,8 @@ class TabThumbnailDiskCache(
         this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this == '_' || this == '-'
 
     companion object {
-        private const val DEFAULT_DIR_NAME = "tab_thumbs"
+        internal const val LEGACY_DIR_NAME = "tab_thumbs"
+        internal const val DEFAULT_DIR_NAME = "tab_thumbs_v2"
         private const val FILE_EXTENSION = ".jpg"
         private const val JPEG_QUALITY = 78
         private const val DEFAULT_RECENT_LOAD_LIMIT = 16

@@ -457,7 +457,11 @@ internal fun FocalOverlaySheetRouter(
                                 sessionVm.setSpaceAutoTidyEnabled(spaceId, enabled)
                             },
                             onSelectTab = { tabId ->
-                                sessionVm.selectTab(tabId, immutableActiveTabs)
+                                sessionVm.selectTab(
+                                    tabId = tabId,
+                                    activeSpaceTabs = immutableActiveTabs,
+                                    captureOutgoingPreview = false,
+                                )
                             },
                             onCloseTab = { tabId ->
                                 sessionVm.closeTab(tabId, immutableActiveTabs)

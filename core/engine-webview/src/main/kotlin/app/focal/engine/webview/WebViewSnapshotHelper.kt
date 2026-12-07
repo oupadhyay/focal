@@ -1,23 +1,13 @@
 package app.focal.engine.webview
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Rect
-import android.os.Handler
-import android.os.HandlerThread
-import android.os.Looper
-import android.view.PixelCopy
-import android.view.Window
 import android.webkit.WebView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -27,20 +17,18 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
- * Off-main-thread GPU `PixelCopy` thumbnail and full-page scrolling screenshot capture helper.
+ * Clean WebView-only viewport thumbnail and full-page scrolling screenshot capture helper.
  *
- * - Tab thumbnails and history previews capture directly from the compositor `Window` surface
- *   via `PixelCopy.request(...)` on a dedicated daemon [HandlerThread] (`0ms` main-thread
- *   software `webView.draw(canvas)` stall at 120Hz!), scaling to `RGB_565` off-thread on
- *   [Dispatchers.Default]. Thread-safety invariant: **no `WebView` method is ever invoked on
- *   `focal-pixelcopy`**; only thread-safe [isAlive] runs on the callback thread while [canCapture]
- *   and `onResult` always execute strictly on the main thread.
+ * - Tab thumbnails and Predictive Back history previews render directly from the [WebView] via
+ *   `webView.draw(canvas)` instead of `PixelCopy.request(window, ...)`. Sampling the Activity
+ *   `Window` surface captures Compose overlays sitting above the WebView (`TabSwitcherSheet`,
+ *   `SearchSheet`, `PageMenu`, `LinkPeekSheet`, floating bars), causing recursive hall-of-mirrors
+ *   tab previews during overlay transitions. Rendering only the [WebView] guarantees clean page
+ *   pixels every time, even when an overlay is already open or opening on the same frame.
  * - Full-page screenshots stitch clean WebView-only `Canvas` tiles (with zero stamped Focal
  *   chrome, menus, or overlay pills), temporarily hiding `position: fixed`/`sticky` headers after
  *   tile 0, stopping immediately on inner-scroll containers where `webView.scrollY` stops
  *   advancing, and always restoring scroll position & CSS even on coroutine cancellation.
- * - Falls back gracefully to software `Canvas` draw when the WebView is detached or running in
- *   headless/Robolectric tests without a real hardware `Window`.
  */
 internal object WebViewSnapshotHelper {
 
@@ -51,43 +39,36 @@ internal object WebViewSnapshotHelper {
     private const val TILE_SETTLE_DELAY_MS: Long = 90L
     private const val JS_BRIDGE_TIMEOUT_MS: Long = 1_500L
 
-    private val pixelCopyHandler: Handler by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        val thread = HandlerThread("focal-pixelcopy").apply {
-            isDaemon = true
-            start()
-        }
-        Handler(thread.looper)
-    }
+    internal data class ThumbnailDimensions(
+        val widthPx: Int,
+        val heightPx: Int,
+        val scale: Float,
+    )
 
-    private val mainHandler: Handler by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        Handler(Looper.getMainLooper())
-    }
-
-    fun findHostWindow(context: Context): Window? {
-        var current: Context? = context
-        var depth = 0
-        while (current != null && depth < 12) {
-            if (current is Activity) {
-                return current.window
-            }
-            current = (current as? ContextWrapper)?.baseContext
-            depth++
-        }
-        return null
+    internal fun computeThumbnailDimensions(
+        viewWidthPx: Int,
+        viewHeightPx: Int,
+        maxWidthPx: Int = THUMBNAIL_MAX_WIDTH_PX,
+    ): ThumbnailDimensions? {
+        if (viewWidthPx <= 0 || viewHeightPx <= 0) return null
+        val safeMaxW = maxWidthPx.coerceIn(180, THUMBNAIL_MAX_WIDTH_PX)
+        val scale = (safeMaxW.toFloat() / viewWidthPx.toFloat()).coerceAtMost(1f)
+        val targetW = (viewWidthPx * scale).roundToInt().coerceAtLeast(1)
+        val targetH = (viewHeightPx * scale).roundToInt().coerceAtLeast(1)
+        return ThumbnailDimensions(widthPx = targetW, heightPx = targetH, scale = scale)
     }
 
     /**
-     * Captures a scaled thumbnail bitmap using async `PixelCopy` on the compositor surface when
-     * attached to an Activity [Window], falling back cleanly to [captureSoftwareFallback].
+     * Captures a scaled, WebView-only viewport thumbnail bitmap (`RGB_565`) directly from
+     * [webView], ensuring Focal overlays (`TabSwitcherSheet`, `SearchSheet`, bottom chrome, pills)
+     * are never composited into tab or history previews.
      *
-     * Must be invoked on the main thread. [isAlive] must be safe to invoke from any thread (e.g.
-     * an `AtomicBoolean` check), whereas [canCapture] and [onResult] are guaranteed to execute
-     * exclusively on the main thread.
+     * Must be invoked on the main thread.
      */
     fun captureViewportThumbnailAsync(
         webView: WebView,
         maxWidthPx: Int = THUMBNAIL_MAX_WIDTH_PX,
-        scope: CoroutineScope,
+        @Suppress("UNUSED_PARAMETER") scope: CoroutineScope,
         canCapture: () -> Boolean,
         isAlive: () -> Boolean = { true },
         onResult: (Bitmap?) -> Unit,
@@ -100,92 +81,47 @@ internal object WebViewSnapshotHelper {
             onResult(null)
             return
         }
-        val viewW = webView.width
-        val viewH = webView.height
+        onResult(captureWebViewViewportBitmap(webView = webView, maxWidthPx = maxWidthPx))
+    }
 
-        val safeMaxW = maxWidthPx.coerceIn(180, THUMBNAIL_MAX_WIDTH_PX)
-        val scale = (safeMaxW.toFloat() / viewW.toFloat()).coerceAtMost(1f)
-        val targetW = (viewW * scale).roundToInt().coerceAtLeast(1)
-        val targetH = (viewH * scale).roundToInt().coerceAtLeast(1)
+    /**
+     * Renders strictly [webView]'s visible viewport into an `ARGB_8888` canvas (preserving accurate
+     * CSS blending & gradients), rejects flat/unpainted canvases, and compacts to `RGB_565`.
+     */
+    fun captureWebViewViewportBitmap(
+        webView: WebView,
+        maxWidthPx: Int = THUMBNAIL_MAX_WIDTH_PX,
+        config: Bitmap.Config = Bitmap.Config.RGB_565,
+    ): Bitmap? {
+        if (!webView.isAttachedToWindow || webView.width <= 0 || webView.height <= 0) return null
+        val dims = computeThumbnailDimensions(
+            viewWidthPx = webView.width,
+            viewHeightPx = webView.height,
+            maxWidthPx = maxWidthPx,
+        ) ?: return null
 
-        val window = findHostWindow(webView.context)
-        val visibleRect = if (window != null) computeVisibleWindowRect(webView, window) else null
+        val raw = runCatching {
+            Bitmap.createBitmap(dims.widthPx, dims.heightPx, Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: return null
 
-        if (window != null && visibleRect != null) {
-            val rawBitmap = runCatching {
-                Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-            }.getOrNull()
+        val drawn = runCatching {
+            val canvas = Canvas(raw)
+            canvas.scale(dims.scale, dims.scale)
+            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
+            webView.draw(canvas)
+            true
+        }.getOrDefault(false)
 
-            if (rawBitmap != null) {
-                val requestStarted = runCatching {
-                    PixelCopy.request(
-                        window,
-                        visibleRect,
-                        rawBitmap,
-                        { copyResult ->
-                            // Runs on `focal-pixelcopy` HandlerThread: NEVER touch WebView methods here!
-                            if (copyResult == PixelCopy.SUCCESS && isAlive()) {
-                                if (!scope.isActive) {
-                                    rawBitmap.recycle()
-                                    mainHandler.post { onResult(null) }
-                                    return@request
-                                }
-                                val conversionJob = scope.launch(Dispatchers.Default) {
-                                    var converted: Bitmap? = null
-                                    try {
-                                        converted = convertToCompactRgb565(rawBitmap)
-                                    } finally {
-                                        if (converted == null && !rawBitmap.isRecycled) {
-                                            rawBitmap.recycle()
-                                        }
-                                    }
-                                    val compact = converted ?: return@launch
-                                    if (isEffectivelyBlankBitmap(compact)) {
-                                        if (!compact.isRecycled) compact.recycle()
-                                        mainHandler.post { onResult(null) }
-                                        return@launch
-                                    }
-                                    val posted = mainHandler.post {
-                                        if (isAlive() && canCapture()) {
-                                            onResult(compact)
-                                        } else {
-                                            if (!compact.isRecycled) compact.recycle()
-                                            onResult(null)
-                                        }
-                                    }
-                                    if (!posted && !compact.isRecycled) {
-                                        compact.recycle()
-                                    }
-                                }
-                                if (conversionJob.isCancelled && !rawBitmap.isRecycled) {
-                                    rawBitmap.recycle()
-                                }
-                            } else {
-                                if (!rawBitmap.isRecycled) rawBitmap.recycle()
-                                mainHandler.post {
-                                    onResult(
-                                        if (isAlive() && canCapture()) {
-                                            captureSoftwareFallback(webView, safeMaxW)
-                                        } else {
-                                            null
-                                        },
-                                    )
-                                }
-                            }
-                        },
-                        pixelCopyHandler,
-                    )
-                    true
-                }.getOrDefault(false)
-
-                if (requestStarted) {
-                    return
-                }
-                rawBitmap.recycle()
-            }
+        if (!drawn || isEffectivelyBlankBitmap(raw)) {
+            if (!raw.isRecycled) raw.recycle()
+            return null
         }
 
-        onResult(captureSoftwareFallback(webView, safeMaxW))
+        return if (config == Bitmap.Config.RGB_565) {
+            convertToCompactRgb565(raw)
+        } else {
+            raw
+        }
     }
 
     /**
@@ -396,23 +332,6 @@ internal object WebViewSnapshotHelper {
         }
     }
 
-    private fun computeVisibleWindowRect(webView: WebView, window: Window): Rect? {
-        if (!webView.isAttachedToWindow || !webView.isLaidOut) return null
-        val decor = window.decorView
-        val decorW = decor.width
-        val decorH = decor.height
-        if (decorW <= 0 || decorH <= 0) return null
-
-        val loc = IntArray(2)
-        webView.getLocationInWindow(loc)
-        val left = loc[0].coerceIn(0, decorW)
-        val top = loc[1].coerceIn(0, decorH)
-        val right = (loc[0] + webView.width).coerceIn(0, decorW)
-        val bottom = (loc[1] + webView.height).coerceIn(0, decorH)
-        if (right <= left || bottom <= top) return null
-        return Rect(left, top, right, bottom)
-    }
-
     private fun convertToCompactRgb565(source: Bitmap): Bitmap {
         return try {
             val rgb565 = source.copy(Bitmap.Config.RGB_565, false)
@@ -475,33 +394,6 @@ internal object WebViewSnapshotHelper {
             }
         }
         return true
-    }
-
-    fun captureSoftwareFallback(
-        webView: WebView,
-        maxWidthPx: Int = THUMBNAIL_MAX_WIDTH_PX,
-        config: Bitmap.Config = Bitmap.Config.RGB_565,
-    ): Bitmap? {
-        if (!webView.isAttachedToWindow || webView.width <= 0 || webView.height <= 0) return null
-        val viewW = webView.width
-        val viewH = webView.height
-        return runCatching {
-            val safeMaxW = maxWidthPx.coerceIn(180, THUMBNAIL_MAX_WIDTH_PX)
-            val scale = (safeMaxW.toFloat() / viewW.toFloat()).coerceAtMost(1f)
-            val targetW = (viewW * scale).toInt().coerceAtLeast(1)
-            val targetH = (viewH * scale).toInt().coerceAtLeast(1)
-            val bmp = Bitmap.createBitmap(targetW, targetH, config)
-            val canvas = Canvas(bmp)
-            canvas.scale(scale, scale)
-            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
-            webView.draw(canvas)
-            if (isEffectivelyBlankBitmap(bmp)) {
-                bmp.recycle()
-                null
-            } else {
-                bmp
-            }
-        }.getOrNull()
     }
 
     private const val UNFIX_STICKY_HEADERS_JS = """
