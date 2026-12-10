@@ -8,7 +8,7 @@
 
 ## Verified Benchmarks (Android 16 KVM Head-to-Head)
 
-Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal** (`v0.2.1` arm64 APK `9.60 MiB`; runtime metrics from the full 4-browser Android 16 session on the same engine & startup path), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
+Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal** (`v0.2.2` arm64 APK `9.60 MiB`; runtime metrics from the full 4-browser Android 16 session on the same engine & startup path), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
 
 | Metric | **Focal** | Chrome 133 | Brave 1.100 | Firefox 161 |
 | :--- | :---: | :---: | :---: | :---: |
@@ -61,7 +61,7 @@ Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `s
 | [`app/`](app/) | Main Android application (`MainActivity`, `FocalComposeHost`, `BrowserSessionViewModel`, `FocalReleaseUpdater`, `PackageInstaller` receiver, home-screen widget, ART Baseline & Startup Profiles, Robolectric UI harness & API 34 emulator instrumentation tests). |
 | [`core/adblock-rust/`](core/adblock-rust/) | Native Rust `adblock-rust` crate + zero-copy JNI bridge (`libfocal_adblock.so`), community filter-list manager, and URL tracker cleaner. |
 | [`core/engine-api/`](core/engine-api/) & [`core/engine-webview/`](core/engine-webview/) | Pluggable `BrowserEngine` abstraction + `androidx.webkit` System WebView implementation (BFCache, Speculative Loading, 4-layer Cookie Banner Shield, Element Zapper, DOM translation, ephemeral Private Aperture profile). |
-| [`core/designsystem/`](core/designsystem/) | Optical Smoked Glass theme tokens, `AdaptiveGlassController`, AGSL `RuntimeShader`s (`SmokedGlassShader`, `HourglassPinchShader`), `Allo` + `Switzer` typography, favicon & `RGB_565` thumbnail caches, and settings store. |
+| [`core/designsystem/`](core/designsystem/) | Optical Smoked Glass theme tokens, `AdaptiveGlassController`, AGSL `RuntimeShader`s (`SmokedGlassShader`, `HourglassPinchShader`), `Allo` + `Switzer` typography, favicon & `WebP` thumbnail caches, and settings store. |
 | [`core/database/`](core/database/) | Room v4 SQLite schema (`spaces`, `tab_metadata`, `bookmarks`, `origin_overrides`, `history_entries`, `downloads`) with composite indices and migrations. |
 | [`core/ai-summarizer/`](core/ai-summarizer/) | On-device summarization + DOM paragraph grounding, plus opt-in free Gemini / OpenRouter (`:free`) summaries & follow-up Q&A. |
 | [`core/sync-e2ee/`](core/sync-e2ee/) | Zero-account QR pairing, SAS verification, `HKDF-SHA256` + `AES-256-GCM` E2EE crypto, and `AndroidKeyStore` session manager *(disabled by feature flag in `v0.2.0`; see [`TODO.md`](TODO.md))*. |
