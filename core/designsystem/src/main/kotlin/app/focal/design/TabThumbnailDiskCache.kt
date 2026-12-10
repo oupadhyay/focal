@@ -3,6 +3,7 @@ package app.focal.design
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -10,7 +11,7 @@ import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Disk-backed JPEG thumbnail cache for non-private browser tabs.
+ * Disk-backed WebP thumbnail cache for non-private browser tabs.
  *
  * Private Aperture tabs are strictly excluded: [save] is an unconditional no-op when
  * `isPrivate == true`, ensuring zero thumbnail artifacts are ever written to storage for
@@ -18,22 +19,36 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class TabThumbnailDiskCache(
     private val cacheDir: File,
-    private val legacyCacheDirToPurge: File? = null,
+    private val legacyCacheDirsToPurge: List<File> = emptyList(),
 ) {
 
     private val legacyPurged = AtomicBoolean(false)
 
+    constructor(
+        cacheDir: File,
+        legacyCacheDirToPurge: File?,
+    ) : this(
+        cacheDir = cacheDir,
+        legacyCacheDirsToPurge = listOfNotNull(legacyCacheDirToPurge),
+    )
+
     constructor(context: Context) : this(
         cacheDir = File(context.cacheDir, DEFAULT_DIR_NAME),
-        legacyCacheDirToPurge = File(context.cacheDir, LEGACY_DIR_NAME),
+        legacyCacheDirsToPurge = listOf(
+            File(context.cacheDir, LEGACY_DIR_NAME),
+            File(context.cacheDir, LEGACY_V2_DIR_NAME),
+        ),
     )
 
     private fun purgeLegacyCacheIfNeeded() {
-        val legacy = legacyCacheDirToPurge ?: return
+        if (legacyCacheDirsToPurge.isEmpty()) return
         if (!legacyPurged.compareAndSet(false, true)) return
-        runCatching {
-            if (legacy.exists() && legacy.canonicalFile != cacheDir.canonicalFile) {
-                legacy.deleteRecursively()
+        val activeCanonical = runCatching { cacheDir.canonicalFile }.getOrNull()
+        for (legacy in legacyCacheDirsToPurge) {
+            runCatching {
+                if (legacy.exists() && legacy.canonicalFile != activeCanonical) {
+                    legacy.deleteRecursively()
+                }
             }
         }
     }
@@ -68,14 +83,20 @@ class TabThumbnailDiskCache(
     internal fun fileForTab(tabId: String): File = File(cacheDir, "${safeKey(tabId)}$FILE_EXTENSION")
 
     /**
-     * Atomically writes [bitmap] as JPEG (quality 78) into `cacheDir/<safeKey>.jpg`.
+     * Atomically writes [bitmap] as lossy WebP (quality 88) into `cacheDir/<safeKey>.webp`.
      * Strictly no-op when [isPrivate] is `true`.
      */
+    @Suppress("DEPRECATION")
     fun save(tabId: String, bitmap: Bitmap, isPrivate: Boolean) {
         if (isPrivate) return
         if (bitmap.isRecycled) return
+        val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            Bitmap.CompressFormat.WEBP
+        }
         saveEncoded(tabId = tabId, isPrivate = false) { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+            bitmap.compress(format, WEBP_QUALITY, out)
         }
     }
 
@@ -126,7 +147,7 @@ class TabThumbnailDiskCache(
         if (!file.isFile || file.length() <= 0L) return null
         return try {
             val options = BitmapFactory.Options().apply {
-                inPreferredConfig = Bitmap.Config.RGB_565
+                inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             val decoded = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
             if (isEffectivelyBlankThumbnail(decoded)) {
@@ -253,9 +274,10 @@ class TabThumbnailDiskCache(
 
     companion object {
         internal const val LEGACY_DIR_NAME = "tab_thumbs"
-        internal const val DEFAULT_DIR_NAME = "tab_thumbs_v2"
-        private const val FILE_EXTENSION = ".jpg"
-        private const val JPEG_QUALITY = 78
+        internal const val LEGACY_V2_DIR_NAME = "tab_thumbs_v2"
+        internal const val DEFAULT_DIR_NAME = "tab_thumbs_v3"
+        private const val FILE_EXTENSION = ".webp"
+        private const val WEBP_QUALITY = 88
         private const val DEFAULT_RECENT_LOAD_LIMIT = 16
         private const val MAX_DIRECT_KEY_LENGTH = 64
         private const val HASH_BYTE_COUNT = 16

@@ -203,9 +203,9 @@ class CookieBannerRemoverScriptsTest {
         )
         assertFalse(WebViewSession.isFragmentOnlyChange("", "https://example.com/#a"))
 
-        // Memory caps reduced cleanly
+        // Memory caps & crisp tab preview ceiling
         assertEquals(1, HistoryFrameStore.DEFAULT_MAX_ENTRIES)
-        assertEquals(360, WebViewSnapshotHelper.THUMBNAIL_MAX_WIDTH_PX)
+        assertEquals(720, WebViewSnapshotHelper.THUMBNAIL_MAX_WIDTH_PX)
         assertEquals(360, WebViewSnapshotHelper.HISTORY_PREVIEW_MAX_WIDTH_PX)
     }
 }

@@ -218,10 +218,13 @@ class NetworkAutoReloadAndCoreLifecycleTest {
         vm.undoCloseTab()
         delay(200L)
 
-        val restored = vm.getSession(tabId) as? FakeEngineSession
+        val restoredTabId = vm.selectedTabId.value!!
+        assertTrue("Undo must mint a fresh tab ID", restoredTabId != tabId)
+        assertTrue("Original closed tab ID must stay tombstoned", tabId in vm.closedTabIds.value)
+        assertFalse("Restored tab ID must not be tombstoned", restoredTabId in vm.closedTabIds.value)
+        val restored = vm.getSession(restoredTabId) as? FakeEngineSession
         assertNotNull("Undone tab must remain alive and not killed by archive observer", restored)
         assertFalse(restored!!.disposed)
-        assertEquals(tabId, vm.selectedTabId.value)
     }
 
     @Test
@@ -369,10 +372,15 @@ class NetworkAutoReloadAndCoreLifecycleTest {
         assertEquals("Your Cart - Ugmonk", dbAfterNav.title)
         assertEquals("https://ugmonk.com/cart", dbAfterNav.url)
 
-        // Undo clears closedTabIds for Google and restores it cleanly
+        // Undo mints a fresh UUID for Google (keeping original googleId permanently tombstoned) and restores it cleanly
         vm.undoCloseTab()
-        assertFalse(googleId in vm.closedTabIds.value)
-        assertEquals(googleId, vm.selectedTabId.value)
+        val restoredGoogleId = vm.selectedTabId.value!!
+        assertTrue(restoredGoogleId != googleId)
+        assertTrue(googleId in vm.closedTabIds.value)
+        assertFalse(restoredGoogleId in vm.closedTabIds.value)
+        delay(120L)
+        val dbAfterUndo = database.tabMetadataDao().getAllActiveTabsOnce()
+        assertTrue(dbAfterUndo.any { it.id == restoredGoogleId && it.url == "https://www.google.com" })
     }
 
     @Test
@@ -385,7 +393,7 @@ class NetworkAutoReloadAndCoreLifecycleTest {
                 eraseColor(android.graphics.Color.rgb(38, 40, 44))
             }
             cache.save("tab-blank", blankDark, isPrivate = false)
-            val blankFile = java.io.File(cacheDir, "tab-blank.jpg")
+            val blankFile = java.io.File(cacheDir, "tab-blank.webp")
             assertTrue(blankFile.exists())
             assertNull("Uniform blank dark-grey thumbnail must be rejected on load", cache.load("tab-blank"))
             assertFalse("Rejected blank thumbnail should be deleted from disk", blankFile.exists())
@@ -405,6 +413,117 @@ class NetworkAutoReloadAndCoreLifecycleTest {
         } finally {
             cacheDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun externalLink_closeUndoRecloseLoop_neverResurrectsZombieTab() = runBlocking {
+        val vm = createVm()
+        // Pre-existing tab in Personal space
+        vm.openUrlInTab("https://www.science.org/stop-it", privateMode = false, forceNewTab = true)
+        val baseTabId = vm.selectedTabId.value!!
+        delay(120L)
+
+        // External link opens (like Discord -> Focal)
+        vm.openUrlInTab(
+            url = "https://www.espn.com/chess/story/game-4",
+            privateMode = false,
+            openInBackground = false,
+            forceNewTab = true,
+            skipOutgoingPreviewCapture = true,
+        )
+        var currentEspnId = vm.selectedTabId.value!!
+        delay(120L)
+        assertEquals(2, database.tabMetadataDao().getAllActiveTabsOnce().size)
+
+        vm.openTabSwitcher()
+        val seenClosedIds = mutableSetOf<String>()
+
+        // Repeat Close -> Undo -> Close 4 times: every close must permanently tombstone its ID
+        // and drop active count from 2 -> 1 without resurrecting a dark placeholder zombie.
+        repeat(4) { cycle ->
+            val beforeCloseTabs = database.tabMetadataDao().getAllActiveTabsOnce()
+                .filterNot { it.id in vm.closedTabIds.value }
+            assertEquals("Cycle $cycle: expected 2 live tabs before close", 2, beforeCloseTabs.size)
+
+            vm.closeTab(currentEspnId, beforeCloseTabs)
+            seenClosedIds += currentEspnId
+            assertTrue("Cycle $cycle: closed ID must enter closedTabIds", currentEspnId in vm.closedTabIds.value)
+            assertNull("Cycle $cycle: closed session must be disposed", vm.getSession(currentEspnId))
+            assertEquals("Cycle $cycle: selection must fall back to base tab", baseTabId, vm.selectedTabId.value)
+            assertNotNull("Cycle $cycle: Undo snackbar must populate", vm.lastClosedTab.value)
+
+            delay(120L)
+            val afterCloseDb = database.tabMetadataDao().getAllActiveTabsOnce()
+            assertEquals("Cycle $cycle: DB must contain only base tab after close", listOf(baseTabId), afterCloseDb.map { it.id })
+
+            if (cycle < 3) {
+                vm.undoCloseTab()
+                val restoredId = vm.selectedTabId.value!!
+                assertTrue("Cycle $cycle: restored tab must have brand-new ID", restoredId !in seenClosedIds)
+                assertTrue("Cycle $cycle: all prior closed IDs must remain tombstoned", vm.closedTabIds.value.containsAll(seenClosedIds))
+                currentEspnId = restoredId
+                delay(120L)
+            }
+        }
+
+        // Wait past the 500ms observeRegisteredSession debounce window -> zero resurrection
+        delay(650L)
+        val finalDb = database.tabMetadataDao().getAllActiveTabsOnce()
+        assertEquals(listOf(baseTabId), finalDb.map { it.id })
+        assertTrue(vm.closedTabIds.value.containsAll(seenClosedIds))
+    }
+
+    @Test
+    fun staleUndoSnackbar_expiresAfterOnTrimMemory_onForegroundResume_andOnExternalLinkOpen() = runBlocking {
+        val vm = createVm()
+        vm.openUrlInTab("https://www.orientwatchusa.com/products/bambino", privateMode = false, forceNewTab = true)
+        val tabId = vm.selectedTabId.value!!
+        delay(80L)
+
+        // 1. Close tab -> trim memory copies ClosedTabRecord without Bundle -> expiry still works on foreground resume
+        vm.closeTab(tabId, database.tabMetadataDao().getAllActiveTabsOnce())
+        val initialRecord = vm.lastClosedTab.value
+        assertNotNull(initialRecord)
+        assertNotNull(initialRecord!!.savedNavigationState)
+
+        vm.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        val trimmedRecord = vm.lastClosedTab.value
+        assertNotNull("Trim should keep metadata before expiry", trimmedRecord)
+        assertNull("Trim should strip heavy navigation Bundle", trimmedRecord!!.savedNavigationState)
+        assertEquals("Trim copy must preserve monotonic recordId", initialRecord.recordId, trimmedRecord.recordId)
+
+        // Simulate app staying in background past 4.5s timeout and returning to foreground
+        vm.onAppForegroundChanged(false)
+        fakeClockMs += 5_000L
+        vm.onAppForegroundChanged(true)
+        assertNull("Expired Undo snackbar must clear immediately on foreground resume", vm.lastClosedTab.value)
+
+        // 2. Opening a fresh external link immediately clears any active Undo snackbar
+        vm.openUrlInTab("https://www.orientwatchusa.com/products/v7", privateMode = false, forceNewTab = true)
+        val tab2Id = vm.selectedTabId.value!!
+        vm.closeTab(tab2Id, emptyList())
+        assertNotNull(vm.lastClosedTab.value)
+
+        vm.openUrlInTab("https://www.espn.com/chess", privateMode = false, openInBackground = false, forceNewTab = true)
+        assertNull("Opening a foreground external link must dismiss stale Undo snackbar", vm.lastClosedTab.value)
+    }
+
+    @Test
+    fun capturePreviewForTab_requests720pxAndOnlyAllowsHardwarePixelCopyWhenNoOverlayIsOpen() {
+        val vm = createVm()
+        vm.openUrlInTab("https://example.com", privateMode = false)
+        val tabId = vm.selectedTabId.value!!
+        val session = vm.getSession(tabId) as FakeEngineSession
+
+        // When overlaySheet == None, preferHardwarePixelCopy = true is forwarded at 720px
+        vm.setOverlaySheet(ActiveOverlaySheet.None)
+        vm.capturePreviewForTab(tabId, preferHardwarePixelCopy = true)
+        assertEquals(listOf(720 to true), session.previewCaptureCalls)
+
+        // When TabSwitcher is already open, Window PixelCopy is strictly blocked to prevent hall-of-mirrors
+        vm.showTabSwitcherSheet()
+        vm.capturePreviewForTab(tabId, preferHardwarePixelCopy = true)
+        assertEquals(listOf(720 to true, 720 to false), session.previewCaptureCalls)
     }
 
     private fun createVm(): BrowserSessionViewModel = BrowserSessionViewModel(
@@ -480,6 +599,16 @@ class NetworkAutoReloadAndCoreLifecycleTest {
         var lastLoadedUrl: String? = null
         val retryCalls = mutableListOf<Long?>()
         val mediaPlayCommands = mutableListOf<Boolean>()
+        val previewCaptureCalls = mutableListOf<Pair<Int, Boolean>>()
+
+        override fun capturePreviewBitmap(
+            maxWidthPx: Int,
+            preferHardwarePixelCopy: Boolean,
+            onResult: (android.graphics.Bitmap?) -> Unit,
+        ) {
+            previewCaptureCalls += maxWidthPx to preferHardwarePixelCopy
+            onResult(null)
+        }
 
         fun emitMedia(info: ActiveMediaSessionInfo?) {
             _state.value = _state.value.copy(activeMedia = info)

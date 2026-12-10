@@ -166,6 +166,7 @@ fun SearchSheet(
     onSelectSearchEngine: ((SearchEnginePreset) -> Unit)? = null,
     onOpenGlobalSettings: (() -> Unit)? = null,
     onPrefetchUrl: (String) -> Unit = {},
+    isNewTabMode: Boolean = false,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
@@ -314,7 +315,13 @@ fun SearchSheet(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.52f))
+                .background(
+                    if (isNewTabMode) {
+                        colors.canvasBackground
+                    } else {
+                        Color.Black.copy(alpha = 0.52f)
+                    },
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,

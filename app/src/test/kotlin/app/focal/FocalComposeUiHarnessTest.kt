@@ -2515,6 +2515,160 @@ class FocalComposeUiHarnessTest {
     }
 
     @Test
+    fun tabSwitcherSheet_undoRestoredTab_focusesRestoredCard_andAllowsImmediateReclose() {
+        val now = 1_763_400_000_000L
+        val spaces = persistentListOf(
+            SpaceEntity("personal", "Personal", "#F4725E", 0, now),
+            SpaceEntity("work", "Work", "#94A3B8", 1, now),
+        )
+        val initialTabs = listOf(
+            TabMetadataEntity(
+                id = "tab-espn-v1",
+                spaceId = "personal",
+                url = "https://www.espn.com/chess/story/game-4",
+                domain = "espn.com",
+                title = "Sindarov impresses in game 4 draw",
+                lastActiveEpochMs = now,
+                createdAtEpochMs = now - 5_000L,
+                blockedTrackersCount = 6,
+            ),
+            TabMetadataEntity(
+                id = "tab-science",
+                spaceId = "personal",
+                url = "https://www.science.org/stop-it",
+                domain = "science.org",
+                title = "Stop It. Just Stop It",
+                lastActiveEpochMs = now - 60_000L,
+                createdAtEpochMs = now - 120_000L,
+            ),
+        )
+
+        val closedIds = mutableListOf<String>()
+        var tappedTabId: String? = null
+        var restoreCounter = 0
+
+        composeRule.setContent {
+            var liveTabs by remember { mutableStateOf(initialTabs) }
+            var selectedId by remember { mutableStateOf<String?>("tab-espn-v1") }
+            var lastClosed by remember { mutableStateOf<TabMetadataEntity?>(null) }
+
+            FocalTheme(darkGlass = true) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(FocalTheme.colors.canvasBackground),
+                ) {
+                    TabSwitcherSheet(
+                        activeTabs = liveTabs.toImmutableList(),
+                        archivedTabs = persistentListOf(),
+                        selectedTabId = selectedId,
+                        spaces = spaces,
+                        activeSpaceId = "personal",
+                        tabCountBySpace = persistentMapOf("personal" to liveTabs.size),
+                        isPrivateAperture = false,
+                        nowEpochMs = now,
+                        onSelectTab = { tappedTabId = it },
+                        onCloseTab = { id ->
+                            closedIds += id
+                            val closing = liveTabs.firstOrNull { it.id == id }
+                            lastClosed = closing
+                            liveTabs = liveTabs.filterNot { it.id == id }
+                            if (selectedId == id) {
+                                selectedId = liveTabs.firstOrNull()?.id
+                            }
+                        },
+                        onRestoreArchivedTab = {},
+                        onNewSearch = {},
+                        onDone = {},
+                        lastClosedTabTitle = lastClosed?.title,
+                        onUndoCloseTab = {
+                            val rec = lastClosed
+                            if (rec != null) {
+                                restoreCounter += 1
+                                val freshId = "tab-espn-restored-$restoreCounter"
+                                val restored = rec.copy(
+                                    id = freshId,
+                                    lastActiveEpochMs = now + restoreCounter * 1_000L,
+                                )
+                                lastClosed = null
+                                liveTabs = listOf(restored) + liveTabs
+                                selectedId = freshId
+                            }
+                        },
+                        onDismissUndoCloseTab = { lastClosed = null },
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        // 1. Swipe up to close ESPN
+        composeRule.onNodeWithTag("front_tab_card").performTouchInput {
+            swipeUp(startY = height * 0.78f, endY = height * 0.08f, durationMillis = 120L)
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf("tab-espn-v1"), closedIds)
+
+        // 2. Tap Undo inside TabSwitcher -> restored ESPN card MUST become front_tab_card immediately
+        composeRule.onNodeWithText("Undo").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("front_tab_card").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            "Tapping Undo in TabSwitcher must immediately focus the restored tab card",
+            "tab-espn-restored-1",
+            tappedTabId,
+        )
+
+        // 3. Swipe up again on the restored card -> must close cleanly without snapping back as a zombie
+        tappedTabId = null
+        composeRule.onNodeWithTag("front_tab_card").performTouchInput {
+            swipeUp(startY = height * 0.78f, endY = height * 0.08f, durationMillis = 120L)
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf("tab-espn-v1", "tab-espn-restored-1"), closedIds)
+        composeRule.onNodeWithTag("front_tab_card").performClick()
+        composeRule.waitForIdle()
+        assertEquals("tab-science", tappedTabId)
+    }
+
+    @Test
+    fun searchSheet_newTabMode_usesOpaqueCanvasBackdropHidingUnderlyingArticle() {
+        composeRule.setContent {
+            FocalTheme(darkGlass = true) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(androidx.compose.ui.graphics.Color.White),
+                ) {
+                    SearchSheet(
+                        initialQuery = "",
+                        isPrivateAperture = false,
+                        isNewTabMode = true,
+                        onTogglePrivateAperture = {},
+                        onNavigateToUrl = { _, _ -> },
+                        onDismiss = {},
+                        animateEntrance = false,
+                        allowAutoFocus = false,
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        val bmp = composeRule.captureSnapshotBitmap("08_search_sheet_new_tab_opaque.png")
+        // Top region behind SearchSheet must be opaque dark canvasBackground, NOT translucent white article
+        val topPx = bmp.getPixel(bmp.width / 2, (bmp.height * 0.15f).toInt())
+        val luma = 0.299 * android.graphics.Color.red(topPx) +
+            0.587 * android.graphics.Color.green(topPx) +
+            0.114 * android.graphics.Color.blue(topPx)
+        assertTrue(
+            "Expected opaque dark canvas backdrop in New Tab SearchSheet (< 25 luma), got $luma",
+            luma < 25.0,
+        )
+    }
+
+    @Test
     @Config(sdk = [34], application = FocalApplication::class, qualifiers = "w412dp-h915dp-xxhdpi")
     fun mainActivity_coldLaunch_mountsCalmCanvasWithoutCrash() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

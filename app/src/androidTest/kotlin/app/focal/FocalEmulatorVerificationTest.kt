@@ -397,32 +397,36 @@ class FocalEmulatorVerificationTest {
         SystemClock.sleep(450L)
         captureEmulatorScreenshot("07b_emulator_yab_tab_switcher.png")
 
-        // Verify persisted tab preview in tab_thumbs_v2 captured clean WebView-only example.com
-        // pixels (never blank and never leaking Focal's TabSwitcherSheet overlay chrome).
+        // Verify persisted tab preview in tab_thumbs_v3 captured clean WebView example.com pixels
+        // (crisp WebP up to 720px wide, never blank, and never leaking TabSwitcherSheet chrome).
         // Note: example.com adapts to prefers-color-scheme: dark under Focal's dark theme, so
         // assert valid portrait dimensions, real rendered contrast, and absence of overlay chrome
         // rather than assuming a bright-white page background.
-        val thumbDir = File(app.cacheDir, "tab_thumbs_v2")
+        val thumbDir = File(app.cacheDir, "tab_thumbs_v3")
         val thumbDeadline = SystemClock.uptimeMillis() + 5_000L
         var thumbFile: File? = null
         while (thumbFile == null && SystemClock.uptimeMillis() < thumbDeadline) {
             thumbFile = thumbDir.listFiles()
-                ?.filter { it.isFile && it.name.endsWith(".jpg") && it.length() > 0L }
+                ?.filter { it.isFile && it.name.endsWith(".webp") && it.length() > 0L }
                 ?.maxByOrNull { it.lastModified() }
             if (thumbFile == null) SystemClock.sleep(100L)
         }
-        assertNotNull("Expected non-empty WebView thumbnail in tab_thumbs_v2 after opening Tab Switcher", thumbFile)
+        assertNotNull("Expected non-empty WebView WebP thumbnail in tab_thumbs_v3 after opening Tab Switcher", thumbFile)
         assertFalse(
-            "Legacy tab_thumbs directory should not exist after v2 migration",
+            "Legacy tab_thumbs directory should not exist after v3 migration",
             File(app.cacheDir, "tab_thumbs").exists(),
         )
+        assertFalse(
+            "Legacy tab_thumbs_v2 directory should not exist after v3 migration",
+            File(app.cacheDir, "tab_thumbs_v2").exists(),
+        )
         val previewBmp = android.graphics.BitmapFactory.decodeFile(thumbFile!!.absolutePath)
-        assertNotNull("Expected decodable preview JPEG", previewBmp)
+        assertNotNull("Expected decodable preview WebP", previewBmp)
         try {
             val bmp = previewBmp!!
             assertTrue(
-                "Expected portrait thumbnail with width in 180..360, got ${bmp.width}x${bmp.height}",
-                bmp.width in 180..360 && bmp.height > bmp.width,
+                "Expected crisp portrait thumbnail with width in 180..720, got ${bmp.width}x${bmp.height}",
+                bmp.width in 180..720 && bmp.height > bmp.width,
             )
             var minLuma = 1.0
             var maxLuma = 0.0

@@ -266,12 +266,25 @@ internal fun FocalOverlaySheetRouter(
                     ActiveOverlaySheet.None -> Unit
 
                     ActiveOverlaySheet.Search -> {
-                        val hasInstantTypedQuery = instantTypedSearchQuery.isNotEmpty()
-                        val prefillQuery = when {
-                            hasInstantTypedQuery -> instantTypedSearchQuery
+                        val liveHasInstantTypedQuery = instantTypedSearchQuery.isNotEmpty()
+                        val livePrefillQuery = when {
+                            liveHasInstantTypedQuery -> instantTypedSearchQuery
                             pendingNewTabInSearch || activeSession?.isPrivate != isPrivateAperture -> ""
                             else -> activeSessionState?.url?.takeIf { it != "about:blank" }.orEmpty()
                         }
+                        // Latch SearchSheet prefill & New Tab mode while active so dismissing Search
+                        // (which resets pendingNewTabInSearch = false) never flashes the underlying tab
+                        // URL or scrim during the 120ms exit fade animation.
+                        var latchedPrefillQuery by remember { mutableStateOf(livePrefillQuery) }
+                        var latchedHasInstantTypedQuery by remember { mutableStateOf(liveHasInstantTypedQuery) }
+                        var latchedIsNewTabMode by remember { mutableStateOf(pendingNewTabInSearch) }
+                        if (overlaySheet == ActiveOverlaySheet.Search) {
+                            latchedPrefillQuery = livePrefillQuery
+                            latchedHasInstantTypedQuery = liveHasInstantTypedQuery
+                            latchedIsNewTabMode = pendingNewTabInSearch
+                        }
+                        val hasInstantTypedQuery = latchedHasInstantTypedQuery
+                        val prefillQuery = latchedPrefillQuery
                         // Avoid a 200-row Room history scan on Frame 1 before the user starts typing
                         var historyReady by remember(isPrivateAperture, prefillQuery.isNotEmpty()) {
                             mutableStateOf(prefillQuery.isNotEmpty())
@@ -322,6 +335,7 @@ internal fun FocalOverlaySheetRouter(
                             animateEntrance = hasLeftInitialSearch,
                             selectInitialQuery = !hasInstantTypedQuery,
                             allowAutoFocus = allowSearchAutoFocus,
+                            isNewTabMode = latchedIsNewTabMode,
                             openTabs = if (isPrivateAperture) privateTabs else immutableAllActiveTabs,
                             bookmarks = immutableAllBookmarks,
                             historyEntries = immutableSearchHistory,

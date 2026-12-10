@@ -295,8 +295,20 @@ interface EngineSession {
 
     fun translatePageInPlace(targetLanguageCode: String? = null) {}
     fun restoreOriginalPageLanguage() {}
-    fun capturePreviewBitmap(maxWidthPx: Int = 540, onResult: (Bitmap?) -> Unit) {
+    fun capturePreviewBitmap(maxWidthPx: Int = 720, onResult: (Bitmap?) -> Unit) {
         onResult(null)
+    }
+
+    /**
+     * Captures a viewport preview bitmap, optionally preferring hardware GPU
+     * [android.view.PixelCopy] strictly when no overlay chrome obscures the WebView surface.
+     */
+    fun capturePreviewBitmap(
+        maxWidthPx: Int = 720,
+        preferHardwarePixelCopy: Boolean,
+        onResult: (Bitmap?) -> Unit,
+    ) {
+        capturePreviewBitmap(maxWidthPx = maxWidthPx, onResult = onResult)
     }
 
     /**

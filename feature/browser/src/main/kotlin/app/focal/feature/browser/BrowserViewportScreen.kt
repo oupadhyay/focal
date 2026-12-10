@@ -177,6 +177,7 @@ fun BrowserViewportScreen(
     onRetryFailedLoad: () -> Unit = {},
     onCancelAutoReload: () -> Unit = {},
     onErrorGoBack: () -> Unit = {},
+    hideViewportFloatingOverlays: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
@@ -424,6 +425,7 @@ fun BrowserViewportScreen(
             hasLoadedWebUrl &&
             !isOverlaySheetOpen &&
             !isInPictureInPictureMode &&
+            !hideViewportFloatingOverlays &&
             !sessionState.isElementZapperActive
         ) {
             FocalTheme(
@@ -441,7 +443,12 @@ fun BrowserViewportScreen(
         }
 
         // Layer 1.5: Element Zapper Active Floating Smoked Glass Banner (top-center)
-        if (sessionState.isElementZapperActive && !isOverlaySheetOpen && !isInPictureInPictureMode) {
+        if (
+            sessionState.isElementZapperActive &&
+            !isOverlaySheetOpen &&
+            !isInPictureInPictureMode &&
+            !hideViewportFloatingOverlays
+        ) {
             val zapperTint = rememberUpdatedState(colors.effectiveBarGlass)
             SmokedGlassBox(
                 shape = CircleShape,
@@ -571,11 +578,14 @@ fun BrowserViewportScreen(
                         }
 
                         if (
-                            activeMedia != null ||
+                            !hideViewportFloatingOverlays &&
                             (
-                                hasLoadedWebUrl &&
-                                (sessionState.isReaderEligible || showTranslatePill || !openInAppLabel.isNullOrBlank())
-                            )
+                                activeMedia != null ||
+                                    (
+                                        hasLoadedWebUrl &&
+                                            (sessionState.isReaderEligible || showTranslatePill || !openInAppLabel.isNullOrBlank())
+                                        )
+                                )
                         ) {
                             Row(
                                 modifier = Modifier

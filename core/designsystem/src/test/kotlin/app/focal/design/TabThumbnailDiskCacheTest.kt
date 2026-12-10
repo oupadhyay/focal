@@ -136,21 +136,27 @@ class TabThumbnailDiskCacheTest {
 
     @Test
     fun legacyCacheDir_isPurgedLazilyOnFirstAccessWhilePreservingNewCache() {
-        val legacyDir = File(tempFolder.root, TabThumbnailDiskCache.LEGACY_DIR_NAME).apply { mkdirs() }
-        val stalePoisonedThumb = File(legacyDir, "tab-old.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val legacyV1Dir = File(tempFolder.root, TabThumbnailDiskCache.LEGACY_DIR_NAME).apply { mkdirs() }
+        val stalePoisonedThumb = File(legacyV1Dir, "tab-old.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val legacyV2Dir = File(tempFolder.root, TabThumbnailDiskCache.LEGACY_V2_DIR_NAME).apply { mkdirs() }
+        val staleLowResThumb = File(legacyV2Dir, "tab-v2.jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
         val newDir = File(tempFolder.root, TabThumbnailDiskCache.DEFAULT_DIR_NAME)
 
         val cache = TabThumbnailDiskCache(
             cacheDir = newDir,
-            legacyCacheDirToPurge = legacyDir,
+            legacyCacheDirsToPurge = listOf(legacyV1Dir, legacyV2Dir),
         )
 
         // Constructor performs zero synchronous disk I/O
         assertTrue(stalePoisonedThumb.exists())
+        assertTrue(staleLowResThumb.exists())
 
-        // First IO operation purges legacy directory cleanly and writes to new v2 dir
+        // First IO operation purges both legacy directories cleanly and writes .webp into v3 dir
         assertTrue(cache.saveEncoded("tab-fresh", isPrivate = false) { it.write(byteArrayOf(9, 8, 7)); true })
-        assertFalse("Legacy tab_thumbs directory must be purged on upgrade", legacyDir.exists())
-        assertTrue(cache.fileForTab("tab-fresh").exists())
+        assertFalse("Legacy tab_thumbs directory must be purged on upgrade", legacyV1Dir.exists())
+        assertFalse("Legacy tab_thumbs_v2 directory must be purged on upgrade", legacyV2Dir.exists())
+        val freshFile = cache.fileForTab("tab-fresh")
+        assertTrue(freshFile.exists())
+        assertTrue("Expected .webp extension, got ${freshFile.name}", freshFile.name.endsWith(".webp"))
     }
 }

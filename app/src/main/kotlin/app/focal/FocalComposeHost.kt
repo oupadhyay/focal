@@ -2454,6 +2454,36 @@ private fun FocalRootCoordinator(
                                 .fillMaxHeight()
                                 .background(FocalTheme.colors.canvasBackground),
                         ) {
+                            var isCapturingCleanTabPreview by remember { mutableStateOf(false) }
+                            var tabSwitcherOpenJob by remember { mutableStateOf<Job?>(null) }
+                            DisposableEffect(Unit) {
+                                onDispose { tabSwitcherOpenJob?.cancel() }
+                            }
+                            val viewportUndoRecord = lastClosedTab?.takeIf {
+                                !isInPictureInPictureMode &&
+                                    !isCapturingCleanTabPreview &&
+                                    overlaySheet == ActiveOverlaySheet.None &&
+                                    it.isPrivate == isPrivateAperture
+                            }
+                            val deviceLangForPills = remember { Locale.getDefault().language.lowercase() }
+                            val hasViewportFloatingOverlays = (dockMediaState?.media != null) ||
+                                (activeSessionState?.activeMedia != null && !(mediaBridgeState != null && dockMediaState == null)) ||
+                                (activeSessionState?.isReaderEligible == true) ||
+                                (
+                                    !activeSessionState?.pageLanguageTag.isNullOrBlank() &&
+                                        activeSessionState?.pageLanguageTag?.substringBefore('-')?.lowercase()
+                                            .let { tag -> !tag.isNullOrBlank() && tag != "und" && tag != deviceLangForPills }
+                                    ) ||
+                                (
+                                    activeSessionState?.translationStatus?.phase != null &&
+                                        activeSessionState.translationStatus.phase != PageTranslationPhase.ORIGINAL
+                                    ) ||
+                                (!currentPageExternalApp?.pillLabel.isNullOrBlank()) ||
+                                (activeSessionState?.isElementZapperActive == true) ||
+                                isPullRefreshing ||
+                                (pullToRefreshProgressState.floatValue > 0.01f) ||
+                                (viewportUndoRecord != null)
+
                             if (shouldComposeViewport) {
                                 // Shared viewport GraphicsLayer for SmokedGlassBox live refraction across bars & modal sheets (P1-4)
                                 val viewportBackdropLayer = rememberGraphicsLayer()
@@ -2481,7 +2511,35 @@ private fun FocalRootCoordinator(
                                         sessionVm.openSearchSheet(forNewTab = false)
                                     },
                                     onOpenTabSwitcher = {
-                                        sessionVm.openTabSwitcher()
+                                        if (overlaySheet == ActiveOverlaySheet.None && tabSwitcherOpenJob?.isActive != true) {
+                                            val targetTabId = selectedTabId
+                                            sessionVm.prepareTabSwitcherOpening()
+                                            if (hasLoadedWebUrl && !hasActiveLoadError && targetTabId != null && !isFindInPageOpen) {
+                                                val needsOverlayHideFrame = hasViewportFloatingOverlays
+                                                tabSwitcherOpenJob = scope.launch {
+                                                    try {
+                                                        if (needsOverlayHideFrame) {
+                                                            isCapturingCleanTabPreview = true
+                                                            // Wait 2 vsync frames so Compose commits the clean unobstructed surface
+                                                            withFrameNanos { }
+                                                            withFrameNanos { }
+                                                        }
+                                                        sessionVm.capturePreviewForTabSuspend(
+                                                            tabId = targetTabId,
+                                                            preferHardwarePixelCopy = true,
+                                                            timeoutMs = 80L,
+                                                        )
+                                                    } finally {
+                                                        isCapturingCleanTabPreview = false
+                                                    }
+                                                    if (latestOverlaySheet == ActiveOverlaySheet.None) {
+                                                        sessionVm.showTabSwitcherSheet()
+                                                    }
+                                                }
+                                            } else {
+                                                sessionVm.showTabSwitcherSheet()
+                                            }
+                                        }
                                     },
                                     onCloseCurrentTab = {
                                         val closingId = selectedTabId
@@ -2592,15 +2650,11 @@ private fun FocalRootCoordinator(
                                     onRetryFailedLoad = { sessionVm.reloadActiveTab() },
                                     onCancelAutoReload = { sessionVm.cancelActiveAutoReload() },
                                     onErrorGoBack = { activeSession?.goBack() },
+                                    hideViewportFloatingOverlays = isCapturingCleanTabPreview,
                                 )
                             }
 
                             // Viewport-level Undo Close Tab pill (surfaces after Ctrl+W or bottom-bar close)
-                            val viewportUndoRecord = lastClosedTab?.takeIf {
-                                !isInPictureInPictureMode &&
-                                    overlaySheet == ActiveOverlaySheet.None &&
-                                    it.isPrivate == isPrivateAperture
-                            }
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = viewportUndoRecord != null,
                                 enter = fadeIn(tween(150)),

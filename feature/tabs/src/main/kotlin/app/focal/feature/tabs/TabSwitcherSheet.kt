@@ -579,6 +579,9 @@ fun TabSwitcherSheet(
                     var focusedTabId by remember(activeSpaceId, isPrivateAperture) {
                         mutableStateOf(deckTabs.getOrNull(initialIdx)?.id)
                     }
+                    var previousDeckTabIds by remember(activeSpaceId, isPrivateAperture) {
+                        mutableStateOf(deckTabIds)
+                    }
                     val swipeUpLiftAnim = remember(activeSpaceId, isPrivateAperture) {
                         Animatable(0f)
                     }
@@ -600,9 +603,11 @@ fun TabSwitcherSheet(
                         }
                     }
 
-                    // Keep focus anchored to the user's focused tab across reorders, settle smoothly after close,
-                    // and reset swipe-up lift state only AFTER the closed tab leaves deckTabs (zero snap-back flash).
-                    LaunchedEffect(deckTabIds) {
+                    // Keep focus anchored to the user's focused tab across reorders, immediately focus
+                    // newly restored/added tabs (e.g., Undo Close Tab or Restore Tidied Tab), settle
+                    // smoothly after close, and reset swipe-up lift state only AFTER the closed tab
+                    // leaves deckTabs (zero snap-back flash).
+                    LaunchedEffect(deckTabIds, selectedTabId) {
                         val currentSwipeTarget = swipeUpTargetTabIdState.value
                         if (currentSwipeTarget != null && currentSwipeTarget !in deckTabIds) {
                             interactionState.activeLiftAnimJob?.cancel()
@@ -614,15 +619,36 @@ fun TabSwitcherSheet(
                             }
                         }
 
+                        val prevIds = previousDeckTabIds
+                        val newlyAddedIds = if (prevIds == deckTabIds) {
+                            emptyList()
+                        } else {
+                            deckTabIds.filter { it !in prevIds }
+                        }
+                        previousDeckTabIds = deckTabIds
+
                         if (!interactionState.isGestureActive && deckTabIds.isNotEmpty()) {
                             val maxFocus = (deckTabIds.size - 1).coerceAtLeast(0).toFloat()
-                            val preservedIdx = focusedTabId?.let { id -> deckTabIds.indexOf(id) } ?: -1
-                            val targetFocus = if (preservedIdx >= 0) {
-                                preservedIdx.toFloat()
+                            val newlyAddedSelectedId = selectedTabId?.takeIf { it in newlyAddedIds }
+                            val restoredOrAddedTabId = when {
+                                newlyAddedSelectedId != null -> newlyAddedSelectedId
+                                newlyAddedIds.size == 1 -> newlyAddedIds.single()
+                                else -> null
+                            }
+                            val targetFocus = if (restoredOrAddedTabId != null) {
+                                focusedTabId = restoredOrAddedTabId
+                                deckTabIds.indexOf(restoredOrAddedTabId)
+                                    .coerceIn(0, deckTabIds.lastIndex)
+                                    .toFloat()
                             } else {
-                                val clampedIdx = focusAnim.value.roundToInt().coerceIn(0, deckTabIds.lastIndex)
-                                focusedTabId = deckTabIds[clampedIdx]
-                                clampedIdx.toFloat().coerceIn(0f, maxFocus)
+                                val preservedIdx = focusedTabId?.let { id -> deckTabIds.indexOf(id) } ?: -1
+                                if (preservedIdx >= 0) {
+                                    preservedIdx.toFloat()
+                                } else {
+                                    val clampedIdx = focusAnim.value.roundToInt().coerceIn(0, deckTabIds.lastIndex)
+                                    focusedTabId = deckTabIds[clampedIdx]
+                                    clampedIdx.toFloat().coerceIn(0f, maxFocus)
+                                }
                             }
                             if ((targetFocus - focusAnim.value).absoluteValue > 0.01f) {
                                 interactionState.activeDeckAnimJob?.cancel()
@@ -1034,9 +1060,12 @@ fun TabSwitcherSheet(
                                                     interactionState.activeLiftAnimJob?.cancel()
                                                     dispatchCloseOnce()
                                                     if (swipeUpTargetTabIdState.value == closingId) {
-                                                        swipeUpTargetTabIdState.value = null
-                                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                                            swipeUpLiftAnim.snapTo(0f)
+                                                        interactionState.activeLiftAnimJob = scope.launch {
+                                                            delay(220L)
+                                                            if (swipeUpTargetTabIdState.value == closingId) {
+                                                                swipeUpTargetTabIdState.value = null
+                                                                swipeUpLiftAnim.snapTo(0f)
+                                                            }
                                                         }
                                                     }
                                                 }

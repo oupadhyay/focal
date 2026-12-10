@@ -119,11 +119,14 @@ class FocalWaveNextTest {
         )
         assertEquals(1, originalSession.saveNavStateCalls)
 
-        // Undo restores the saved Bundle directly without calling loadUrl() a second time
+        // Undo restores the saved Bundle into a fresh tab ID without calling loadUrl() a second time
         engine.nextSessionRestoreResult = true
         vm.undoCloseTab()
-        val restoredSession = vm.getSession(tabId) as WaveTestSession
-        assertEquals(tabId, vm.selectedTabId.value)
+        val restoredTabId = vm.selectedTabId.value!!
+        assertTrue("Undo must mint a fresh UUID so closed tab IDs stay permanently tombstoned", restoredTabId != tabId)
+        assertTrue("Closed tab ID must remain tombstoned after Undo", tabId in vm.closedTabIds.value)
+        assertFalse("Fresh restored tab ID must not be in closedTabIds", restoredTabId in vm.closedTabIds.value)
+        val restoredSession = vm.getSession(restoredTabId) as WaveTestSession
         assertNull(vm.lastClosedTab.value)
         assertEquals(1, restoredSession.restoreNavStateCalls)
         assertEquals(
@@ -137,10 +140,13 @@ class FocalWaveNextTest {
 
         // If restoreNavigationState returns false (e.g. corrupt/expired bundle), fall back to loadUrl()
         restoredSession.savedBundleToReturn = Bundle().apply { putString("history_stack", "stale") }
-        vm.closeTab(tabId, activeSpaceTabs = emptyList())
+        vm.closeTab(restoredTabId, activeSpaceTabs = emptyList())
+        assertTrue(restoredTabId in vm.closedTabIds.value)
         engine.nextSessionRestoreResult = false
         vm.undoCloseTab()
-        val fallbackSession = vm.getSession(tabId) as WaveTestSession
+        val fallbackTabId = vm.selectedTabId.value!!
+        assertTrue(fallbackTabId != restoredTabId)
+        val fallbackSession = vm.getSession(fallbackTabId) as WaveTestSession
         assertEquals(1, fallbackSession.restoreNavStateCalls)
         assertEquals(listOf("https://developer.android.com/guide"), fallbackSession.loadedUrls)
         delay(80L)

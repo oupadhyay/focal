@@ -32,7 +32,10 @@ import app.focal.feature.reader.UpdateBannerState
 import app.focal.sync.PairingConfirmationPreview
 import app.focal.sync.SyncRelaySessionManager
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.PersistentSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -51,11 +54,18 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+
+private val closedTabRecordSeq = AtomicLong(0L)
+private fun nextClosedTabRecordId(): Long = closedTabRecordSeq.incrementAndGet()
 
 @Immutable
 sealed interface ActiveOverlaySheet {
@@ -77,6 +87,7 @@ data class ClosedTabRecord(
     val meta: TabMetadataEntity,
     val isPrivate: Boolean,
     val savedNavigationState: Bundle? = null,
+    val recordId: Long = nextClosedTabRecordId(),
 )
 
 @Immutable
@@ -209,8 +220,8 @@ class BrowserSessionViewModel private constructor(
     private val _privateTabs = MutableStateFlow<ImmutableList<TabMetadataEntity>>(persistentListOf())
     val privateTabs: StateFlow<ImmutableList<TabMetadataEntity>> = _privateTabs.asStateFlow()
 
-    private val _closedTabIds = MutableStateFlow<Set<String>>(emptySet())
-    val closedTabIds: StateFlow<Set<String>> = _closedTabIds.asStateFlow()
+    private val _closedTabIds = MutableStateFlow<PersistentSet<String>>(persistentSetOf())
+    val closedTabIds: StateFlow<ImmutableSet<String>> = _closedTabIds.asStateFlow()
 
     private val _selectedTabId = MutableStateFlow<String?>(null)
     val selectedTabId: StateFlow<String?> = _selectedTabId.asStateFlow()
@@ -246,6 +257,9 @@ class BrowserSessionViewModel private constructor(
     private val _lastClosedTab = MutableStateFlow<ClosedTabRecord?>(null)
     val lastClosedTab: StateFlow<ClosedTabRecord?> = _lastClosedTab.asStateFlow()
     private var lastClosedTabDismissJob: Job? = null
+
+    @Volatile
+    private var lastClosedTabExpiresAtMs: Long = 0L
 
     private val updaterCoordinator = BrowserUpdaterCoordinator(
         scope = viewModelScope,
@@ -399,12 +413,9 @@ class BrowserSessionViewModel private constructor(
 
     private fun markTabClosed(tabId: String) {
         closedTabIdSet.add(tabId)
-        _closedTabIds.update { if (tabId in it) it else it + tabId }
-    }
-
-    private fun clearTabClosed(tabId: String) {
-        closedTabIdSet.remove(tabId)
-        _closedTabIds.update { if (tabId in it) it - tabId else it }
+        _closedTabIds.update { current ->
+            if (tabId in current) current else current.add(tabId)
+        }
     }
 
     private fun hydrateDiskCachedThumbnailsIfNeeded() {
@@ -567,15 +578,22 @@ class BrowserSessionViewModel private constructor(
         FocalMediaBridge.onApertureChanged(enabled)
     }
 
-    fun openTabSwitcher() {
+    fun prepareTabSwitcherOpening() {
         previewEvictionJob?.cancel()
         previewEvictionJob = null
         hydrateDiskCachedThumbnailsIfNeeded()
-        val currentSelId = _selectedTabId.value
-        getSession(currentSelId)?.setElementZapperActive(false)
-        capturePreviewForTab(currentSelId)
+        getSession(_selectedTabId.value)?.setElementZapperActive(false)
+    }
+
+    fun showTabSwitcherSheet() {
         _pendingNewTabInSearch.value = false
         updateOverlaySheet(ActiveOverlaySheet.TabSwitcher)
+    }
+
+    fun openTabSwitcher() {
+        prepareTabSwitcherOpening()
+        capturePreviewForTab(_selectedTabId.value, preferHardwarePixelCopy = false)
+        showTabSwitcherSheet()
     }
 
     /**
@@ -588,9 +606,14 @@ class BrowserSessionViewModel private constructor(
         if (!inForeground) {
             cancelAllAutoReloadJobs()
             connectivityObserver?.stopObserving()
-            capturePreviewForTabIfStale(_selectedTabId.value, minIntervalMs = 5_000L)
+            if (_overlaySheet.value == ActiveOverlaySheet.None) {
+                capturePreviewForTabIfStale(_selectedTabId.value, minIntervalMs = 5_000L)
+            }
         } else {
             connectivityObserver?.startObserving()
+            if (_lastClosedTab.value != null && monotonicClockMs() >= lastClosedTabExpiresAtMs) {
+                dismissUndoCloseTab()
+            }
         }
         syncForegroundSession(activeTabId = if (inForeground) _selectedTabId.value else null)
         if (inForeground) {
@@ -722,9 +745,12 @@ class BrowserSessionViewModel private constructor(
         val now = System.currentTimeMillis()
         val currentSpace = _activeSpaceId.value
         val currentSelId = _selectedTabId.value
-        if (!openInBackground && currentSelId != null) {
-            getSession(currentSelId)?.setElementZapperActive(false)
-            capturePreviewForTab(currentSelId)
+        if (!openInBackground) {
+            dismissUndoCloseTab()
+            if (currentSelId != null) {
+                getSession(currentSelId)?.setElementZapperActive(false)
+                capturePreviewForTab(currentSelId)
+            }
         }
 
         val tabId = UUID.randomUUID().toString()
@@ -737,7 +763,6 @@ class BrowserSessionViewModel private constructor(
             .coerceAtMost(Int.MAX_VALUE.toLong())
             .toInt()
 
-        clearTabClosed(tabId)
         session.setGlobalPrivacyControl(globalPrivacyControlEnabled)
         session.setDeAmpEnabled(deAmpEnabled)
         session.setPasskeysEnabled(passkeysEnabled)
@@ -913,13 +938,30 @@ class BrowserSessionViewModel private constructor(
         capturePreviewForTab(tabId)
     }
 
-    fun capturePreviewForTab(tabId: String?) {
-        if (tabId.isNullOrBlank()) return
-        val session = getSession(tabId) ?: return
+    fun capturePreviewForTab(
+        tabId: String?,
+        preferHardwarePixelCopy: Boolean = false,
+        onComplete: (() -> Unit)? = null,
+    ) {
+        if (tabId.isNullOrBlank()) {
+            onComplete?.invoke()
+            return
+        }
+        val session = getSession(tabId)
         // Never overwrite valid tab thumbnails with a network error screen
-        if (session.state.value.loadError != null) return
+        if (session == null || session.state.value.loadError != null) {
+            onComplete?.invoke()
+            return
+        }
+        // Strict zero-hall-of-mirrors guard: Window PixelCopy is ONLY allowed when zero Compose
+        // overlay sheets cover the WebView viewport.
+        val allowHardwarePixelCopy = preferHardwarePixelCopy &&
+            _overlaySheet.value == ActiveOverlaySheet.None
         lastPreviewCapturedAtMs[tabId] = monotonicClockMs()
-        session.capturePreviewBitmap(maxWidthPx = 540) { bmp ->
+        session.capturePreviewBitmap(
+            maxWidthPx = TAB_PREVIEW_MAX_WIDTH_PX,
+            preferHardwarePixelCopy = allowHardwarePixelCopy,
+        ) { bmp ->
             if (bmp != null) {
                 putPreviewBitmap(tabId, bmp)
                 if (!session.isPrivate) {
@@ -927,6 +969,29 @@ class BrowserSessionViewModel private constructor(
                         viewModelScope.launch(Dispatchers.IO) {
                             cache.save(tabId = tabId, bitmap = bmp, isPrivate = false)
                         }
+                    }
+                }
+            }
+            onComplete?.invoke()
+        }
+    }
+
+    suspend fun capturePreviewForTabSuspend(
+        tabId: String?,
+        preferHardwarePixelCopy: Boolean = false,
+        timeoutMs: Long = 80L,
+    ) {
+        if (tabId.isNullOrBlank()) return
+        val session = getSession(tabId) ?: return
+        if (session.state.value.loadError != null) return
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                capturePreviewForTab(
+                    tabId = tabId,
+                    preferHardwarePixelCopy = preferHardwarePixelCopy,
+                ) {
+                    if (cont.isActive) {
+                        cont.resume(Unit)
                     }
                 }
             }
@@ -1166,7 +1231,6 @@ class BrowserSessionViewModel private constructor(
     /** Restores a single tidied tab back into its Space with a fresh 24-hour activity timestamp. */
     fun restoreArchivedTab(tabId: String) {
         if (tabId.isBlank()) return
-        clearTabClosed(tabId)
         val now = System.currentTimeMillis()
         viewModelScope.launch(tabDbDispatcher) {
             tabDbMutex.withLock {
@@ -1290,9 +1354,14 @@ class BrowserSessionViewModel private constructor(
         val currentSelId = _selectedTabId.value
         val currentSelSession = getSession(currentSelId)
 
+        if (!openInBackground) {
+            dismissUndoCloseTab()
+        }
+
         val reuseCurrentTab = !openInBackground &&
             !forceNewTab &&
             currentSelId != null &&
+            !closedTabIdSet.contains(currentSelId) &&
             currentSelSession != null &&
             currentSelSession.isPrivate == privateMode
 
@@ -1309,7 +1378,6 @@ class BrowserSessionViewModel private constructor(
             UUID.randomUUID().toString()
         }
 
-        clearTabClosed(tabId)
         autoReloadJobs.remove(tabId)?.cancel()
         autoReloadPolicy.onLoadSucceeded(tabId)
 
@@ -1653,10 +1721,13 @@ class BrowserSessionViewModel private constructor(
 
     private fun setLastClosedTabWithExpiry(record: ClosedTabRecord) {
         lastClosedTabDismissJob?.cancel()
+        val targetRecordId = record.recordId
+        lastClosedTabExpiresAtMs = monotonicClockMs() + UNDO_CLOSE_TAB_TIMEOUT_MS
         _lastClosedTab.value = record
         lastClosedTabDismissJob = viewModelScope.launch {
             delay(UNDO_CLOSE_TAB_TIMEOUT_MS)
-            if (_lastClosedTab.value === record) {
+            if (_lastClosedTab.value?.recordId == targetRecordId) {
+                lastClosedTabExpiresAtMs = 0L
                 _lastClosedTab.value = null
             }
         }
@@ -1665,64 +1736,69 @@ class BrowserSessionViewModel private constructor(
     fun undoCloseTab() {
         val record = _lastClosedTab.value ?: return
         lastClosedTabDismissJob?.cancel()
+        lastClosedTabExpiresAtMs = 0L
         _lastClosedTab.value = null
         val meta = record.meta
         val now = System.currentTimeMillis()
-        clearTabClosed(meta.id)
+        // Mint a fresh UUID on restore so closedTabIdSet / _closedTabIds remain strictly monotonic
+        // tombstones that can never collide with in-flight Room deletes, thumbnail cache deletes,
+        // or TabSwitcherSheet swipe-close animation keys.
+        val restoredTabId = UUID.randomUUID().toString()
+        val restoredMeta = meta.copy(
+            id = restoredTabId,
+            lastActiveEpochMs = now,
+            isArchived = false,
+            archivedAtEpochMs = null,
+        )
         val session = getOrCreateRegisteredSession(
-            tabId = meta.id,
+            tabId = restoredTabId,
             isPrivate = record.isPrivate,
-            spaceId = meta.spaceId,
-            createdAtEpochMs = meta.createdAtEpochMs,
-            initialSavedUrl = meta.url,
-            initialSavedTitle = meta.title,
-            initialBlockedTrackersCount = meta.blockedTrackersCount,
+            spaceId = restoredMeta.spaceId,
+            createdAtEpochMs = restoredMeta.createdAtEpochMs,
+            initialSavedUrl = restoredMeta.url,
+            initialSavedTitle = restoredMeta.title,
+            initialBlockedTrackersCount = restoredMeta.blockedTrackersCount,
         )
         val restoredHistory = record.savedNavigationState?.let { savedBundle ->
             runCatching { session.restoreNavigationState(savedBundle) }.getOrDefault(false)
         } ?: false
         if (!restoredHistory) {
-            session.loadUrl(meta.url)
+            session.loadUrl(restoredMeta.url)
         }
 
         if (record.isPrivate) {
             upsertPrivateTabInMemory(
-                tabId = meta.id,
-                spaceId = meta.spaceId,
-                url = meta.url,
-                domain = meta.domain,
-                title = meta.title,
+                tabId = restoredTabId,
+                spaceId = restoredMeta.spaceId,
+                url = restoredMeta.url,
+                domain = restoredMeta.domain,
+                title = restoredMeta.title,
                 nowEpochMs = now,
-                hasUnsentFormDraft = meta.hasUnsentFormDraft,
-                blockedTrackersCount = meta.blockedTrackersCount,
+                hasUnsentFormDraft = restoredMeta.hasUnsentFormDraft,
+                blockedTrackersCount = restoredMeta.blockedTrackersCount,
             )
             updatePrivateApertureState(true)
         } else {
-            persistedNonPrivateTabIds.add(meta.id)
-            _activeSpaceId.value = meta.spaceId
+            persistedNonPrivateTabIds.add(restoredTabId)
+            _activeSpaceId.value = restoredMeta.spaceId
             updatePrivateApertureState(false)
             viewModelScope.launch(tabDbDispatcher) {
                 tabDbMutex.withLock {
-                    if (closedTabIdSet.contains(meta.id)) return@withLock
-                    database.tabMetadataDao().upsertTab(
-                        meta.copy(
-                            lastActiveEpochMs = now,
-                            isArchived = false,
-                            archivedAtEpochMs = null,
-                        ),
-                    )
+                    if (closedTabIdSet.contains(restoredTabId)) return@withLock
+                    database.tabMetadataDao().upsertTab(restoredMeta)
                 }
             }
         }
-        _selectedTabId.value = meta.id
-        FocalMediaBridge.onSelectedTabChanged(meta.id)
-        syncForegroundSession(meta.id)
-        hibernateExcessBackgroundSessions(keepTabId = meta.id)
+        _selectedTabId.value = restoredTabId
+        FocalMediaBridge.onSelectedTabChanged(restoredTabId)
+        syncForegroundSession(restoredTabId)
+        hibernateExcessBackgroundSessions(keepTabId = restoredTabId)
         refreshActiveAutoReloadUiState()
     }
 
     fun dismissUndoCloseTab() {
         lastClosedTabDismissJob?.cancel()
+        lastClosedTabExpiresAtMs = 0L
         _lastClosedTab.value = null
     }
 
@@ -1791,6 +1867,7 @@ class BrowserSessionViewModel private constructor(
      */
     fun clearBrowsingData(context: Context) {
         lastClosedTabDismissJob?.cancel()
+        lastClosedTabExpiresAtMs = 0L
         _lastClosedTab.value = null
         previewEvictionJob?.cancel()
         previewEvictionJob = null
@@ -1856,6 +1933,7 @@ class BrowserSessionViewModel private constructor(
     fun closeAllPrivateTabs(fallbackRegularTabs: List<TabMetadataEntity>) {
         if (_lastClosedTab.value?.isPrivate == true) {
             lastClosedTabDismissJob?.cancel()
+            lastClosedTabExpiresAtMs = 0L
             _lastClosedTab.value = null
         }
         val privateSessionIds = synchronized(sessionLock) {
@@ -2348,6 +2426,7 @@ class BrowserSessionViewModel private constructor(
         }
         cancelAllAutoReloadJobs()
         lastClosedTabDismissJob?.cancel()
+        lastClosedTabExpiresAtMs = 0L
         _lastClosedTab.value = null
         previewEvictionJob?.cancel()
         previewEvictionJob = null
@@ -2390,6 +2469,7 @@ class BrowserSessionViewModel private constructor(
     }
 
     companion object {
+        private const val TAB_PREVIEW_MAX_WIDTH_PX = 720
         private const val MAX_CACHED_TAB_PREVIEWS = 6
         private const val MAX_LIVE_WEBVIEW_SESSIONS = 2
         private const val MAX_HIBERNATED_STATES = 10

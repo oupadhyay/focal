@@ -9,15 +9,24 @@ class WebViewSnapshotHelperTest {
 
     @Test
     fun computeThumbnailDimensions_scalesPortraitViewportToRequestedMaxWidth() {
-        val dims = WebViewSnapshotHelper.computeThumbnailDimensions(
+        val mid = WebViewSnapshotHelper.computeThumbnailDimensions(
             viewWidthPx = 1080,
             viewHeightPx = 2160,
             maxWidthPx = 540,
         )
-        assertNotNull(dims)
-        // Clamped to THUMBNAIL_MAX_WIDTH_PX (360px) while preserving exact 1:2 portrait aspect ratio
-        assertEquals(WebViewSnapshotHelper.THUMBNAIL_MAX_WIDTH_PX, dims!!.widthPx)
-        assertEquals(WebViewSnapshotHelper.THUMBNAIL_MAX_WIDTH_PX * 2, dims.heightPx)
+        assertNotNull(mid)
+        assertEquals(540, mid!!.widthPx)
+        assertEquals(1080, mid.heightPx)
+
+        val capped = WebViewSnapshotHelper.computeThumbnailDimensions(
+            viewWidthPx = 1080,
+            viewHeightPx = 2160,
+            maxWidthPx = 1080,
+        )
+        assertNotNull(capped)
+        // Clamped to THUMBNAIL_MAX_WIDTH_PX (720px) while preserving exact 1:2 portrait aspect ratio
+        assertEquals(WebViewSnapshotHelper.THUMBNAIL_MAX_WIDTH_PX, capped!!.widthPx)
+        assertEquals(WebViewSnapshotHelper.THUMBNAIL_MAX_WIDTH_PX * 2, capped.heightPx)
     }
 
     @Test

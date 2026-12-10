@@ -2316,6 +2316,18 @@ class WebViewSession internal constructor(
     }
 
     override fun capturePreviewBitmap(maxWidthPx: Int, onResult: (Bitmap?) -> Unit) {
+        capturePreviewBitmap(
+            maxWidthPx = maxWidthPx,
+            preferHardwarePixelCopy = false,
+            onResult = onResult,
+        )
+    }
+
+    override fun capturePreviewBitmap(
+        maxWidthPx: Int,
+        preferHardwarePixelCopy: Boolean,
+        onResult: (Bitmap?) -> Unit,
+    ) {
         if (disposed.get()) {
             onResult(null)
             return
@@ -2324,6 +2336,8 @@ class WebViewSession internal constructor(
             WebViewSnapshotHelper.captureViewportThumbnailAsync(
                 webView = webView,
                 maxWidthPx = maxWidthPx.coerceAtMost(WebViewSnapshotHelper.THUMBNAIL_MAX_WIDTH_PX),
+                preferHardwarePixelCopy = preferHardwarePixelCopy,
+                config = Bitmap.Config.ARGB_8888,
                 scope = sessionScope,
                 canCapture = ::isSnapshotCaptureEligible,
                 isAlive = { !disposed.get() },
@@ -2389,6 +2403,8 @@ class WebViewSession internal constructor(
         WebViewSnapshotHelper.captureViewportThumbnailAsync(
             webView = webView,
             maxWidthPx = HISTORY_PREVIEW_MAX_WIDTH_PX,
+            preferHardwarePixelCopy = false,
+            config = Bitmap.Config.RGB_565,
             scope = sessionScope,
             canCapture = { !disposed.get() },
             isAlive = { !disposed.get() },
