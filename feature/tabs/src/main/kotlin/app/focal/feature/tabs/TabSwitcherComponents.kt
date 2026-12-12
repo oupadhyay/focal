@@ -557,6 +557,7 @@ internal fun TabDeckCard(
     tab: TabMetadataEntity,
     pageIndex: Int,
     isFrontCard: Boolean,
+    isPromotedNextCard: Boolean = false,
     isSelectedTab: Boolean,
     isPrivateAperture: Boolean,
     autoTidyEnabled: Boolean = true,
@@ -567,6 +568,7 @@ internal fun TabDeckCard(
     effectiveNowEpochMs: Long,
     dismissThresholdPx: Float,
     focusProvider: () -> Float,
+    effectiveDepthProvider: (Int) -> Float = { idx -> focusProvider() - idx },
     swipeUpLiftProvider: (String) -> Float,
     onTapCard: () -> Unit,
     onCloseTab: () -> Unit,
@@ -589,7 +591,7 @@ internal fun TabDeckCard(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer {
-                val depth = focusProvider() - pageIndex
+                val depth = effectiveDepthProvider(pageIndex)
                 val visuals = TabDeckPhysics.computeCardVisuals(
                     depth = depth,
                     cardWidthPx = size.width,
@@ -647,25 +649,25 @@ internal fun TabDeckCard(
                 modifier = Modifier
                     .weight(1f)
                     .graphicsLayer {
-                        alpha = TabDeckPhysics.titleAlphaForDepth(focusProvider() - pageIndex)
+                        alpha = TabDeckPhysics.titleAlphaForDepth(effectiveDepthProvider(pageIndex))
                     },
             )
 
-            if (isFrontCard) {
+            if (isFrontCard || isPromotedNextCard) {
                 Box(
                     modifier = Modifier
                         .size(24.dp)
                         .graphicsLayer {
-                            alpha = TabDeckPhysics.titleAlphaForDepth(focusProvider() - pageIndex)
+                            alpha = TabDeckPhysics.titleAlphaForDepth(effectiveDepthProvider(pageIndex))
                         }
                         .clip(CircleShape)
                         .background(colors.surfacePillSubtle)
-                        .clickable(onClick = onCloseTab),
+                        .clickable(enabled = isFrontCard, onClick = onCloseTab),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = FocalGlyphs.Close,
-                        contentDescription = "Close tab",
+                        contentDescription = if (isFrontCard) "Close tab" else null,
                         tint = colors.inkSecondary,
                         modifier = Modifier.size(12.dp),
                     )
@@ -700,7 +702,7 @@ internal fun TabDeckCard(
                 .drawWithContent {
                     drawContent()
                     val veilAlpha = TabDeckPhysics.computeCardVisuals(
-                        depth = focusProvider() - pageIndex,
+                        depth = effectiveDepthProvider(pageIndex),
                         cardWidthPx = size.width,
                         density = density,
                     ).veilAlpha

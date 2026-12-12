@@ -224,19 +224,36 @@ internal fun FocalOverlaySheetRouter(
                 targetState = overlaySheet,
                 contentKey = { sheet ->
                     when (sheet) {
+                        ActiveOverlaySheet.None -> "none"
+                        ActiveOverlaySheet.Search -> "search"
+                        ActiveOverlaySheet.Bookmarks -> "bookmarks"
+                        ActiveOverlaySheet.TabSwitcher -> "tab_switcher"
+                        ActiveOverlaySheet.PageMenu -> "page_menu"
+                        ActiveOverlaySheet.History -> "history"
+                        ActiveOverlaySheet.Downloads -> "downloads"
+                        ActiveOverlaySheet.GlobalSettings -> "global_settings"
+                        ActiveOverlaySheet.PinchSummary -> "pinch_summary"
                         is ActiveOverlaySheet.Reader -> "reader:${sheet.document.url}"
                         is ActiveOverlaySheet.LinkPeek -> "link:${sheet.rawUrl}:${sheet.imageUrl.orEmpty()}"
-                        else -> sheet::class.simpleName.orEmpty()
                     }
                 },
                 transitionSpec = {
-                    val enteringFullScreen = targetState == ActiveOverlaySheet.TabSwitcher ||
-                        targetState is ActiveOverlaySheet.Reader
-                    val exitingFullScreen = initialState == ActiveOverlaySheet.TabSwitcher ||
-                        initialState is ActiveOverlaySheet.Reader
+                    val enteringTabSwitcher = targetState == ActiveOverlaySheet.TabSwitcher
+                    val exitingTabSwitcher = initialState == ActiveOverlaySheet.TabSwitcher
+                    val enteringReader = targetState is ActiveOverlaySheet.Reader
+                    val exitingReader = initialState is ActiveOverlaySheet.Reader
                     val enter = when {
                         targetState == ActiveOverlaySheet.None -> fadeIn(animationSpec = tween(1))
-                        enteringFullScreen && initialState == ActiveOverlaySheet.None -> {
+                        enteringTabSwitcher && initialState == ActiveOverlaySheet.None -> {
+                            // Fast opaque opacity ramp avoids translucent double-exposure over live WebView
+                            fadeIn(
+                                animationSpec = tween(55, easing = FastOutSlowInEasing),
+                            ) + scaleIn(
+                                initialScale = 0.965f,
+                                animationSpec = FocalMotion.spacesSheetSpring(),
+                            )
+                        }
+                        enteringReader && initialState == ActiveOverlaySheet.None -> {
                             fadeIn(
                                 animationSpec = tween(165, easing = FastOutSlowInEasing),
                             ) + scaleIn(
@@ -248,7 +265,15 @@ internal fun FocalOverlaySheetRouter(
                     }
                     val exit = when {
                         initialState == ActiveOverlaySheet.None -> fadeOut(animationSpec = tween(1))
-                        exitingFullScreen && targetState == ActiveOverlaySheet.None -> {
+                        exitingTabSwitcher && targetState == ActiveOverlaySheet.None -> {
+                            fadeOut(
+                                animationSpec = tween(75, easing = FastOutSlowInEasing),
+                            ) + scaleOut(
+                                targetScale = 1.015f,
+                                animationSpec = tween(75, easing = FastOutSlowInEasing),
+                            )
+                        }
+                        exitingReader && targetState == ActiveOverlaySheet.None -> {
                             fadeOut(
                                 animationSpec = tween(130, easing = FastOutSlowInEasing),
                             ) + scaleOut(
@@ -426,11 +451,35 @@ internal fun FocalOverlaySheetRouter(
                     }
 
                     ActiveOverlaySheet.TabSwitcher -> {
-                        // Collect tabPreviews strictly inside TabSwitcher so thumbnail captures never recompose root (Perf P1-10)
+                        // Collect TabSwitcher reactive state directly inside this scope (alongside tabPreviews)
+                        // so closing, undoing, or switching spaces updates deck cards & Space badges immediately
+                        // without depending on outer multi-hop lambda captures across AnimatedContent.
                         val tabPreviews by sessionVm.tabPreviews.collectAsStateWithLifecycle()
                         val immutableTabPreviews = remember(tabPreviews) { tabPreviews.toImmutableMap() }
-                        val immutablePeerDevices = remember(syncUiState.peerDevices, isPrivateAperture) {
-                            if (isPrivateAperture || !FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED) {
+                        val liveClosedTabIds by sessionVm.closedTabIds.collectAsStateWithLifecycle()
+                        val liveSelectedTabId by sessionVm.selectedTabId.collectAsStateWithLifecycle()
+                        val liveLastClosedTab by sessionVm.lastClosedTab.collectAsStateWithLifecycle()
+                        val liveActiveSpaceId by sessionVm.activeSpaceId.collectAsStateWithLifecycle()
+                        val liveIsPrivateAperture by sessionVm.isPrivateAperture.collectAsStateWithLifecycle()
+                        val livePrivateTabs by sessionVm.privateTabs.collectAsStateWithLifecycle()
+                        val rawSwitcherAllTabs by remember(databaseProvider) {
+                            databaseProvider().tabMetadataDao().observeAllActiveTabs()
+                        }.collectAsStateWithLifecycle(initialValue = allActiveTabs)
+                        val switcherAllTabs = remember(rawSwitcherAllTabs, liveClosedTabIds) {
+                            if (liveClosedTabIds.isEmpty()) {
+                                rawSwitcherAllTabs
+                            } else {
+                                rawSwitcherAllTabs.filterNot { it.id in liveClosedTabIds }
+                            }
+                        }
+                        val switcherActiveTabs = remember(switcherAllTabs, liveActiveSpaceId) {
+                            switcherAllTabs.filter { it.spaceId == liveActiveSpaceId }.toImmutableList()
+                        }
+                        val switcherTabCountBySpace = remember(switcherAllTabs) {
+                            switcherAllTabs.groupingBy { it.spaceId }.eachCount().toImmutableMap()
+                        }
+                        val immutablePeerDevices = remember(syncUiState.peerDevices, liveIsPrivateAperture) {
+                            if (liveIsPrivateAperture || !FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED) {
                                 persistentListOf()
                             } else {
                                 syncUiState.peerDevices.toImmutableList()
@@ -444,20 +493,20 @@ internal fun FocalOverlaySheetRouter(
                             archivedTabs.toImmutableList()
                         }
                         // Strict aperture isolation on Undo Close Tab pill (Security P1-2 / Logic P1-3)
-                        val undoClosedRecord = lastClosedTab?.takeIf { it.isPrivate == isPrivateAperture }
+                        val undoClosedRecord = liveLastClosedTab?.takeIf { it.isPrivate == liveIsPrivateAperture }
                         val undoClosedTitle = undoClosedRecord?.let { rec ->
                             rec.meta.title.ifBlank { rec.meta.domain.ifBlank { rec.meta.url } }
                         }
                         TabSwitcherSheet(
-                            activeTabs = immutableActiveTabs,
+                            activeTabs = switcherActiveTabs,
                             archivedTabs = immutableArchivedTabs,
-                            selectedTabId = selectedTabId,
+                            selectedTabId = liveSelectedTabId,
                             spaces = immutableSpaces,
-                            activeSpaceId = activeSpaceId,
-                            tabCountBySpace = tabCountBySpace,
+                            activeSpaceId = liveActiveSpaceId,
+                            tabCountBySpace = switcherTabCountBySpace,
                             tabPreviews = immutableTabPreviews,
-                            isPrivateAperture = isPrivateAperture,
-                            privateTabs = privateTabs,
+                            isPrivateAperture = liveIsPrivateAperture,
+                            privateTabs = livePrivateTabs,
                             peerDevices = immutablePeerDevices,
                             onSelectSpace = { nextSpaceId ->
                                 sessionVm.selectSpace(nextSpaceId)
@@ -473,18 +522,18 @@ internal fun FocalOverlaySheetRouter(
                             onSelectTab = { tabId ->
                                 sessionVm.selectTab(
                                     tabId = tabId,
-                                    activeSpaceTabs = immutableActiveTabs,
+                                    activeSpaceTabs = switcherActiveTabs,
                                     captureOutgoingPreview = false,
                                 )
                             },
                             onCloseTab = { tabId ->
-                                sessionVm.closeTab(tabId, immutableActiveTabs)
+                                sessionVm.closeTab(tabId, switcherActiveTabs)
                             },
                             onMoveTabToSpace = { tabId, targetSpaceId ->
-                                sessionVm.moveTabToSpace(tabId, targetSpaceId, immutableActiveTabs)
+                                sessionVm.moveTabToSpace(tabId, targetSpaceId, switcherActiveTabs)
                             },
                             onCloseAllPrivateTabs = {
-                                sessionVm.closeAllPrivateTabs(immutableActiveTabs)
+                                sessionVm.closeAllPrivateTabs(switcherActiveTabs)
                             },
                             onRestoreArchivedTab = { archivedId ->
                                 sessionVm.restoreArchivedTab(archivedId)
@@ -518,7 +567,7 @@ internal fun FocalOverlaySheetRouter(
                                 }
                             },
                             onDone = {
-                                sessionVm.dismissTabSwitcher(immutableActiveTabs)
+                                sessionVm.dismissTabSwitcher(switcherActiveTabs)
                             },
                             lastClosedTabTitle = undoClosedTitle,
                             onUndoCloseTab = {

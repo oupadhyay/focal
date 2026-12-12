@@ -87,6 +87,7 @@ data class ClosedTabRecord(
     val meta: TabMetadataEntity,
     val isPrivate: Boolean,
     val savedNavigationState: Bundle? = null,
+    val savedPreviewBitmap: Bitmap? = null,
     val recordId: Long = nextClosedTabRecordId(),
 )
 
@@ -533,11 +534,22 @@ class BrowserSessionViewModel private constructor(
     private fun scheduleTabPreviewEvictionIfDismissed() {
         previewEvictionJob?.cancel()
         previewEvictionJob = viewModelScope.launch {
-            // Wait past TabSwitcher's 130ms exit fade/scale animation before reclaiming bitmap RAM
-            delay(200L)
+            // Wait past TabSwitcher exit & viewport GPU tile settle before reclaiming bitmap RAM
+            delay(450L)
             if (_overlaySheet.value != ActiveOverlaySheet.TabSwitcher) {
                 clearInMemoryTabPreviews()
             }
+        }
+    }
+
+    /**
+     * Reads a tab's cached in-memory preview [Bitmap] without subscribing to `_tabPreviews`,
+     * used for frame-0 adaptive glass polarity and flash-free tab-switch / Undo transitions.
+     */
+    fun getCachedPreviewBitmap(tabId: String?): Bitmap? {
+        if (tabId.isNullOrBlank()) return null
+        return synchronized(previewLock) {
+            previewMap[tabId]?.takeUnless { it.isRecycled }
         }
     }
 
@@ -686,10 +698,13 @@ class BrowserSessionViewModel private constructor(
         }
         trimHibernatedStates(maxHibernatedToKeep)
         if (level >= TRIM_MEMORY_LEGACY_RUNNING_LOW) {
-            // Reclaim any short-lived closed-tab navigation Bundle under memory pressure
+            // Reclaim any short-lived closed-tab navigation Bundle & preview under memory pressure
             _lastClosedTab.value?.let { existing ->
-                if (existing.savedNavigationState != null) {
-                    _lastClosedTab.value = existing.copy(savedNavigationState = null)
+                if (existing.savedNavigationState != null || existing.savedPreviewBitmap != null) {
+                    _lastClosedTab.value = existing.copy(
+                        savedNavigationState = null,
+                        savedPreviewBitmap = null,
+                    )
                 }
             }
             FaviconCache.trimMemory()
@@ -979,7 +994,7 @@ class BrowserSessionViewModel private constructor(
     suspend fun capturePreviewForTabSuspend(
         tabId: String?,
         preferHardwarePixelCopy: Boolean = false,
-        timeoutMs: Long = 80L,
+        timeoutMs: Long = 140L,
     ) {
         if (tabId.isNullOrBlank()) return
         val session = getSession(tabId) ?: return
@@ -1479,7 +1494,7 @@ class BrowserSessionViewModel private constructor(
         // Never resurrect a tab that has already been closed (only explicit undoCloseTab/openUrlInTab clears it)
         if (closedTabIdSet.contains(tabId)) {
             if (dismissOverlay) {
-                updateOverlaySheet(ActiveOverlaySheet.None)
+                dismissTabSwitcher(candidateRegularTabs)
             }
             return
         }
@@ -1611,6 +1626,8 @@ class BrowserSessionViewModel private constructor(
     }
 
     fun closeTab(tabId: String, activeSpaceTabs: List<TabMetadataEntity>) {
+        // Idempotent guard: never overwrite Undo state or re-dispose an already-closed tab
+        if (closedTabIdSet.contains(tabId)) return
         val existingPrivateMeta = synchronized(privateTabLock) { privateTabMap[tabId] }
         val existingRegularMeta = activeSpaceTabs.firstOrNull { it.id == tabId }
         val liveSessionBeforeDispose = getSession(tabId)
@@ -1635,12 +1652,15 @@ class BrowserSessionViewModel private constructor(
             val snapshotTitle = liveState?.title?.takeIf { it.isNotBlank() }
                 ?: baseMeta?.title?.takeIf { it.isNotBlank() }
                 ?: snapshotDomain.ifBlank { snapshotUrl }
-            // Preserve short-lived WebView back/forward navigation Bundle so Undo restores the full stack
+            // Preserve short-lived WebView back/forward navigation Bundle & preview so Undo restores seamlessly
             val savedNavState = if (liveState?.loadError == null) {
                 runCatching { liveSessionBeforeDispose?.saveNavigationState() }.getOrNull()
                     ?: getHibernatedState(tabId)
             } else {
                 null
+            }
+            val savedPreview = synchronized(previewLock) {
+                previewMap[tabId]?.takeUnless { it.isRecycled }
             }
             setLastClosedTabWithExpiry(
                 ClosedTabRecord(
@@ -1657,6 +1677,7 @@ class BrowserSessionViewModel private constructor(
                     ),
                     isPrivate = false,
                     savedNavigationState = savedNavState,
+                    savedPreviewBitmap = savedPreview,
                 ),
             )
         }
@@ -1750,6 +1771,17 @@ class BrowserSessionViewModel private constructor(
             isArchived = false,
             archivedAtEpochMs = null,
         )
+        val restoredPreview = record.savedPreviewBitmap?.takeUnless { it.isRecycled }
+        if (restoredPreview != null) {
+            putPreviewBitmap(restoredTabId, restoredPreview)
+            if (!record.isPrivate) {
+                thumbnailDiskCache?.let { cache ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        cache.save(tabId = restoredTabId, bitmap = restoredPreview, isPrivate = false)
+                    }
+                }
+            }
+        }
         val session = getOrCreateRegisteredSession(
             tabId = restoredTabId,
             isPrivate = record.isPrivate,

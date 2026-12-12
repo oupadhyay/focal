@@ -220,6 +220,9 @@ class MainActivity : ComponentActivity() {
                     val captured = activeShell.consumePendingInput()
                     instantShellView = null
                     container.removeView(activeShell)
+                    if (container.background == null) {
+                        container.setBackgroundColor(0xFF0A0B0D.toInt())
+                    }
                     if (captured.hasAnyAction) {
                         bridge.instantPendingInput = captured
                     }

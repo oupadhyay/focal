@@ -263,6 +263,48 @@ class AdaptiveGlassController(
                 sampledSurfaceArgb = sampledSurfaceArgb,
             )
         }
+
+        /**
+         * Derives an immediate [GlassLuminanceState] from a cached tab preview [Bitmap] by
+         * sampling a `16x16` grid across the lower viewport band (`70%..94%` height, `8%..92%`
+         * width) in `< 0.15ms`, giving instant bottom-bar polarity & surface tint on tab switch
+         * before hardware `PixelCopy` finishes settling.
+         */
+        fun sampleFromPreviewBitmap(bitmap: Bitmap?): GlassLuminanceState? {
+            if (bitmap == null || bitmap.isRecycled) return null
+            val w = bitmap.width
+            val h = bitmap.height
+            if (w < 16 || h < 16) return null
+            val startX = (w * 0.08f).toInt().coerceIn(0, w - 1)
+            val endX = (w * 0.92f).toInt().coerceIn(startX, w - 1)
+            val startY = (h * 0.70f).toInt().coerceIn(0, h - 1)
+            val endY = (h * 0.94f).toInt().coerceIn(startY, h - 1)
+            val grid = SAMPLE_GRID_SIZE
+            val count = grid * grid
+            val pixels = IntArray(count)
+            var idx = 0
+            for (row in 0 until grid) {
+                val y = if (grid == 1) startY else startY + (endY - startY) * row / (grid - 1)
+                for (col in 0 until grid) {
+                    val x = if (grid == 1) startX else startX + (endX - startX) * col / (grid - 1)
+                    pixels[idx++] = bitmap.getPixel(x, y)
+                }
+            }
+            val lumaScratch = FloatArray(count)
+            val rScratch = IntArray(count)
+            val gScratch = IntArray(count)
+            val bScratch = IntArray(count)
+            val median = computeBt709MedianLuminance(pixels, count, lumaScratch).coerceIn(0f, 1f)
+            val surfaceArgb = computeMedianSurfaceArgb(pixels, count, rScratch, gScratch, bScratch)
+            val midpoint = (LIGHT_TO_DARK_THRESHOLD + DARK_TO_LIGHT_THRESHOLD) * 0.5f
+            val isDark = median < midpoint
+            return GlassLuminanceState(
+                isDarkGlass = isDark,
+                medianLuminance = median,
+                lightStatusBarIcons = isDark,
+                sampledSurfaceArgb = surfaceArgb,
+            )
+        }
     }
 
     private data class PendingSampleRequest(
@@ -377,6 +419,31 @@ class AdaptiveGlassController(
             isDarkGlass = true,
             medianLuminance = 0.08f,
             lightStatusBarIcons = true,
+            sampledSurfaceArgb = null,
+        )
+    }
+
+    /**
+     * Immediately applies a cached per-tab/per-domain or preview-sampled [GlassLuminanceState]
+     * on tab switch or Undo restore so the bottom bar & dock backdrop match the incoming page
+     * on frame 0 without waiting for `PixelCopy`.
+     */
+    fun applyCachedState(cached: GlassLuminanceState) {
+        pendingPrioritySample.set(null)
+        _state.value = cached
+    }
+
+    /**
+     * Clears any stale `sampledSurfaceArgb` from an outgoing tab when switching to a tab without
+     * a cached glass sample yet, preventing the outgoing tab's bottom color strip from bleeding
+     * beneath the incoming page while `PixelCopy` settles.
+     */
+    fun resetSurfaceForPendingSample(defaultDarkGlass: Boolean) {
+        pendingPrioritySample.set(null)
+        _state.value = GlassLuminanceState(
+            isDarkGlass = defaultDarkGlass,
+            medianLuminance = if (defaultDarkGlass) 0.08f else 0.92f,
+            lightStatusBarIcons = defaultDarkGlass,
             sampledSurfaceArgb = null,
         )
     }

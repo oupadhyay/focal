@@ -1,10 +1,13 @@
 package app.focal.feature.browser
 
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,6 +44,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -178,6 +182,7 @@ fun BrowserViewportScreen(
     onCancelAutoReload: () -> Unit = {},
     onErrorGoBack: () -> Unit = {},
     hideViewportFloatingOverlays: Boolean = false,
+    transitionPreviewBitmap: Bitmap? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
@@ -254,17 +259,59 @@ fun BrowserViewportScreen(
         latestOnBottomChromeInsetChanged.value(0)
     }
 
-    // Seamless page-matched backdrop behind the floating bottom bar (adapts smoothly to dark/light sites)
+    // Seamless page-matched backdrop behind the floating bottom bar; keyed by sessionId so
+    // switching tabs or tapping Undo snaps cleanly to the incoming page's surface color instead
+    // of crossfading the outgoing tab's color strip underneath the new page.
     val targetWebBackdropColor = if (hasLoadedWebUrl && !showingErrorOverlay) {
         adaptiveSurfaceColor ?: if (adaptiveBottomBarDarkGlass) Color(0xFF0A0A0A) else Color(0xFFF6F6F8)
     } else {
         colors.canvasBackground
     }
-    val animatedWebBackdropColorState = animateColorAsState(
-        targetValue = targetWebBackdropColor,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-        label = "FocalWebViewportBackdropColor",
-    )
+    val animatedWebBackdropColorState = key(activeSession?.sessionId) {
+        animateColorAsState(
+            targetValue = targetWebBackdropColor,
+            animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing),
+            label = "FocalWebViewportBackdropColor",
+        )
+    }
+
+    // Brief GPU tile-settle & Undo reload cover: masks Chromium's 1-2 frame blank white/black flash
+    // on WebView resume or Undo page reload using the tab's cached preview bitmap or surface color.
+    var transitionCoverActive by remember(activeSession?.sessionId) { mutableStateOf(false) }
+    var latchedTransitionBitmap by remember(activeSession?.sessionId) {
+        mutableStateOf(transitionPreviewBitmap?.takeUnless { it.isRecycled })
+    }
+    if (transitionPreviewBitmap != null && !transitionPreviewBitmap.isRecycled) {
+        latchedTransitionBitmap = transitionPreviewBitmap
+    }
+    var previousSessionId by remember { mutableStateOf(activeSession?.sessionId) }
+    var previousOverlayOpen by remember { mutableStateOf(isOverlaySheetOpen) }
+    LaunchedEffect(activeSession?.sessionId, isOverlaySheetOpen) {
+        val currentSessionId = activeSession?.sessionId
+        val switchedTab = currentSessionId != null && currentSessionId != previousSessionId
+        val dismissedOverlay = previousOverlayOpen && !isOverlaySheetOpen
+        previousSessionId = currentSessionId
+        previousOverlayOpen = isOverlaySheetOpen
+        val hasCoverVisual = latchedTransitionBitmap?.takeUnless { it.isRecycled } != null || adaptiveSurfaceColor != null
+        if ((switchedTab || dismissedOverlay) && currentSessionId != null && hasLoadedWebUrl && !showingErrorOverlay && hasCoverVisual) {
+            transitionCoverActive = true
+            val isReloadingTab = sessionState.isLoading && sessionState.loadProgress < 45
+            if (isReloadingTab) {
+                kotlinx.coroutines.delay(950L)
+            } else {
+                kotlinx.coroutines.delay(110L)
+            }
+            transitionCoverActive = false
+        } else if (isOverlaySheetOpen || currentSessionId == null || showingErrorOverlay) {
+            transitionCoverActive = false
+        }
+    }
+    LaunchedEffect(activeSession?.sessionId, sessionState.isLoading, sessionState.loadProgress) {
+        if (transitionCoverActive && (!sessionState.isLoading || sessionState.loadProgress >= 50)) {
+            kotlinx.coroutines.delay(90L)
+            transitionCoverActive = false
+        }
+    }
 
     // Interactive Edge-Swipe Back Snapshot Preview (memoized ImageBitmap, zero recomposition during swipe)
     val historyBackImageBitmap = remember(historyBackPreview) {
@@ -385,6 +432,35 @@ fun BrowserViewportScreen(
                         session = activeSession,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    val coverBitmap = latchedTransitionBitmap?.takeUnless { it.isRecycled }
+                    val coverImageBitmap = remember(coverBitmap) { coverBitmap?.asImageBitmap() }
+                    AnimatedVisibility(
+                        visible = transitionCoverActive &&
+                            effectiveErrorRecovery == null &&
+                            !isInPictureInPictureMode &&
+                            (coverImageBitmap != null || adaptiveSurfaceColor != null),
+                        enter = fadeIn(animationSpec = tween(durationMillis = 1)),
+                        exit = fadeOut(animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("web_transition_cover"),
+                    ) {
+                        if (coverImageBitmap != null && coverBitmap?.isRecycled == false) {
+                            Image(
+                                bitmap = coverImageBitmap,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(adaptiveSurfaceColor ?: colors.canvasBackground),
+                            )
+                        }
+                    }
                     if (effectiveErrorRecovery != null && !isInPictureInPictureMode) {
                         PageLoadErrorRecoveryCanvas(
                             recovery = effectiveErrorRecovery,

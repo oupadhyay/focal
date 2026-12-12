@@ -277,4 +277,81 @@ class TabDeckPhysicsTest {
             farCard.rotationY.absoluteValue <= TabDeckPhysics.MAX_ROTATION_Y_DEGREES,
         )
     }
+
+    @Test
+    fun swipeCloseNeighborPromotion_glidesExposedCardSmoothlyToActiveFront() {
+        // 3 tabs [0, 1, 2], closing rightmost front card (2): neighbor (1) promotes to depth 0
+        assertEquals(1, TabDeckPhysics.promotedNextIndexForSwipeClose(closingIndex = 2, tabCount = 3))
+        assertEquals(2, TabDeckPhysics.promotedNextIndexForSwipeClose(closingIndex = 1, tabCount = 3))
+        assertEquals(1, TabDeckPhysics.promotedNextIndexForSwipeClose(closingIndex = 0, tabCount = 3))
+        assertEquals(-1, TabDeckPhysics.promotedNextIndexForSwipeClose(closingIndex = 0, tabCount = 1))
+
+        val focusAtRight = 2f
+        val dStart = TabDeckPhysics.computeEffectiveDepthForSwipeClose(
+            focus = focusAtRight,
+            pageIndex = 1,
+            closingIndex = 2,
+            tabCount = 3,
+            liftProgress = 0f,
+        )
+        val dMid = TabDeckPhysics.computeEffectiveDepthForSwipeClose(
+            focus = focusAtRight,
+            pageIndex = 1,
+            closingIndex = 2,
+            tabCount = 3,
+            liftProgress = 0.5f,
+        )
+        val dEnd = TabDeckPhysics.computeEffectiveDepthForSwipeClose(
+            focus = focusAtRight,
+            pageIndex = 1,
+            closingIndex = 2,
+            tabCount = 3,
+            liftProgress = 1f,
+        )
+        assertEquals(1f, dStart, 0.0001f)
+        assertEquals(0.5f, dMid, 0.0001f)
+        assertEquals(0f, dEnd, 0.0001f)
+
+        val endVisuals = TabDeckPhysics.computeCardVisuals(depth = dEnd, cardWidthPx = 900f, density = 3f)
+        assertEquals(1f, endVisuals.scale, 0.0001f)
+        assertEquals(0f, endVisuals.veilAlpha, 0.0001f)
+        assertEquals(1f, endVisuals.titleAlpha, 0.0001f)
+
+        // Closing card itself remains anchored at depth 0 while translating upward
+        assertEquals(
+            0f,
+            TabDeckPhysics.computeEffectiveDepthForSwipeClose(
+                focus = focusAtRight,
+                pageIndex = 2,
+                closingIndex = 2,
+                tabCount = 3,
+                liftProgress = 0.8f,
+            ),
+            0.0001f,
+        )
+
+        // Closing middle card (1): right neighbor (2) glides from -1 -> 0 while left card (0) stays at +1
+        assertEquals(
+            0f,
+            TabDeckPhysics.computeEffectiveDepthForSwipeClose(
+                focus = 1f,
+                pageIndex = 2,
+                closingIndex = 1,
+                tabCount = 3,
+                liftProgress = 1f,
+            ),
+            0.0001f,
+        )
+        assertEquals(
+            1f,
+            TabDeckPhysics.computeEffectiveDepthForSwipeClose(
+                focus = 1f,
+                pageIndex = 0,
+                closingIndex = 1,
+                tabCount = 3,
+                liftProgress = 1f,
+            ),
+            0.0001f,
+        )
+    }
 }

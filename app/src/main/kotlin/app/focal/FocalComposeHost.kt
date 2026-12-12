@@ -96,6 +96,7 @@ import app.focal.design.FocalSettingsStore
 import app.focal.design.FocalTheme
 import app.focal.design.GestureLeaseController
 import app.focal.design.GestureLeaseOwner
+import app.focal.design.GlassLuminanceState
 import app.focal.design.LocalGestureLeaseController
 import app.focal.design.ReaderPaperPalette
 import app.focal.design.shaders.SmokedGlassBox
@@ -233,7 +234,7 @@ internal fun attachFocalComposeContent(
 }
 
 @Composable
-private fun FocalRootCoordinator(
+internal fun FocalRootCoordinator(
     activity: ComponentActivity,
     sessionVm: BrowserSessionViewModel,
     adblockControllerProvider: () -> AdblockController,
@@ -1397,10 +1398,52 @@ private fun FocalRootCoordinator(
         }
     }
 
-    // Re-sample when switching to a settled tab, closing modal scrim overlays, toggling dark web pages,
-    // clearing network error overlays, or returning to the pure-dark Calm Launch Canvas.
+    val tabGlassCache = remember { LinkedHashMap<String, GlassLuminanceState>(16, 0.75f, true) }
+    val domainGlassCache = remember { LinkedHashMap<String, GlassLuminanceState>(24, 0.75f, true) }
+
+    // Record settled live PixelCopy samples per tabId (and per non-private domain for Undo/revisit)
+    LaunchedEffect(
+        glassState,
+        selectedTabId,
+        currentOrigin,
+        effectiveIsPrivateSession,
+        effectiveOverrides.forceDarkWebSurface,
+        overlaySheet == ActiveOverlaySheet.None,
+        hasLoadedWebUrl,
+        hasActiveLoadError,
+        activeSessionState?.isLoading,
+    ) {
+        val tabId = selectedTabId ?: return@LaunchedEffect
+        if (
+            overlaySheet == ActiveOverlaySheet.None &&
+            hasLoadedWebUrl &&
+            !hasActiveLoadError &&
+            activeSessionState?.isLoading != true &&
+            glassState.sampledSurfaceArgb != null
+        ) {
+            val tabKey = "$tabId:${effectiveOverrides.forceDarkWebSurface}"
+            tabGlassCache[tabKey] = glassState
+            while (tabGlassCache.size > 24) {
+                val eldest = tabGlassCache.entries.firstOrNull()?.key ?: break
+                tabGlassCache.remove(eldest)
+            }
+            if (!effectiveIsPrivateSession && currentOrigin.isNotBlank()) {
+                val domainKey = "${currentOrigin.lowercase(Locale.ROOT)}:${effectiveOverrides.forceDarkWebSurface}"
+                domainGlassCache[domainKey] = glassState
+                while (domainGlassCache.size > 32) {
+                    val eldest = domainGlassCache.entries.firstOrNull()?.key ?: break
+                    domainGlassCache.remove(eldest)
+                }
+            }
+        }
+    }
+
+    // Apply cached/preview-sampled glass polarity immediately on tab switch, Undo restore, or
+    // modal overlay dismissal (zero outgoing-tab color bleed or 300-800ms theme lag), then confirm
+    // with a fast settled PixelCopy readback.
     LaunchedEffect(
         selectedTabId,
+        currentOrigin,
         hasLoadedWebUrl,
         hasActiveLoadError,
         overlaySheet == ActiveOverlaySheet.None,
@@ -1409,12 +1452,30 @@ private fun FocalRootCoordinator(
         if (!hasLoadedWebUrl || hasActiveLoadError) {
             settleSampleJob?.cancel()
             adaptiveGlass.resetToDarkOled()
-        } else if (
-            overlaySheet == ActiveOverlaySheet.None &&
-            !isInPictureInPictureMode &&
-            activeSessionState?.isLoading != true
-        ) {
-            scheduleSettledGlassSample(260L)
+        } else if (overlaySheet == ActiveOverlaySheet.None && !isInPictureInPictureMode) {
+            val tabId = selectedTabId
+            val forceDark = effectiveOverrides.forceDarkWebSurface
+            val cached = tabId?.let { tabGlassCache["$it:$forceDark"] }
+                ?: if (!forceDark) {
+                    sessionVm.getCachedPreviewBitmap(tabId)?.let { bmp ->
+                        AdaptiveGlassController.sampleFromPreviewBitmap(bmp)
+                    }
+                } else {
+                    null
+                }
+                ?: if (!effectiveIsPrivateSession && currentOrigin.isNotBlank()) {
+                    domainGlassCache["${currentOrigin.lowercase(Locale.ROOT)}:$forceDark"]
+                } else {
+                    null
+                }
+            if (cached != null) {
+                adaptiveGlass.applyCachedState(cached)
+            } else {
+                adaptiveGlass.resetSurfaceForPendingSample(defaultDarkGlass = appDarkUi || isPrivateAperture)
+            }
+            if (activeSessionState?.isLoading != true) {
+                scheduleSettledGlassSample(90L)
+            }
         }
     }
 
@@ -1554,7 +1615,7 @@ private fun FocalRootCoordinator(
                     isWebViewTouchScrolling = false
                     revealBottomBarSmoothly()
                     // Debounced post-paint sample past WebView's transient blank canvas
-                    scheduleSettledGlassSample(260L)
+                    scheduleSettledGlassSample(180L)
                 }
                 is EngineSessionEvent.PageLoaded -> {
                     sessionVm.recordHistoryVisit(
@@ -1563,7 +1624,7 @@ private fun FocalRootCoordinator(
                         isPrivate = session.isPrivate,
                     )
                     // Coalesced settled re-sample after DOM/CSS/SPA hydration (cancels any pending NavigationCommitted sample)
-                    scheduleSettledGlassSample(260L)
+                    scheduleSettledGlassSample(180L)
                 }
                 is EngineSessionEvent.MainFrameLoadFailed -> {
                     settleSampleJob?.cancel()
@@ -2374,7 +2435,11 @@ private fun FocalRootCoordinator(
     ) {
         CompositionLocalProvider(LocalGestureLeaseController provides gestureLeaseController) {
             val configuration = LocalConfiguration.current
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(FocalTheme.colors.canvasBackground),
+            ) {
                 val windowPosture = rememberFocalWindowPosture(
                     activity = activity,
                     windowWidthDp = configuration.screenWidthDp.toFloat(),
@@ -2527,7 +2592,7 @@ private fun FocalRootCoordinator(
                                                         sessionVm.capturePreviewForTabSuspend(
                                                             tabId = targetTabId,
                                                             preferHardwarePixelCopy = true,
-                                                            timeoutMs = 80L,
+                                                            timeoutMs = 140L,
                                                         )
                                                     } finally {
                                                         isCapturingCleanTabPreview = false
@@ -2651,6 +2716,9 @@ private fun FocalRootCoordinator(
                                     onCancelAutoReload = { sessionVm.cancelActiveAutoReload() },
                                     onErrorGoBack = { activeSession?.goBack() },
                                     hideViewportFloatingOverlays = isCapturingCleanTabPreview,
+                                    transitionPreviewBitmap = remember(selectedTabId, overlaySheet == ActiveOverlaySheet.None) {
+                                        sessionVm.getCachedPreviewBitmap(selectedTabId)
+                                    },
                                 )
                             }
 

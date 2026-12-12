@@ -515,10 +515,14 @@ internal object WebViewSnapshotHelper {
 
     private const val MIN_BLANK_CHECK_DIM_PX = 32
     private const val BLANK_CHANNEL_TOLERANCE = 10
+    private const val BLANK_CHROMA_TOLERANCE = 12
 
     /**
-     * Returns `true` when an interior 10x16 sample grid across [bitmap] is effectively a flat solid
-     * color (such as an unpainted dark-grey WebView canvas captured before first paint).
+     * Returns `true` when an interior 16x24 sample grid across [bitmap] is effectively a flat
+     * achromatic blank canvas (white, black, or neutral gray captured before Chromium first paint).
+     *
+     * Deliberately chromatic solid/minimalist pages (e.g., deep forest-green or navy hero pages
+     * with minimal typography) are never classified as blank.
      */
     internal fun isEffectivelyBlankBitmap(bitmap: Bitmap): Boolean {
         if (bitmap.isRecycled) return true
@@ -529,8 +533,8 @@ internal object WebViewSnapshotHelper {
         val endX = (w * 0.92f).toInt().coerceIn(startX, w - 1)
         val startY = (h * 0.08f).toInt().coerceIn(0, h - 1)
         val endY = (h * 0.92f).toInt().coerceIn(startY, h - 1)
-        val cols = 10
-        val rows = 16
+        val cols = 16
+        val rows = 24
         var minR = 255
         var maxR = 0
         var minG = 255
@@ -545,6 +549,11 @@ internal object WebViewSnapshotHelper {
                 val r = (px shr 16) and 0xFF
                 val g = (px shr 8) and 0xFF
                 val b = px and 0xFF
+                val maxCh = maxOf(r, maxOf(g, b))
+                val minCh = minOf(r, minOf(g, b))
+                if ((maxCh - minCh) > BLANK_CHROMA_TOLERANCE) {
+                    return false
+                }
                 if (r < minR) minR = r
                 if (r > maxR) maxR = r
                 if (g < minG) minG = g

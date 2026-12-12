@@ -169,6 +169,46 @@ internal object TabDeckPhysics {
 
     fun titleAlphaForDepth(depth: Float): Float =
         (1f - depth.absoluteValue * 2.2f).coerceIn(0f, 1f)
+
+    /**
+     * Returns the deck index of the neighbor card that naturally promotes into the active front
+     * slot while card [closingIndex] is being swiped upward to close, or `-1` if none exists.
+     */
+    fun promotedNextIndexForSwipeClose(
+        closingIndex: Int,
+        tabCount: Int,
+    ): Int {
+        if (closingIndex !in 0 until tabCount || tabCount <= 1) return -1
+        return if (closingIndex == tabCount - 1) closingIndex - 1 else closingIndex + 1
+    }
+
+    /**
+     * Computes the continuous GPU depth for card [pageIndex] while card [closingIndex] is swiped
+     * upward with normalized progress [liftProgress] in `0f..1f`.
+     *
+     * Smoothly glides the exposed neighbor card from `depth = ±1f` to `0f` (full scale, zero veil,
+     * full header title & `×` opacity) with zero recompositions and zero double-jump when the
+     * closing card leaves the deck.
+     */
+    fun computeEffectiveDepthForSwipeClose(
+        focus: Float,
+        pageIndex: Int,
+        closingIndex: Int,
+        tabCount: Int,
+        liftProgress: Float,
+    ): Float {
+        val baseDepth = focus - pageIndex
+        if (closingIndex !in 0 until tabCount || tabCount <= 1 || pageIndex == closingIndex) {
+            return baseDepth
+        }
+        val p = liftProgress.coerceIn(0f, 1f)
+        if (p <= 0f) return baseDepth
+        return if (closingIndex == tabCount - 1) {
+            if (pageIndex < closingIndex) baseDepth - p else baseDepth
+        } else {
+            if (pageIndex > closingIndex) baseDepth + p else baseDepth
+        }
+    }
 }
 
 internal fun resolveHoveredDropSpaceId(

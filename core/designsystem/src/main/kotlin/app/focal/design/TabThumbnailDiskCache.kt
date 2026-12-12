@@ -169,8 +169,8 @@ class TabThumbnailDiskCache(
         val endX = (w * 0.92f).toInt().coerceIn(startX, w - 1)
         val startY = (h * 0.08f).toInt().coerceIn(0, h - 1)
         val endY = (h * 0.92f).toInt().coerceIn(startY, h - 1)
-        val cols = 10
-        val rows = 16
+        val cols = 16
+        val rows = 24
         var minR = 255
         var maxR = 0
         var minG = 255
@@ -185,6 +185,11 @@ class TabThumbnailDiskCache(
                 val r = (px shr 16) and 0xFF
                 val g = (px shr 8) and 0xFF
                 val b = px and 0xFF
+                val maxCh = maxOf(r, maxOf(g, b))
+                val minCh = minOf(r, minOf(g, b))
+                if ((maxCh - minCh) > BLANK_CHROMA_TOLERANCE) {
+                    return false
+                }
                 if (r < minR) minR = r
                 if (r > maxR) maxR = r
                 if (g < minG) minG = g
@@ -285,5 +290,6 @@ class TabThumbnailDiskCache(
         private const val HEX_DIGITS = "0123456789abcdef"
         private const val MIN_BLANK_CHECK_DIM_PX = 32
         private const val BLANK_CHANNEL_TOLERANCE = 10
+        private const val BLANK_CHROMA_TOLERANCE = 12
     }
 }

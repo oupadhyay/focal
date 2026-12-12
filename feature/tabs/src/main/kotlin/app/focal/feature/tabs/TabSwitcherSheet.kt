@@ -93,6 +93,8 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -159,7 +161,47 @@ fun TabSwitcherSheet(
         if (nowEpochMs > 0L) nowEpochMs else System.currentTimeMillis()
     }
 
-    val displayedTabs = if (isPrivateAperture) privateTabs else activeTabs
+    // Instant local optimistic close tombstones (monotonically unique because undoCloseTab mints a
+    // fresh UUID) so swiping up or tapping × removes the card and decrements Space badges on
+    // frame 0 with zero waiting on upstream Room/Router propagation.
+    var locallyClosedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var locallyClosedSpaceByTabId by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val effectiveActiveTabs = remember(activeTabs, locallyClosedIds) {
+        if (locallyClosedIds.isEmpty()) {
+            activeTabs
+        } else {
+            activeTabs.filterNot { it.id in locallyClosedIds }.toImmutableList()
+        }
+    }
+    val effectivePrivateTabs = remember(privateTabs, locallyClosedIds) {
+        if (locallyClosedIds.isEmpty()) {
+            privateTabs
+        } else {
+            privateTabs.filterNot { it.id in locallyClosedIds }.toImmutableList()
+        }
+    }
+    val effectiveTabCountBySpace = remember(tabCountBySpace, activeTabs, locallyClosedIds, locallyClosedSpaceByTabId) {
+        if (locallyClosedIds.isEmpty()) {
+            tabCountBySpace
+        } else {
+            val stillInUpstreamBySpace = mutableMapOf<String, Int>()
+            for (tab in activeTabs) {
+                if (tab.id in locallyClosedIds) {
+                    val spaceId = locallyClosedSpaceByTabId[tab.id] ?: tab.spaceId
+                    stillInUpstreamBySpace[spaceId] = (stillInUpstreamBySpace[spaceId] ?: 0) + 1
+                }
+            }
+            if (stillInUpstreamBySpace.isEmpty()) {
+                tabCountBySpace
+            } else {
+                tabCountBySpace.mapValues { (spaceId, count) ->
+                    (count - (stillInUpstreamBySpace[spaceId] ?: 0)).coerceAtLeast(0)
+                }.toImmutableMap()
+            }
+        }
+    }
+
+    val displayedTabs = if (isPrivateAperture) effectivePrivateTabs else effectiveActiveTabs
     val activeSpace = spaces.firstOrNull { it.id == activeSpaceId } ?: spaces.firstOrNull()
     val canDragBetweenGroups = !isPrivateAperture && spaces.any { it.id != activeSpaceId }
 
@@ -184,8 +226,20 @@ fun TabSwitcherSheet(
     }
     val latestValidDropTargetIds = rememberUpdatedState(validDropTargetIds)
     val latestSpaces = rememberUpdatedState(spaces)
+    val latestActiveTabsRaw = rememberUpdatedState(activeTabs)
     val latestOnMoveTabToSpace = rememberUpdatedState(onMoveTabToSpace)
     val latestOnCloseTab = rememberUpdatedState(onCloseTab)
+    val commitCloseTab: (String) -> Unit = { closingId ->
+        if (closingId !in locallyClosedIds) {
+            val closingSpaceId = latestActiveTabsRaw.value.firstOrNull { it.id == closingId }?.spaceId
+            locallyClosedIds = locallyClosedIds + closingId
+            if (closingSpaceId != null) {
+                locallyClosedSpaceByTabId = locallyClosedSpaceByTabId + (closingId to closingSpaceId)
+            }
+            latestOnCloseTab.value(closingId)
+        }
+    }
+    val latestCommitCloseTab = rememberUpdatedState(commitCloseTab)
     val latestIsDraggingTab = rememberUpdatedState(activeTabDrag != null)
 
     LaunchedEffect(activeSpaceId, isPrivateAperture) {
@@ -262,9 +316,9 @@ fun TabSwitcherSheet(
                 TopTabGroupsStrip(
                     spaces = spaces,
                     activeSpaceId = activeSpaceId,
-                    tabCountBySpace = tabCountBySpace,
+                    tabCountBySpace = effectiveTabCountBySpace,
                     isPrivateAperture = isPrivateAperture,
-                    privateTabCount = privateTabs.size,
+                    privateTabCount = effectivePrivateTabs.size,
                     isDraggingTab = activeTabDrag != null,
                     hoveredDropSpaceId = activeTabDrag?.hoveredSpaceId,
                     onSpacePillBoundsChanged = { spaceId, rectInRoot ->
@@ -286,7 +340,7 @@ fun TabSwitcherSheet(
                 // Uses alpha instead of removing from layout during card drag so the deck never shifts under the finger.
                 val canToggleActiveSpaceTidy = !isPrivateAperture && activeSpace != null && onToggleSpaceAutoTidy != null
                 val hasOtherDeviceTabs = !isPrivateAperture && totalPeerTabsCount > 0 && onOpenPeerTab != null
-                val showSubStrip = (isPrivateAperture && privateTabs.isNotEmpty()) ||
+                val showSubStrip = (isPrivateAperture && effectivePrivateTabs.isNotEmpty()) ||
                     (!isPrivateAperture && (archivedTabs.isNotEmpty() || hasOtherDeviceTabs || canToggleActiveSpaceTidy))
                 if (showSubStrip) {
                     val isDraggingNow = activeTabDrag != null
@@ -398,7 +452,7 @@ fun TabSwitcherSheet(
                             }
                         }
 
-                        if (isPrivateAperture && privateTabs.isNotEmpty()) {
+                        if (isPrivateAperture && effectivePrivateTabs.isNotEmpty()) {
                             var confirmingCloseAllPrivate by remember { mutableStateOf(false) }
                             LaunchedEffect(confirmingCloseAllPrivate) {
                                 if (confirmingCloseAllPrivate) {
@@ -502,7 +556,13 @@ fun TabSwitcherSheet(
                         archivedTabs = archivedTabs,
                         isDraggingNow = isDraggingNow,
                         onCollapseTray = { archiveExpanded = false },
-                        onRestoreArchivedTab = onRestoreArchivedTab,
+                        onRestoreArchivedTab = { archivedId ->
+                            if (archivedId in locallyClosedIds) {
+                                locallyClosedIds = locallyClosedIds - archivedId
+                                locallyClosedSpaceByTabId = locallyClosedSpaceByTabId - archivedId
+                            }
+                            onRestoreArchivedTab(archivedId)
+                        },
                         onDeleteArchivedTab = onDeleteArchivedTab,
                         onClearAllArchivedTabs = onClearAllArchivedTabs,
                     )
@@ -604,12 +664,23 @@ fun TabSwitcherSheet(
                     }
 
                     // Keep focus anchored to the user's focused tab across reorders, immediately focus
-                    // newly restored/added tabs (e.g., Undo Close Tab or Restore Tidied Tab), settle
-                    // smoothly after close, and reset swipe-up lift state only AFTER the closed tab
-                    // leaves deckTabs (zero snap-back flash).
+                    // newly restored/added tabs (e.g., Undo Close Tab or Restore Tidied Tab), snap
+                    // seamlessly onto the already-promoted neighbor after a swipe-up close, and reset
+                    // swipe-up lift state only AFTER the closed tab leaves deckTabs (zero snap-back flash).
                     LaunchedEffect(deckTabIds, selectedTabId) {
+                        val prevIds = previousDeckTabIds
                         val currentSwipeTarget = swipeUpTargetTabIdState.value
                         if (currentSwipeTarget != null && currentSwipeTarget !in deckTabIds) {
+                            val prevClosingIdx = prevIds.indexOf(currentSwipeTarget)
+                            val promotedNewIdx = if (prevClosingIdx >= 0 && deckTabIds.isNotEmpty()) {
+                                if (prevClosingIdx == prevIds.lastIndex) {
+                                    (prevClosingIdx - 1).coerceIn(0, deckTabIds.lastIndex)
+                                } else {
+                                    prevClosingIdx.coerceIn(0, deckTabIds.lastIndex)
+                                }
+                            } else {
+                                -1
+                            }
                             interactionState.activeLiftAnimJob?.cancel()
                             swipeUpTargetTabIdState.value = null
                             swipeUpLiftAnim.snapTo(0f)
@@ -617,9 +688,13 @@ fun TabSwitcherSheet(
                                 interactionState.pendingSwipeCloseTabId = null
                                 interactionState.pendingSwipeCloseFlush = null
                             }
+                            if (promotedNewIdx >= 0) {
+                                focusedTabId = deckTabIds[promotedNewIdx]
+                                interactionState.activeDeckAnimJob?.cancel()
+                                focusAnim.snapTo(promotedNewIdx.toFloat())
+                            }
                         }
 
-                        val prevIds = previousDeckTabIds
                         val newlyAddedIds = if (prevIds == deckTabIds) {
                             emptyList()
                         } else {
@@ -681,9 +756,35 @@ fun TabSwitcherSheet(
                             focusAnim.value.roundToInt().coerceIn(0, (deckTabs.size - 1).coerceAtLeast(0))
                         }
                     }
+                    val activeSwipeTargetId = swipeUpTargetTabIdState.value
+                    val activeSwipeClosingIndex = remember(activeSwipeTargetId, deckTabIds) {
+                        if (activeSwipeTargetId == null) -1 else deckTabIds.indexOf(activeSwipeTargetId)
+                    }
+                    val promotedNextCardIndex = remember(activeSwipeClosingIndex, deckTabs.size) {
+                        TabDeckPhysics.promotedNextIndexForSwipeClose(
+                            closingIndex = activeSwipeClosingIndex,
+                            tabCount = deckTabs.size,
+                        )
+                    }
+                    val latestDeckSize = rememberUpdatedState(deckTabs.size)
+                    val latestSwipeClosingIndex = rememberUpdatedState(activeSwipeClosingIndex)
                     val minVisibleIndex = (frontCardIndex - 3).coerceAtLeast(0)
                     val maxVisibleIndex = (frontCardIndex + 3).coerceAtMost(deckTabs.lastIndex)
                     val focusProvider = remember(focusAnim) { { focusAnim.value } }
+                    val effectiveDepthProvider = remember(focusAnim, swipeUpLiftAnim, dismissThresholdPx) {
+                        { pageIndex: Int ->
+                            val closingIdx = latestSwipeClosingIndex.value
+                            val liftY = swipeUpLiftAnim.value.coerceAtMost(0f)
+                            val liftProgress = (-liftY / (dismissThresholdPx * 1.25f)).coerceIn(0f, 1f)
+                            TabDeckPhysics.computeEffectiveDepthForSwipeClose(
+                                focus = focusAnim.value,
+                                pageIndex = pageIndex,
+                                closingIndex = closingIdx,
+                                tabCount = latestDeckSize.value,
+                                liftProgress = liftProgress,
+                            )
+                        }
+                    }
                     val swipeUpLiftProvider = remember(swipeUpLiftAnim, swipeUpTargetTabIdState) {
                         { tabId: String ->
                             if (swipeUpTargetTabIdState.value == tabId) {
@@ -703,6 +804,7 @@ fun TabSwitcherSheet(
                                         tab = tab,
                                         pageIndex = pageIndex,
                                         isFrontCard = pageIndex == frontCardIndex,
+                                        isPromotedNextCard = pageIndex == promotedNextCardIndex,
                                         isSelectedTab = tab.id == selectedTabId,
                                         isPrivateAperture = isPrivateAperture,
                                         autoTidyEnabled = activeSpace?.autoTidyEnabled ?: true,
@@ -713,6 +815,7 @@ fun TabSwitcherSheet(
                                         effectiveNowEpochMs = effectiveNowEpochMs,
                                         dismissThresholdPx = dismissThresholdPx,
                                         focusProvider = focusProvider,
+                                        effectiveDepthProvider = effectiveDepthProvider,
                                         swipeUpLiftProvider = swipeUpLiftProvider,
                                         onTapCard = {
                                             if (interactionState.suppressNextCardClick) {
@@ -737,7 +840,7 @@ fun TabSwitcherSheet(
                                         },
                                         onCloseTab = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onCloseTab(tab.id)
+                                            commitCloseTab(tab.id)
                                         },
                                         onLongPressDragStart = { rootPos ->
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1053,21 +1156,12 @@ fun TabSwitcherSheet(
                                                         interactionState.pendingSwipeCloseTabId = null
                                                         interactionState.pendingSwipeCloseFlush = null
                                                     }
-                                                    latestOnCloseTab.value(closingId)
+                                                    latestCommitCloseTab.value(closingId)
                                                 }
                                                 interactionState.pendingSwipeCloseTabId = closingId
                                                 interactionState.pendingSwipeCloseFlush = {
                                                     interactionState.activeLiftAnimJob?.cancel()
                                                     dispatchCloseOnce()
-                                                    if (swipeUpTargetTabIdState.value == closingId) {
-                                                        interactionState.activeLiftAnimJob = scope.launch {
-                                                            delay(220L)
-                                                            if (swipeUpTargetTabIdState.value == closingId) {
-                                                                swipeUpTargetTabIdState.value = null
-                                                                swipeUpLiftAnim.snapTo(0f)
-                                                            }
-                                                        }
-                                                    }
                                                 }
                                                 interactionState.activeLiftAnimJob?.cancel()
                                                 interactionState.activeLiftAnimJob = scope.launch {
@@ -1080,15 +1174,10 @@ fun TabSwitcherSheet(
                                                             ),
                                                         )
                                                     } finally {
-                                                        // Card has smoothly exited off-screen at alpha 0f; close now
-                                                        // without snapping back to y = 0f.
+                                                        // Card has smoothly exited off-screen at alpha 0f; commit close
+                                                        // synchronously via locallyClosedIds so LaunchedEffect cleans up
+                                                        // lift state only after the card is removed (zero snap-back).
                                                         dispatchCloseOnce()
-                                                    }
-                                                    // Safety reset if caller does not remove the tab from activeTabs
-                                                    delay(180L)
-                                                    if (swipeUpTargetTabIdState.value == closingId) {
-                                                        swipeUpTargetTabIdState.value = null
-                                                        swipeUpLiftAnim.snapTo(0f)
                                                     }
                                                 }
                                             } else {
@@ -1155,14 +1244,18 @@ fun TabSwitcherSheet(
                             idx to measurable.measure(cardConstraints)
                         }
                         layout(constraints.maxWidth, constraints.maxHeight) {
-                            val focus = focusAnim.value
+                            val closingIdx = latestSwipeClosingIndex.value
                             val centerX = (constraints.maxWidth - cardWidthPx) / 2
                             indexedPlaceables.forEach { (pageIndex, placeable) ->
-                                val absDepth = (focus - pageIndex).absoluteValue
+                                val z = if (pageIndex == closingIdx && swipeUpLiftAnim.value < -0.5f) {
+                                    120f
+                                } else {
+                                    100f - effectiveDepthProvider(pageIndex).absoluteValue * 10f
+                                }
                                 placeable.place(
                                     x = centerX,
                                     y = 0,
-                                    zIndex = 100f - absDepth * 10f,
+                                    zIndex = z,
                                 )
                             }
                         }

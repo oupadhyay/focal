@@ -507,6 +507,36 @@ class FocalEmulatorVerificationTest {
         SystemClock.sleep(350L)
         captureEmulatorScreenshot("07d_emulator_tab_moved_to_work.png")
 
+        // 7c. Swipe up front card in Work to close, confirm zero ghost snap-back after 350ms, then Undo cleanly
+        val swipeCardBounds = composeRule.onNodeWithTag("front_tab_card")
+            .fetchSemanticsNode().boundsInRoot
+        composeRule.onNodeWithTag("front_tab_card").performTouchInput {
+            val cx = width * 0.5f
+            val startY = height * 0.78f
+            val endY = height * 0.08f
+            down(Offset(cx, startY))
+            for (step in 1..6) {
+                advanceEventTime(20L)
+                val t = step / 6f
+                moveTo(Offset(cx, startY + (endY - startY) * t))
+            }
+            up()
+        }
+        assertTrue(swipeCardBounds.height > 0f)
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithText("No Tabs in Work").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty()
+        }
+        // Wait well past the old 180ms reset window to prove zero ghost card snap-back
+        SystemClock.sleep(350L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("No Tabs in Work").assertIsDisplayed()
+        composeRule.onNodeWithText("Undo").performClick()
+        composeRule.waitUntil(timeoutMillis = 8_000L) {
+            composeRule.onAllNodesWithTag("front_tab_card").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Undo").fetchSemanticsNodes().isEmpty()
+        }
+
         // 8. Open dedicated Bookmarks sheet from Tab Switcher bottom-left button (zero Pinned section)
         composeRule.onNodeWithContentDescription("Bookmarks").performClick()
         composeRule.waitUntil(timeoutMillis = 8_000L) {

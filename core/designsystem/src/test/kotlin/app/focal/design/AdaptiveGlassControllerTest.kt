@@ -230,4 +230,36 @@ class AdaptiveGlassControllerTest {
         // Calling close() twice must remain an idempotent no-op without initializing sampler resources
         controller.close()
     }
+
+    @Test
+    fun cachedStateAndPendingReset_applyInstantPolarityAndClearStaleSurfaceColor() {
+        val controller = AdaptiveGlassController(initialDarkGlass = true)
+        val darkGreenState = GlassLuminanceState(
+            isDarkGlass = true,
+            medianLuminance = 0.09f,
+            lightStatusBarIcons = true,
+            sampledSurfaceArgb = 0xFF0B2418.toInt(),
+        )
+        val lightWhiteState = GlassLuminanceState(
+            isDarkGlass = false,
+            medianLuminance = 0.96f,
+            lightStatusBarIcons = false,
+            sampledSurfaceArgb = 0xFFFFFFFF.toInt(),
+        )
+
+        controller.applyCachedState(darkGreenState)
+        assertEquals(darkGreenState, controller.state.value)
+
+        // Switching to a known light tab applies cached white glass immediately (0ms lag)
+        controller.applyCachedState(lightWhiteState)
+        assertEquals(lightWhiteState, controller.state.value)
+        assertFalse(controller.state.value.isDarkGlass)
+
+        // Switching to an uncached tab clears stale sampledSurfaceArgb immediately so old tint never bleeds
+        controller.resetSurfaceForPendingSample(defaultDarkGlass = true)
+        assertTrue(controller.state.value.isDarkGlass)
+        assertNull(controller.state.value.sampledSurfaceArgb)
+
+        controller.close()
+    }
 }

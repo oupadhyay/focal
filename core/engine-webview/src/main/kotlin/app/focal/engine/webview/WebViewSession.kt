@@ -2705,11 +2705,14 @@ class WebViewSession internal constructor(
                 if (restoredUrl.isNotBlank() && !WebViewErrorClassifier.isInternalErrorPageUrl(restoredUrl)) {
                     lastCommittedNonErrorUrl = restoredUrl
                     lastRequestedUrl = restoredUrl
+                    _telemetry.update { it.copy(loadProgress = 8) }
                     _state.update { prev ->
                         prev.copy(
                             url = restoredUrl,
                             domain = extractHostDomain(restoredUrl),
                             title = restoredTitle.ifBlank { prev.title },
+                            isLoading = true,
+                            loadProgress = 8,
                             isHttps = restoredUrl.startsWith("https://", ignoreCase = true),
                             loadError = null,
                             canGoBack = webView.canGoBack(),
