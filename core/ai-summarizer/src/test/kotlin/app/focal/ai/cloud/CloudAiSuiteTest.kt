@@ -156,8 +156,120 @@ class CloudAiSuiteTest {
         assertEquals(CloudPageAssistant.APP_REFERER, capturedHeaders["HTTP-Referer"])
         assertTrue(capturedBody.contains(""""max_price":{"prompt":0,"completion":0}"""))
         assertTrue(capturedBody.contains(""""model":"google/gemma-4-31b-it:free""""))
+        assertTrue(capturedBody.contains(""""max_tokens":${CloudPageAssistant.SUMMARY_MAX_TOKENS}"""))
+        assertTrue(capturedBody.contains(""""reasoning":{"effort":"low","exclude":true}"""))
         assertEquals(2, partials.size)
         assertTrue(final.startsWith("TL;DR: Hybrid PQC reduces risk [p0]."))
+    }
+
+    @Test
+    fun cloudPageAssistant_openRouterRetriesWithReasoningDisabledWhenLengthExhaustsHiddenThinking() = runTest {
+        val capturedBodies = mutableListOf<String>()
+        val transport = object : CloudHttpTransport {
+            override fun get(url: String, headers: Map<String, String>) = CloudHttpResponse(200, "")
+            override fun post(url: String, headers: Map<String, String>, jsonBody: String) = CloudHttpResponse(200, "")
+            override fun postStreaming(
+                url: String,
+                headers: Map<String, String>,
+                jsonBody: String,
+                isCancelled: () -> Boolean,
+                onLine: (String) -> Unit,
+            ): CloudHttpResponse {
+                capturedBodies += jsonBody
+                if (capturedBodies.size == 1) {
+                    // Attempt 1: reasoning model burns all tokens in delta.reasoning and hits length
+                    onLine("""data: {"choices":[{"delta":{"reasoning":"Let me think carefully..."},"finish_reason":null}]}""")
+                    onLine("""data: {"choices":[{"delta":{"content":""},"finish_reason":"length"}]}""")
+                    onLine("data: [DONE]")
+                } else {
+                    // Attempt 2: reasoning disabled -> emits clean visible summary
+                    onLine("""data: {"choices":[{"delta":{"content":"TL;DR: Concise summary [p0].\n\n## Ask next\n? Next?"}}]}""")
+                    onLine("""data: {"choices":[{"delta":{},"finish_reason":"stop"}]}""")
+                    onLine("data: [DONE]")
+                }
+                return CloudHttpResponse(200, "")
+            }
+        }
+        val assistant = CloudPageAssistant(transport)
+        val ember = CloudAiTarget(
+            CloudAiCatalog.resolveModel(CloudAiProvider.OPENROUTER, "meta/muse-ember-1.1:free"),
+            "sk-or-v1-testkey123456789012345",
+        )
+        val page = PageContext("Science", "https://science.org/article", listOf(PageBlock(0, "Article body paragraph.")))
+
+        val partials = mutableListOf<String>()
+        val result = assistant.summarize(ember, page) { partials += it }
+
+        assertEquals(2, capturedBodies.size)
+        assertTrue(capturedBodies[0].contains(""""reasoning":{"effort":"low","exclude":true}"""))
+        assertTrue(capturedBodies[1].contains(""""reasoning":{"enabled":false}"""))
+        assertTrue(result.startsWith("TL;DR: Concise summary [p0]."))
+        assertEquals(1, partials.size)
+    }
+
+    @Test
+    fun cloudPageAssistant_openRouterMandatoryReasoningExhaustionMapsToReasoningBudgetExhausted() = runTest {
+        var calls = 0
+        val transport = object : CloudHttpTransport {
+            override fun get(url: String, headers: Map<String, String>) = CloudHttpResponse(200, "")
+            override fun post(url: String, headers: Map<String, String>, jsonBody: String) = CloudHttpResponse(200, "")
+            override fun postStreaming(
+                url: String,
+                headers: Map<String, String>,
+                jsonBody: String,
+                isCancelled: () -> Boolean,
+                onLine: (String) -> Unit,
+            ): CloudHttpResponse {
+                calls++
+                return if (calls == 1) {
+                    onLine("""data: {"choices":[{"index":0,"finish_reason":"length"}]}""")
+                    onLine("data: [DONE]")
+                    CloudHttpResponse(200, "")
+                } else {
+                    CloudHttpResponse(
+                        400,
+                        """{"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled."}}""",
+                    )
+                }
+            }
+        }
+        val assistant = CloudPageAssistant(transport)
+        val target = CloudAiTarget(
+            CloudAiCatalog.resolveModel(CloudAiProvider.OPENROUTER, "meta/muse-ember-1.1:free"),
+            "sk-or-v1-testkey123456789012345",
+        )
+        val page = PageContext("Science", "https://science.org/article", listOf(PageBlock(0, "Article body paragraph.")))
+
+        try {
+            assistant.summarize(target, page) {}
+            fail("Expected ReasoningBudgetExhausted")
+        } catch (e: CloudAssistantException) {
+            assertEquals(CloudAssistantError.ReasoningBudgetExhausted, e.error)
+        }
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun cloudPageAssistant_openRouterEmptyStopDoesNotRetryAndThrowsEmptyResponse() = runTest {
+        var calls = 0
+        val transport = FakeTransport(
+            streamLines = listOf(
+                """data: {"choices":[{"delta":{},"finish_reason":"stop"}]}""",
+                "data: [DONE]",
+            ),
+            onPostStream = { _, _, _ -> calls++ },
+        )
+        val assistant = CloudPageAssistant(transport)
+        val target = CloudAiTarget(CloudAiCatalog.OPENROUTER_GEMMA_4_31B, "sk-or-v1-testkey123456789012345")
+        val page = PageContext("Science", "https://science.org/article", listOf(PageBlock(0, "Article body paragraph.")))
+
+        try {
+            assistant.summarize(target, page) {}
+            fail("Expected EmptyResponse")
+        } catch (e: CloudAssistantException) {
+            assertEquals(CloudAssistantError.EmptyResponse, e.error)
+        }
+        assertEquals(1, calls)
     }
 
     @Test

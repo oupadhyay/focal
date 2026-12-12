@@ -287,6 +287,53 @@ class PageAssistantControllerTest {
     }
 
     @Test
+    fun openRouterReasoningExhausted_fallsBackToOnDeviceWithAiSettingsAction() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var calls = 0
+        val transport = object : CloudHttpTransport {
+            override fun get(url: String, headers: Map<String, String>) = CloudHttpResponse(200, "")
+            override fun post(url: String, headers: Map<String, String>, jsonBody: String) = CloudHttpResponse(200, "")
+            override fun postStreaming(
+                url: String,
+                headers: Map<String, String>,
+                jsonBody: String,
+                isCancelled: () -> Boolean,
+                onLine: (String) -> Unit,
+            ): CloudHttpResponse {
+                calls++
+                return if (calls == 1) {
+                    onLine("""data: {"choices":[{"delta":{},"finish_reason":"length"}]}""")
+                    onLine("data: [DONE]")
+                    CloudHttpResponse(200, "")
+                } else {
+                    CloudHttpResponse(400, """{"error":{"message":"Reasoning is mandatory"}}""")
+                }
+            }
+        }
+        val store = InMemoryCloudAiSettingsStore().apply {
+            setApiKey(CloudAiProvider.OPENROUTER, "sk-or-v1-testkey123456789012345678")
+            writePreferences(readPreferences().copy(openRouterModelId = "meta/muse-ember-1.1:free"))
+        }
+        val controller = PageAssistantController(
+            scope = this,
+            localSummarizer = StubLocalSummarizer(),
+            cloudAssistant = CloudPageAssistant(transport, ioDispatcher = dispatcher),
+            connectionManager = CloudAiConnectionManager(transport, ioDispatcher = dispatcher),
+            settingsStore = store,
+        )
+
+        controller.startForSession(FakeAssistantSession(isPrivate = false))
+        advanceUntilIdle()
+
+        val ui = controller.uiState.value
+        assertEquals(2, calls)
+        assertEquals(PageAssistantUiState.Phase.READY, ui.phase)
+        assertNotNull(ui.localSummary)
+        assertEquals(AssistantNoticeAction.OPEN_AI_SETTINGS, ui.noticeAction)
+        assertTrue(ui.notice.orEmpty().contains("reasoning", ignoreCase = true))
+    }
+
+    @Test
     fun openRouterOAuthAndModelSelection_enforceStateCheckAndFreeOnlySlugs() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val transport = StubTransport(

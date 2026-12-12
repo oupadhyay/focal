@@ -923,7 +923,9 @@ class PageAssistantController(
     private fun mapErrorAction(error: CloudAssistantError): Pair<String, AssistantNoticeAction> = when (error) {
         CloudAssistantError.InvalidKey -> "Fix in Settings" to AssistantNoticeAction.OPEN_AI_SETTINGS
         CloudAssistantError.PrivacyPolicyRequired -> "Privacy settings" to AssistantNoticeAction.OPEN_OPENROUTER_PRIVACY
-        CloudAssistantError.PaidModelBlocked -> "AI settings" to AssistantNoticeAction.OPEN_AI_SETTINGS
+        CloudAssistantError.PaidModelBlocked,
+        CloudAssistantError.ReasoningBudgetExhausted,
+        -> "AI settings" to AssistantNoticeAction.OPEN_AI_SETTINGS
         CloudAssistantError.RateLimited,
         CloudAssistantError.Offline,
         CloudAssistantError.Timeout,

@@ -34,6 +34,9 @@ sealed class CloudAssistantError(val userMessage: String) {
     data object Offline : CloudAssistantError("You're offline. Showing the on-device summary.")
     data object Timeout : CloudAssistantError("The model took too long to respond.")
     data object EmptyResponse : CloudAssistantError("The model returned an empty answer.")
+    data object ReasoningBudgetExhausted : CloudAssistantError(
+        "This model spent its entire token limit on reasoning without returning an answer. Switch models in Settings › AI or retry.",
+    )
     data object PrivacyPolicyRequired : CloudAssistantError(
         "OpenRouter blocked this :free model under your data-retention policy. Adjust free-endpoint settings at openrouter.ai/settings/privacy.",
     )
@@ -106,10 +109,12 @@ Rules: cite block ids like [p3] after every claim; stay faithful to the page; di
         internal const val FOLLOW_UP_INSTRUCTION = """Answer my question about the page. Start with the direct answer, then add brief supporting detail (short paragraphs or "- " bullets). Cite blocks like [p4] after each claim. If the page does not answer it, say "The page doesn't say." and, only if helpful, add one line of general background clearly labeled "Background:" without citations.
 After the answer, add one line starting with "? " suggesting a natural next question."""
 
-        private const val SUMMARY_MAX_TOKENS = 1_400
-        private const val DEEP_ANALYSIS_MAX_TOKENS = 2_400
-        private const val ANSWER_MAX_TOKENS = 1_100
-        private const val DEEP_ANSWER_MAX_TOKENS = 1_800
+        // On Chat Completions (OpenRouter & Gemini), max_tokens covers reasoning + visible output
+        // combined. Give thinking models ample headroom while the prompt bounds visible output.
+        internal const val SUMMARY_MAX_TOKENS = 4_096
+        internal const val DEEP_ANALYSIS_MAX_TOKENS = 6_144
+        internal const val ANSWER_MAX_TOKENS = 3_072
+        internal const val DEEP_ANSWER_MAX_TOKENS = 4_096
     }
 
     /** Streams a structured everyday summary. [onPartialText] receives the accumulated text so far. */
@@ -197,6 +202,7 @@ After the answer, add one line starting with "? " suggesting a natural next ques
         messages: JsonArray,
         maxTokens: Int,
         reasoningEffort: String = "low",
+        disableOpenRouterReasoning: Boolean = false,
     ): String {
         enforceFreeOnly(target)
         val body = buildJsonObject {
@@ -213,6 +219,14 @@ After the answer, add one line starting with "? " suggesting a natural next ques
                             put("completion", 0)
                         }
                         put("allow_fallbacks", true)
+                    }
+                    putJsonObject("reasoning") {
+                        if (disableOpenRouterReasoning) {
+                            put("enabled", false)
+                        } else {
+                            put("effort", reasoningEffort)
+                            put("exclude", true)
+                        }
                     }
                 }
                 CloudAiProvider.GEMINI -> {
@@ -239,6 +253,13 @@ After the answer, add one line starting with "? " suggesting a natural next ques
         if (!allowed) throw CloudAssistantException(CloudAssistantError.PaidModelBlocked)
     }
 
+    private data class StreamAttemptResult(
+        val text: String,
+        val finishReason: String?,
+        val streamError: CloudAssistantError?,
+        val httpFailure: CloudHttpResponse? = null,
+    )
+
     private suspend fun streamChat(
         target: CloudAiTarget,
         messages: JsonArray,
@@ -246,9 +267,73 @@ After the answer, add one line starting with "? " suggesting a natural next ques
         reasoningEffort: String = "low",
         onPartialText: (String) -> Unit,
     ): String = withContext(ioDispatcher) {
-        val body = buildRequestBody(target, messages, maxTokens, reasoningEffort)
         val headers = headersFor(target)
+        val firstAttempt = executeStreamAttempt(
+            target = target,
+            headers = headers,
+            body = buildRequestBody(
+                target = target,
+                messages = messages,
+                maxTokens = maxTokens,
+                reasoningEffort = reasoningEffort,
+                disableOpenRouterReasoning = false,
+            ),
+            onPartialText = onPartialText,
+        )
+        firstAttempt.httpFailure?.let {
+            throw CloudAssistantException(mapHttpError(it.status, it.body))
+        }
+        firstAttempt.streamError?.let {
+            if (firstAttempt.text.isEmpty()) throw CloudAssistantException(it)
+        }
+        if (firstAttempt.text.isNotEmpty()) return@withContext firstAttempt.text
+
+        // If a reasoning-on-by-default OpenRouter model spent the whole max_tokens budget on
+        // hidden thinking tokens (finish_reason == "length" with zero visible content), retry
+        // once with reasoning explicitly disabled.
+        if (target.provider == CloudAiProvider.OPENROUTER &&
+            isLengthFinishReason(firstAttempt.finishReason)
+        ) {
+            val retryAttempt = executeStreamAttempt(
+                target = target,
+                headers = headers,
+                body = buildRequestBody(
+                    target = target,
+                    messages = messages,
+                    maxTokens = maxOf(maxTokens, SUMMARY_MAX_TOKENS),
+                    reasoningEffort = reasoningEffort,
+                    disableOpenRouterReasoning = true,
+                ),
+                onPartialText = onPartialText,
+            )
+            retryAttempt.httpFailure?.let { failed ->
+                // Mandatory-reasoning models reject `reasoning: { enabled: false }` with 400/422.
+                if (failed.status == 400 || failed.status == 422) {
+                    throw CloudAssistantException(CloudAssistantError.ReasoningBudgetExhausted)
+                }
+                throw CloudAssistantException(mapHttpError(failed.status, failed.body))
+            }
+            retryAttempt.streamError?.let {
+                if (retryAttempt.text.isEmpty()) throw CloudAssistantException(it)
+            }
+            if (retryAttempt.text.isNotEmpty()) return@withContext retryAttempt.text
+            throw CloudAssistantException(CloudAssistantError.ReasoningBudgetExhausted)
+        }
+
+        if (isLengthFinishReason(firstAttempt.finishReason)) {
+            throw CloudAssistantException(CloudAssistantError.ReasoningBudgetExhausted)
+        }
+        throw CloudAssistantException(CloudAssistantError.EmptyResponse)
+    }
+
+    private suspend fun executeStreamAttempt(
+        target: CloudAiTarget,
+        headers: Map<String, String>,
+        body: String,
+        onPartialText: (String) -> Unit,
+    ): StreamAttemptResult {
         val accumulated = StringBuilder()
+        var finishReason: String? = null
         var streamError: CloudAssistantError? = null
         val ctx = currentCoroutineContext()
 
@@ -259,12 +344,15 @@ After the answer, add one line starting with "? " suggesting a natural next ques
                 jsonBody = body,
                 isCancelled = { !ctx.isActive },
             ) { line ->
-                val delta = parseSseLine(line)
-                when (delta) {
-                    is SseDelta.Text -> {
-                        accumulated.append(delta.text)
-                        val snapshot = accumulated.toString()
-                        onPartialText(snapshot)
+                when (val delta = parseSseLine(line)) {
+                    is SseDelta.Chunk -> {
+                        if (!delta.text.isNullOrEmpty()) {
+                            accumulated.append(delta.text)
+                            onPartialText(accumulated.toString())
+                        }
+                        if (!delta.finishReason.isNullOrBlank()) {
+                            finishReason = delta.finishReason
+                        }
                     }
                     is SseDelta.Error -> streamError = delta.error
                     SseDelta.None -> Unit
@@ -276,25 +364,35 @@ After the answer, add one line starting with "? " suggesting a natural next ques
             throw CloudAssistantException(CloudAssistantError.Offline)
         } catch (e: IOException) {
             ctx.ensureActive()
-            if (accumulated.isNotEmpty()) {
+            if (accumulated.isNotBlank()) {
                 // Mid-stream drop: keep what we have rather than discarding a useful partial answer.
-                return@withContext accumulated.toString()
+                return StreamAttemptResult(
+                    text = accumulated.toString().trim(),
+                    finishReason = finishReason,
+                    streamError = null,
+                )
             }
             throw CloudAssistantException(CloudAssistantError.Offline)
         }
         ctx.ensureActive()
 
         if (!response.isSuccess) {
-            throw CloudAssistantException(mapHttpError(response.status, response.body))
+            return StreamAttemptResult(
+                text = "",
+                finishReason = finishReason,
+                streamError = streamError,
+                httpFailure = response,
+            )
         }
-        streamError?.let { if (accumulated.isEmpty()) throw CloudAssistantException(it) }
-        val text = accumulated.toString().trim()
-        if (text.isEmpty()) throw CloudAssistantException(CloudAssistantError.EmptyResponse)
-        text
+        return StreamAttemptResult(
+            text = accumulated.toString().trim(),
+            finishReason = finishReason,
+            streamError = streamError,
+        )
     }
 
     internal sealed interface SseDelta {
-        data class Text(val text: String) : SseDelta
+        data class Chunk(val text: String?, val finishReason: String?) : SseDelta
         data class Error(val error: CloudAssistantError) : SseDelta
         data object None : SseDelta
     }
@@ -319,10 +417,37 @@ After the answer, add one line starting with "? " suggesting a natural next ques
 
         val choices = obj["choices"] as? JsonArray ?: return SseDelta.None
         val first = choices.firstOrNull() as? JsonObject ?: return SseDelta.None
-        val delta = (first["delta"] as? JsonObject) ?: (first["message"] as? JsonObject) ?: return SseDelta.None
-        val content = (delta["content"] as? JsonPrimitive)?.contentOrNull
-        return if (content.isNullOrEmpty()) SseDelta.None else SseDelta.Text(content)
+        val finishReason = ((first["finish_reason"] as? JsonPrimitive)?.contentOrNull
+            ?: (first["native_finish_reason"] as? JsonPrimitive)?.contentOrNull)
+            ?.takeIf { it.isNotBlank() }
+        val delta = (first["delta"] as? JsonObject) ?: (first["message"] as? JsonObject)
+        val content = extractContentText(delta?.get("content"))
+        return if (content.isNullOrEmpty() && finishReason == null) {
+            SseDelta.None
+        } else {
+            SseDelta.Chunk(
+                text = content?.takeIf { it.isNotEmpty() },
+                finishReason = finishReason,
+            )
+        }
     }
+
+    private fun extractContentText(element: kotlinx.serialization.json.JsonElement?): String? = when (element) {
+        is JsonPrimitive -> element.contentOrNull
+        is JsonArray -> buildString {
+            element.forEach { part ->
+                val obj = part as? JsonObject ?: return@forEach
+                val text = (obj["text"] as? JsonPrimitive)?.contentOrNull
+                if (!text.isNullOrEmpty()) append(text)
+            }
+        }.takeIf { it.isNotEmpty() }
+        else -> null
+    }
+
+    private fun isLengthFinishReason(reason: String?): Boolean =
+        reason.equals("length", ignoreCase = true) ||
+            reason.equals("max_tokens", ignoreCase = true) ||
+            reason.equals("max_output_tokens", ignoreCase = true)
 
     internal fun mapHttpError(status: Int, body: String): CloudAssistantError {
         val detail = extractErrorMessage(body)
