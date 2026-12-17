@@ -8,7 +8,7 @@
 
 ## Verified Benchmarks (Android 16 KVM Head-to-Head)
 
-Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal** (`v0.2.4` arm64 APK `9.61 MiB`; runtime metrics from the full 4-browser Android 16 session on the same engine & startup path), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
+Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal** (`v0.2.5` arm64 APK `9.61 MiB`; runtime metrics from the full 4-browser Android 16 session on the same engine & startup path), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
 
 | Metric | **Focal** | Chrome 133 | Brave 1.100 | Firefox 161 |
 | :--- | :---: | :---: | :---: | :---: |
@@ -33,7 +33,7 @@ Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `s
 - **Search-First Launch & Inline Intelligence**:
   - Opens directly above your keyboard with Double-Space site chips (`im␣␣`, `gh␣␣`, `hn␣␣`, `wk␣␣`), instant offline math/unit/date evaluation, local bookmark/history suggestions, and a 1-tap inline Default Search Engine switcher (`DuckDuckGo`, `Google`, `Google AI`, `Kagi`, `Brave`, `Perplexity`, `Custom`).
 - **Built-In Rust Adblocker & 4-Layer Cookie Banner Shield**:
-  - Brave's [`adblock-rust`](https://github.com/brave/adblock-rust) compiled via `cargo-ndk` (`opt-level = 3`, zero-copy JNI) with opt-in community filter lists (`EasyList`, `EasyPrivacy`, `EasyList Cookie`, custom URLs), pre-paint cosmetic hiding, interactive **Element Zapper**, automatic tracking-parameter stripping, `Sec-GPC: 1`, and a **4-layer Cookie Banner Shield** (CMP network blocking, pre-paint CSS suppression, automated Reject-All dismissal, and scroll-lock recovery).
+  - Brave's [`adblock-rust`](https://github.com/brave/adblock-rust) compiled via `cargo-ndk` (`opt-level = 3`, zero-copy JNI) with daily auto-updating community filter lists (`EasyList`, `EasyPrivacy`, `EasyList Cookie`, custom URLs), pre-paint cosmetic hiding, interactive **Element Zapper**, automatic tracking-parameter stripping, `Sec-GPC: 1`, and a **4-layer Cookie Banner Shield** (CMP network blocking, pre-paint CSS suppression, automated Reject-All dismissal, and scroll-lock recovery).
 - **Private Aperture (`◎`) & On-Demand Permissions**:
   - Isolated ephemeral WebView profile (`focal_ephemeral`) with zero SQLite history/tab writes, zero disk thumbnail/favicon caching, zero background update checks, and optional biometric/device-credential lock.
   - Camera, Microphone, and Location permissions are strictly on-demand — requested from Android only after you explicitly approve a site's origin prompt inside Focal.
