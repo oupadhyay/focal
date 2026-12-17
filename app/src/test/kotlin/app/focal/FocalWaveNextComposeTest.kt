@@ -270,6 +270,9 @@ class FocalWaveNextComposeTest {
 
         composeRule.onNodeWithTag("settings_deamp_toggle").scrollToIfOverflowing().performClick()
         assertFalse(updatedSettings.deAmpEnabled)
+
+        composeRule.onNodeWithTag("settings_auto_update_filters_toggle").scrollToIfOverflowing().performClick()
+        assertFalse(updatedSettings.autoUpdateFilterListsEnabled)
     }
 
     private fun androidx.compose.ui.test.SemanticsNodeInteraction.scrollToIfOverflowing():

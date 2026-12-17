@@ -143,6 +143,7 @@ class AdblockFilterListManager internal constructor(
     private val mutex = Mutex()
     private val persistedStateHydrated = AtomicBoolean(!hasDeferredPrefsSource)
     private val hydrationScheduled = AtomicBoolean(!hasDeferredPrefsSource)
+    private var pendingRecompile: Boolean = false
     private val _state = MutableStateFlow(
         if (prefs != null) {
             loadPersistedState(prefs)
@@ -282,6 +283,7 @@ class AdblockFilterListManager internal constructor(
 
                 var updatedCount = 0
                 var failedCount = 0
+                var anyContentChanged = false
                 var firstError: String? = null
                 val now = nowProvider()
 
@@ -306,22 +308,12 @@ class AdblockFilterListManager internal constructor(
                                 if (firstError == null) firstError = err
                                 entry.copy(lastError = "Invalid filter list format")
                             } else {
-                                val writeResult = runCatching {
-                                    bodyFile.parentFile?.mkdirs()
-                                    val tmp = File(bodyFile.parentFile, "${bodyFile.name}.tmp")
-                                    tmp.writeText(sanitized.text, StandardCharsets.UTF_8)
-                                    if (!tmp.renameTo(bodyFile)) {
-                                        tmp.copyTo(bodyFile, overwrite = true)
-                                        tmp.delete()
-                                    }
-                                }
-                                if (writeResult.isFailure) {
-                                    failedCount++
-                                    val reason = writeResult.exceptionOrNull()?.message ?: "Storage write error"
-                                    val err = "${entry.name}: $reason"
-                                    if (firstError == null) firstError = err
-                                    entry.copy(lastError = "Storage write error")
-                                } else {
+                                val sanitizedBytes = sanitized.text.toByteArray(StandardCharsets.UTF_8)
+                                val unchangedOnDisk = bodyFile.isFile &&
+                                    bodyFile.length() == sanitizedBytes.size.toLong() &&
+                                    runCatching { bodyFile.readBytes().contentEquals(sanitizedBytes) }
+                                        .getOrDefault(false)
+                                if (unchangedOnDisk) {
                                     updatedCount++
                                     entry.copy(
                                         ruleCount = sanitized.ruleCount,
@@ -329,6 +321,32 @@ class AdblockFilterListManager internal constructor(
                                         etag = response.etag ?: entry.etag,
                                         lastError = null,
                                     )
+                                } else {
+                                    val writeResult = runCatching {
+                                        bodyFile.parentFile?.mkdirs()
+                                        val tmp = File(bodyFile.parentFile, "${bodyFile.name}.tmp")
+                                        tmp.writeBytes(sanitizedBytes)
+                                        if (!tmp.renameTo(bodyFile)) {
+                                            tmp.copyTo(bodyFile, overwrite = true)
+                                            tmp.delete()
+                                        }
+                                    }
+                                    if (writeResult.isFailure) {
+                                        failedCount++
+                                        val reason = writeResult.exceptionOrNull()?.message ?: "Storage write error"
+                                        val err = "${entry.name}: $reason"
+                                        if (firstError == null) firstError = err
+                                        entry.copy(lastError = "Storage write error")
+                                    } else {
+                                        anyContentChanged = true
+                                        updatedCount++
+                                        entry.copy(
+                                            ruleCount = sanitized.ruleCount,
+                                            lastUpdatedEpochMs = now,
+                                            etag = response.etag ?: entry.etag,
+                                            lastError = null,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -341,7 +359,13 @@ class AdblockFilterListManager internal constructor(
                     }
                 }
 
-                val reloaded = recompileEnabledCachedListsLocked(refreshedLists)
+                val resolvedDat = NativeAdblockController.resolveVersionedCacheFile(datCacheFile)
+                val hasCompiledDat = resolvedDat.isFile && resolvedDat.length() > 0L
+                val reloaded = if (anyContentChanged || pendingRecompile || !hasCompiledDat) {
+                    recompileEnabledCachedListsLocked(refreshedLists)
+                } else {
+                    false
+                }
                 val totalRules = refreshedLists
                     .filter { it.isEnabled }
                     .sumOf { it.ruleCount }
@@ -378,7 +402,18 @@ class AdblockFilterListManager internal constructor(
             combined.append(text)
             totalChars += text.length
         }
-        return onCompileRules(combined.toString(), datCacheFile)
+        val compiled = onCompileRules(combined.toString(), datCacheFile)
+        setPendingRecompile(!compiled)
+        return compiled
+    }
+
+    private fun setPendingRecompile(pending: Boolean) {
+        val persistedMatches = resolvedPrefs?.getBoolean(KEY_PENDING_RECOMPILE, false) == pending
+        if (pendingRecompile == pending && (resolvedPrefs == null || persistedMatches)) {
+            return
+        }
+        pendingRecompile = pending
+        resolvedPrefs?.edit()?.putBoolean(KEY_PENDING_RECOMPILE, pending)?.apply()
     }
 
     private fun listBodyFile(listId: String): File {
@@ -387,20 +422,49 @@ class AdblockFilterListManager internal constructor(
     }
 
     private fun loadPersistedState(targetPrefs: SharedPreferences? = resolvedPrefs): AdblockFilterListsState {
+        pendingRecompile = targetPrefs?.getBoolean(KEY_PENDING_RECOMPILE, false) ?: false
         val raw = targetPrefs?.getString(KEY_LISTS_SERIALIZED, null)
         val lastRefresh = targetPrefs?.getLong(KEY_LAST_REFRESH_MS, 0L) ?: 0L
         val entries = if (raw.isNullOrBlank()) {
             DEFAULT_BUILT_IN_LISTS
         } else {
-            mergeWithBuiltIns(deserializeEntries(raw))
+            val merged = mergeWithBuiltIns(deserializeEntries(raw))
+            if (!targetPrefs.getBoolean(KEY_MIGRATED_EASYLIST_COOKIE_DEFAULT_V1, false)) {
+                val migrated = applyEasyListCookieDefaultMigration(merged)
+                val editor = targetPrefs.edit()
+                    .putBoolean(KEY_MIGRATED_EASYLIST_COOKIE_DEFAULT_V1, true)
+                if (migrated !== merged) {
+                    editor.putString(KEY_LISTS_SERIALIZED, serializeEntries(migrated))
+                }
+                editor.apply()
+                migrated
+            } else {
+                merged
+            }
         }
         return buildUiState(entries, isUpdating = false, lastRefreshEpochMs = lastRefresh)
+    }
+
+    private fun applyEasyListCookieDefaultMigration(
+        entries: List<AdblockFilterListEntry>,
+    ): List<AdblockFilterListEntry> {
+        val idx = entries.indexOfFirst { it.id == EASYLIST_COOKIE_ID }
+        if (idx < 0) return entries
+        val existing = entries[idx]
+        val neverFetched = existing.ruleCount == 0 &&
+            existing.lastUpdatedEpochMs == 0L &&
+            existing.etag == null
+        if (existing.isEnabled || !neverFetched) return entries
+        return entries.toMutableList().apply {
+            this[idx] = existing.copy(isEnabled = true)
+        }
     }
 
     private fun persistEntries(entries: List<AdblockFilterListEntry>, lastRefreshEpochMs: Long) {
         resolvedPrefs?.edit()
             ?.putString(KEY_LISTS_SERIALIZED, serializeEntries(entries))
             ?.putLong(KEY_LAST_REFRESH_MS, lastRefreshEpochMs)
+            ?.putBoolean(KEY_MIGRATED_EASYLIST_COOKIE_DEFAULT_V1, true)
             ?.apply()
     }
 
@@ -449,6 +513,9 @@ class AdblockFilterListManager internal constructor(
         private const val PREFS_NAME = "focal_adblock_filter_lists"
         private const val KEY_LISTS_SERIALIZED = "lists_v1"
         private const val KEY_LAST_REFRESH_MS = "last_refresh_epoch_ms"
+        private const val KEY_MIGRATED_EASYLIST_COOKIE_DEFAULT_V1 = "migrated_easylist_cookie_default_v1"
+        private const val KEY_PENDING_RECOMPILE = "pending_recompile_v1"
+        private const val EASYLIST_COOKIE_ID = "easylist_cookie"
         const val MAX_CUSTOM_LISTS: Int = 16
         const val MAX_LIST_BYTES: Int = 12 * 1024 * 1024 // 12 MiB per list
         const val MAX_COMBINED_RULE_CHARS: Int = 28 * 1024 * 1024 // 28M chars cap across all lists
@@ -483,11 +550,11 @@ class AdblockFilterListManager internal constructor(
                 isEnabled = true,
             ),
             AdblockFilterListEntry(
-                id = "easylist_cookie",
+                id = EASYLIST_COOKIE_ID,
                 name = "EasyList Cookie",
                 url = "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
                 isBuiltIn = true,
-                isEnabled = false,
+                isEnabled = true,
             ),
         )
 

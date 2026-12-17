@@ -7,7 +7,7 @@ Planned features and improvements intentionally deferred beyond `v0.2.0` to keep
 - [ ] **Android Custom Tabs (`CustomTabsService`)**: Expose an in-app Custom Tabs host so links tapped in third-party apps (Reddit, Slack, Gmail, Bluesky, X) can open inside a lightweight Smoked Glass Focal sheet.
 
 ## Adblock & Privacy
-- [ ] **Automatic Background Adblock Filter-List Updates**: Periodic idle/unmetered `WorkManager` refresh for enabled community lists in [`AdblockFilterListManager`](core/adblock-rust/src/main/kotlin/app/focal/adblock/AdblockFilterListManager.kt) (and evaluate enabling `EasyList Cookie` by default alongside the built-in 4-layer Cookie Banner Shield).
+- [x] **Automatic Background Adblock Filter-List Updates**: Periodic idle/unmetered `WorkManager` refresh for enabled community lists in [`AdblockFilterListManager`](core/adblock-rust/src/main/kotlin/app/focal/adblock/AdblockFilterListManager.kt) (daily over unmetered Wi-Fi when battery isn't low, skipping unchanged `.dat` recompiles, toggleable in settings, with `EasyList Cookie` enabled by default alongside the built-in 4-layer Cookie Banner Shield — shipped in `v0.2.5`).
 
 ## Multi-Device Sync & Desktop Bridge (Deferred)
 - [ ] **Cloudflare Worker E2EE Sync Relay**: Re-enable [`FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED`](app/src/main/kotlin/app/focal/FocalFeatureFlags.kt) once a hosted relay (or guided self-host setup flow for [`sync-relay/`](sync-relay/README.md)) is deployed.

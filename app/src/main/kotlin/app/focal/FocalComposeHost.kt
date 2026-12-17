@@ -408,8 +408,19 @@ internal fun FocalRootCoordinator(
         mutableStateOf(sessionVm.initialBrowserSettings)
     }
     val updateBrowserSettings: (FocalBrowserSettings) -> Unit = { updated ->
+        val previous = browserSettings
         browserSettings = updated
         settingsStore.write(updated)
+        if (updated.autoUpdateFilterListsEnabled != previous.autoUpdateFilterListsEnabled) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    AdblockFilterListUpdateWorker.syncSchedule(
+                        context = context,
+                        enabled = settingsStore.read().autoUpdateFilterListsEnabled,
+                    )
+                }
+            }
+        }
     }
     LaunchedEffect(browserSettings.biometricPrivateLockEnabled, allActiveTabs) {
         onSyncStopSecurityState(browserSettings.biometricPrivateLockEnabled, allActiveTabs)
@@ -2938,6 +2949,8 @@ internal fun FocalRootCoordinator(
                                     filterListStatusMessage = when {
                                         summary.failedCount > 0 && summary.updatedCount == 0 ->
                                             summary.firstError ?: "Failed to update filter lists"
+                                        summary.totalRulesCompiled > 0 && !summary.engineReloaded ->
+                                            "All lists up to date (${String.format(Locale.getDefault(), "%,d", summary.totalRulesCompiled)} rules)"
                                         summary.totalRulesCompiled > 0 ->
                                             "Compiled ${String.format(Locale.getDefault(), "%,d", summary.totalRulesCompiled)} rules"
                                         else -> "Core rules active"

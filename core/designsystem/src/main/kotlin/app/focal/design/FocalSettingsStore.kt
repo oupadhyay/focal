@@ -103,6 +103,7 @@ data class FocalBrowserSettings(
     val deAmpEnabled: Boolean = true,
     val passkeysEnabled: Boolean = true,
     val blockCookieBanners: Boolean = true,
+    val autoUpdateFilterListsEnabled: Boolean = true,
 ) {
     /**
      * Resolves the effective `%s` search URL template, falling back cleanly to
@@ -193,6 +194,10 @@ class FocalSettingsStore internal constructor(
                 KEY_BLOCK_COOKIE_BANNERS,
                 defaults.blockCookieBanners,
             ),
+            autoUpdateFilterListsEnabled = prefs.getBoolean(
+                KEY_AUTO_UPDATE_FILTER_LISTS,
+                defaults.autoUpdateFilterListsEnabled,
+            ),
         )
     }
 
@@ -208,6 +213,7 @@ class FocalSettingsStore internal constructor(
             .putBoolean(KEY_DE_AMP_ENABLED, settings.deAmpEnabled)
             .putBoolean(KEY_PASSKEYS_ENABLED, settings.passkeysEnabled)
             .putBoolean(KEY_BLOCK_COOKIE_BANNERS, settings.blockCookieBanners)
+            .putBoolean(KEY_AUTO_UPDATE_FILTER_LISTS, settings.autoUpdateFilterListsEnabled)
             .apply()
     }
 
@@ -223,5 +229,6 @@ class FocalSettingsStore internal constructor(
         private const val KEY_DE_AMP_ENABLED = "de_amp_enabled"
         private const val KEY_PASSKEYS_ENABLED = "passkeys_enabled"
         private const val KEY_BLOCK_COOKIE_BANNERS = "block_cookie_banners_enabled"
+        private const val KEY_AUTO_UPDATE_FILTER_LISTS = "auto_update_filter_lists_enabled"
     }
 }

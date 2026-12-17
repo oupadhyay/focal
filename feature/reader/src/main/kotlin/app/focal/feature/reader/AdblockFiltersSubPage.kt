@@ -147,6 +147,19 @@ internal fun AdblockFiltersSubPage(
 
             FocalHairlineDivider()
 
+            FocalToggleRow(
+                title = "Auto-Update Filter Lists",
+                subtitle = "Daily refresh over Wi-Fi when battery isn't low",
+                icon = FocalGlyphs.Reload,
+                checked = settings.autoUpdateFilterListsEnabled,
+                onCheckedChange = { checked ->
+                    onUpdateSettings(settings.copy(autoUpdateFilterListsEnabled = checked))
+                },
+                modifier = Modifier.testTag("settings_auto_update_filters_toggle"),
+            )
+
+            FocalHairlineDivider()
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

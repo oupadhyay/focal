@@ -113,6 +113,10 @@ class AmpAndFilterListTest {
                             FilterListFetchResponse.Content(
                                 text = "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>",
                             )
+                        url.contains("fanboy-cookiemonster.txt") ->
+                            FilterListFetchResponse.Content(
+                                text = "##.cookie-banner-test\n",
+                            )
                         else ->
                             FilterListFetchResponse.Content(
                                 text = "||telemetry.example.org^\n",
@@ -134,15 +138,16 @@ class AmpAndFilterListTest {
             // Refresh enabled lists (rejects HTML error page on EasyPrivacy, compiles valid lists)
             val summary = manager.refreshEnabledLists()
             assertTrue(summary.engineReloaded)
-            assertEquals(3, summary.updatedCount)
+            assertEquals(4, summary.updatedCount)
             assertEquals(1, summary.failedCount)
-            assertEquals(4, summary.totalRulesCompiled)
+            assertEquals(5, summary.totalRulesCompiled)
             assertTrue(compiledPayloads.last().contains("||tracker.custom.example^"))
             assertTrue(compiledPayloads.last().contains("||ads.example.net^"))
+            assertTrue(compiledPayloads.last().contains("##.cookie-banner-test"))
 
             // Second refresh hits ETag 304 NotModified for custom list
             val secondSummary = manager.refreshEnabledLists()
-            assertEquals(3, secondSummary.updatedCount)
+            assertEquals(4, secondSummary.updatedCount)
 
             // Remove custom list recompiles without custom rules
             assertTrue(manager.removeCustomList(customEntry.id))
@@ -153,16 +158,16 @@ class AmpAndFilterListTest {
     }
 
     @Test
-    fun filterListManager_includesDisabledEasyListCookieBuiltInAndDefersPrefsProviderOutOfConstructor() = runBlocking {
+    fun filterListManager_enablesEasyListCookieByDefaultAndDefersPrefsProviderOutOfConstructor() = runBlocking {
         val defaults = AdblockFilterListManager.DEFAULT_BUILT_IN_LISTS
-        assertEquals(3, defaults.count { it.isEnabled })
+        assertEquals(4, defaults.count { it.isEnabled })
 
         val cookieList = defaults.firstOrNull { it.id == "easylist_cookie" }
         assertNotNull(cookieList)
         assertEquals("EasyList Cookie", cookieList!!.name)
         assertEquals("https://secure.fanboy.co.nz/fanboy-cookiemonster.txt", cookieList.url)
         assertTrue(cookieList.isBuiltIn)
-        assertFalse(cookieList.isEnabled)
+        assertTrue(cookieList.isEnabled)
 
         val tempDir = Files.createTempDirectory("focal-lazy-prefs-test").toFile()
         try {
@@ -190,6 +195,147 @@ class AmpAndFilterListTest {
     }
 
     @Test
+    fun filterListManager_skipsRecompileWhenEnabledListsUnchangedAndDatExists() = runBlocking {
+        val tempDir = Files.createTempDirectory("focal-filters-skip-test").toFile()
+        try {
+            val prefs = InMemorySharedPreferences()
+            val datFile = File(tempDir, NativeAdblockController.VERSIONED_CACHE_FILENAME)
+            var compileCount = 0
+            var nextCompileResult = true
+            var easyListBody = "||ads-v1.example^\n"
+            var easyListEtag = "etag-el-1"
+
+            val manager = AdblockFilterListManager(
+                prefs = prefs,
+                listsDir = File(tempDir, "lists"),
+                datCacheFile = datFile,
+                onCompileRules = { _, target ->
+                    compileCount++
+                    if (nextCompileResult) {
+                        target.parentFile?.mkdirs()
+                        target.writeBytes(byteArrayOf(1, 2, 3, 4))
+                    }
+                    nextCompileResult
+                },
+                fetcher = FilterListFetcher { url, etag ->
+                    when {
+                        url.contains("easylist.txt") && etag == easyListEtag ->
+                            FilterListFetchResponse.NotModified
+                        url.contains("easylist.txt") ->
+                            FilterListFetchResponse.Content(easyListBody, etag = easyListEtag)
+                        url.contains("easyprivacy.txt") ->
+                            FilterListFetchResponse.Content("||privacy.example^\n")
+                        url.contains("fanboy-cookiemonster.txt") ->
+                            FilterListFetchResponse.Content("##.cookie-wall\n")
+                        else ->
+                            FilterListFetchResponse.Content("||peter.example^\n")
+                    }
+                },
+                nowProvider = { 1_760_000_000_000L },
+            )
+
+            // Initial download writes lists + compiles .dat
+            val first = manager.refreshEnabledLists()
+            assertTrue(first.engineReloaded)
+            assertEquals(1, compileCount)
+            assertEquals(4, first.updatedCount)
+            assertEquals(4, first.totalRulesCompiled)
+
+            // Repeat refresh with 304 + identical 200 bodies (no ETag) skips recompile while .dat exists
+            val second = manager.refreshEnabledLists()
+            assertFalse(second.engineReloaded)
+            assertEquals(1, compileCount)
+            assertEquals(4, second.updatedCount)
+            assertEquals(0, second.failedCount)
+            assertEquals(4, second.totalRulesCompiled)
+
+            // Deleting .dat forces recompile even when all lists are unchanged
+            assertTrue(datFile.delete())
+            val third = manager.refreshEnabledLists()
+            assertTrue(third.engineReloaded)
+            assertEquals(2, compileCount)
+
+            // Updating a list body triggers recompile
+            easyListBody = "||ads-v2.example^\n||ads-extra.example^\n"
+            easyListEtag = "etag-el-2"
+            val fourth = manager.refreshEnabledLists()
+            assertTrue(fourth.engineReloaded)
+            assertEquals(3, compileCount)
+            assertEquals(5, fourth.totalRulesCompiled)
+
+            // Failed compile marks pending recompile so next unchanged refresh retries compilation
+            nextCompileResult = false
+            easyListBody = "||ads-v3.example^\n"
+            easyListEtag = "etag-el-3"
+            val fifth = manager.refreshEnabledLists()
+            assertFalse(fifth.engineReloaded)
+            assertEquals(4, compileCount)
+
+            nextCompileResult = true
+            val sixth = manager.refreshEnabledLists()
+            assertTrue(sixth.engineReloaded)
+            assertEquals(5, compileCount)
+
+            // Once succeeded, subsequent unchanged refresh skips again
+            val seventh = manager.refreshEnabledLists()
+            assertFalse(seventh.engineReloaded)
+            assertEquals(5, compileCount)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun filterListManager_migratesLegacyDisabledEasyListCookieOnceWithoutOverridingOptOut() = runBlocking {
+        val tempDir = Files.createTempDirectory("focal-filters-migrate-test").toFile()
+        try {
+            fun newManager(prefs: android.content.SharedPreferences) = AdblockFilterListManager(
+                prefs = prefs,
+                listsDir = File(tempDir, "lists"),
+                datCacheFile = File(tempDir, NativeAdblockController.VERSIONED_CACHE_FILENAME),
+                onCompileRules = { _, _ -> true },
+            )
+
+            // A) Legacy persisted entry: disabled and never fetched -> auto-enabled once
+            val legacyPrefs = InMemorySharedPreferences()
+            legacyPrefs.edit()
+                .putString(
+                    "lists_v1",
+                    "easylist_cookie\tEasyList Cookie\thttps://secure.fanboy.co.nz/fanboy-cookiemonster.txt\t1\t0\t0\t0\t\t",
+                )
+                .apply()
+            val migrated = newManager(legacyPrefs)
+            assertTrue(migrated.state.value.lists.first { it.id == "easylist_cookie" }.isEnabled)
+
+            // Turning it off afterwards must persist across reloads
+            assertTrue(migrated.setListEnabled("easylist_cookie", false))
+            val reloadedAfterOptOut = newManager(legacyPrefs)
+            assertFalse(reloadedAfterOptOut.state.value.lists.first { it.id == "easylist_cookie" }.isEnabled)
+
+            // B) Legacy persisted entry: previously fetched, then disabled -> stay disabled
+            val optedOutPrefs = InMemorySharedPreferences()
+            optedOutPrefs.edit()
+                .putString(
+                    "lists_v1",
+                    "easylist_cookie\tEasyList Cookie\thttps://secure.fanboy.co.nz/fanboy-cookiemonster.txt\t1\t0\t420\t1700000000000\tetag-1\t",
+                )
+                .apply()
+            val preservedOptOut = newManager(optedOutPrefs)
+            assertFalse(preservedOptOut.state.value.lists.first { it.id == "easylist_cookie" }.isEnabled)
+
+            // C) Fresh install where user immediately disables EasyList Cookie -> stay disabled on reload
+            val freshPrefs = InMemorySharedPreferences()
+            val fresh = newManager(freshPrefs)
+            assertTrue(fresh.state.value.lists.first { it.id == "easylist_cookie" }.isEnabled)
+            assertTrue(fresh.setListEnabled("easylist_cookie", false))
+            val freshReloaded = newManager(freshPrefs)
+            assertFalse(freshReloaded.state.value.lists.first { it.id == "easylist_cookie" }.isEnabled)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun ampUrlCleaner_handlesUppercaseAmpAndUsqpFastPath() {
         val upper = AmpUrlCleaner.deampUrl(
             "https://publisher.example.com/story?id=5&AMP=1&USQP=mq331AQK",
@@ -197,5 +343,58 @@ class AmpAndFilterListTest {
         assertTrue(upper.wasDeAmped)
         assertEquals("amp_query", upper.wrapperKind)
         assertEquals("https://publisher.example.com/story?id=5", upper.url)
+    }
+
+    private class InMemorySharedPreferences : android.content.SharedPreferences {
+        private val values = LinkedHashMap<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = LinkedHashMap(values)
+        override fun getString(key: String?, defValue: String?): String? = (values[key] as? String) ?: defValue
+
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            (values[key] as? MutableSet<String>) ?: defValues
+
+        override fun getInt(key: String?, defValue: Int): Int = (values[key] as? Int) ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = (values[key] as? Long) ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = (values[key] as? Float) ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (values[key] as? Boolean) ?: defValue
+        override fun contains(key: String?): Boolean = values.containsKey(key)
+
+        override fun edit(): android.content.SharedPreferences.Editor =
+            object : android.content.SharedPreferences.Editor {
+                private val staged = LinkedHashMap<String, Any?>()
+                private val removals = LinkedHashSet<String>()
+                private var clearAll = false
+
+                override fun putString(key: String?, value: String?) = apply { if (key != null) staged[key] = value }
+                override fun putStringSet(key: String?, values: MutableSet<String>?) =
+                    apply { if (key != null) staged[key] = values?.toMutableSet() }
+
+                override fun putInt(key: String?, value: Int) = apply { if (key != null) staged[key] = value }
+                override fun putLong(key: String?, value: Long) = apply { if (key != null) staged[key] = value }
+                override fun putFloat(key: String?, value: Float) = apply { if (key != null) staged[key] = value }
+                override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) staged[key] = value }
+                override fun remove(key: String?) = apply { if (key != null) removals += key }
+                override fun clear() = apply { clearAll = true }
+                override fun commit(): Boolean {
+                    apply()
+                    return true
+                }
+
+                override fun apply() {
+                    if (clearAll) values.clear()
+                    removals.forEach { values.remove(it) }
+                    values.putAll(staged)
+                }
+            }
+
+        override fun registerOnSharedPreferenceChangeListener(
+            listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) = Unit
+
+        override fun unregisterOnSharedPreferenceChangeListener(
+            listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) = Unit
     }
 }

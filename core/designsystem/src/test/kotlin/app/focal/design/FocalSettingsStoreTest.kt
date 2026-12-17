@@ -21,6 +21,7 @@ class FocalSettingsStoreTest {
         assertTrue(settings.deAmpEnabled)
         assertTrue(settings.passkeysEnabled)
         assertTrue(settings.blockCookieBanners)
+        assertTrue(settings.autoUpdateFilterListsEnabled)
     }
 
     @Test
@@ -147,11 +148,13 @@ class FocalSettingsStoreTest {
             deAmpEnabled = false,
             passkeysEnabled = false,
             blockCookieBanners = false,
+            autoUpdateFilterListsEnabled = false,
         )
         store.write(updated)
         val restored = store.read()
         assertEquals(updated, restored)
         assertFalse(restored.blockCookieBanners)
+        assertFalse(restored.autoUpdateFilterListsEnabled)
     }
 
     private class InMemorySharedPreferences : SharedPreferences {

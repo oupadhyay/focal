@@ -14,6 +14,7 @@ import app.focal.ai.cloud.CloudAiSettingsStore
 import app.focal.ai.cloud.CloudPageAssistant
 import app.focal.database.FocalDatabase
 import app.focal.database.FocalDatabaseDefaults
+import app.focal.design.FocalSettingsStore
 import app.focal.engine.api.BrowserEngine
 import app.focal.engine.webview.WebViewBrowserEngine
 import app.focal.feature.tabs.AutoArchiveTabsWorker
@@ -167,10 +168,16 @@ class FocalApplication : Application(), Configuration.Provider {
                 }
             }
             launch {
-                // Defer WorkManager DB init & 12h idle-only JobScheduler registration past cold launch
+                // Defer WorkManager DB init & periodic JobScheduler registrations past cold launch
                 delay(10_000L)
                 runCatching {
                     AutoArchiveTabsWorker.schedulePeriodicSweep(this@FocalApplication)
+                }
+                runCatching {
+                    val autoUpdateFilters = FocalSettingsStore(this@FocalApplication)
+                        .read()
+                        .autoUpdateFilterListsEnabled
+                    AdblockFilterListUpdateWorker.syncSchedule(this@FocalApplication, autoUpdateFilters)
                 }
             }
         }
