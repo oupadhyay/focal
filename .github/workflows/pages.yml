@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
@@ -35,6 +36,21 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./website
+
+      - name: Wait for Pages artifact index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 12); do
+            COUNT=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=github-pages" --jq '.total_count' 2>/dev/null || echo 0)
+            if [ "${COUNT:-0}" -ge 1 ]; then
+              echo "Artifact github-pages visible after attempt $i"
+              sleep 2
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Proceeding after wait timeout; deploy-pages will perform final check"
 
       - name: Deploy to GitHub Pages
         id: deployment
