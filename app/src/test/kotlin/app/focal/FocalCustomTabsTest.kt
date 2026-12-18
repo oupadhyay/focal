@@ -253,6 +253,7 @@ class FocalCustomTabsTest {
         val db = Room.inMemoryDatabaseBuilder(app, FocalDatabase::class.java)
             .allowMainThreadQueries()
             .build()
+        db.openHelper.writableDatabase
         val syncManager = SyncRelaySessionManager(
             stateStore = InMemorySyncStateStore(),
             autoConnectRestoredSession = false,
@@ -282,6 +283,7 @@ class FocalCustomTabsTest {
         } finally {
             vm.viewModelScope.cancel()
             ShadowLooper.idleMainLooper()
+            Thread.sleep(60L)
             db.close()
         }
     }
@@ -293,6 +295,7 @@ class FocalCustomTabsTest {
         val db = Room.inMemoryDatabaseBuilder(app, FocalDatabase::class.java)
             .allowMainThreadQueries()
             .build()
+        db.openHelper.writableDatabase
         val syncManager = SyncRelaySessionManager(
             stateStore = InMemorySyncStateStore(),
             autoConnectRestoredSession = false,
@@ -320,6 +323,7 @@ class FocalCustomTabsTest {
         } finally {
             vm.viewModelScope.cancel()
             ShadowLooper.idleMainLooper()
+            Thread.sleep(60L)
             db.close()
         }
     }
@@ -333,6 +337,7 @@ class FocalCustomTabsTest {
             deAmpEnabled = false,
             passkeysEnabled = false,
             blockCookieBanners = false,
+            httpsFirstEnabled = false,
         )
 
         val first = vm.ensureSession("https://example.com/start", settings) as FakeCustomTabSession
@@ -343,6 +348,7 @@ class FocalCustomTabsTest {
         assertEquals(false, first.deAmpEnabled)
         assertEquals(false, first.passkeysEnabled)
         assertEquals(false, first.blockCookieBannersEnabled)
+        assertEquals(false, first.httpsFirstEnabled)
 
         // Calling again (e.g., after configuration change) reuses session without reloading
         val second = vm.ensureSession("https://example.com/start", FocalBrowserSettings())
@@ -433,6 +439,8 @@ internal class FakeCustomTabSession(
         private set
     var blockCookieBannersEnabled: Boolean = true
         private set
+    var httpsFirstEnabled: Boolean = true
+        private set
     var retryCalls: Int = 0
     var goBackCalls: Int = 0
     var disposed: Boolean = false
@@ -476,5 +484,6 @@ internal class FakeCustomTabSession(
     override fun setDeAmpEnabled(enabled: Boolean) { deAmpEnabled = enabled }
     override fun setPasskeysEnabled(enabled: Boolean) { passkeysEnabled = enabled }
     override fun setBlockCookieBanners(enabled: Boolean) { blockCookieBannersEnabled = enabled }
+    override fun setHttpsFirstEnabled(enabled: Boolean) { httpsFirstEnabled = enabled }
     override fun dispose() { disposed = true }
 }

@@ -206,5 +206,9 @@ class WebViewBlobDownloadSupportTest {
         assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("window.open = function"))
         assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("readAsDataURL"))
         assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("handleExportBlob"))
+        assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("function clearTrackedBlobs()"))
+        assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("addEventListener('pagehide'"))
+        assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("addEventListener('visibilitychange'"))
+        assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("size > MAX_TRACKED_TOTAL_BYTES"))
     }
 }

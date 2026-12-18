@@ -1,6 +1,6 @@
 # Focal Browser — Privacy Policy & Network Manifest
 
-**Last Updated:** 2026-12-16
+**Last Updated:** 2026-12-18
 
 Focal is built to be **private by architecture**, not just by policy. There are no user accounts, no analytics SDKs, no crash-reporting SDKs, no advertising IDs, and no telemetry endpoints operated by Focal.
 
@@ -13,7 +13,7 @@ Every outbound network connection Focal can make is documented below and verifia
 - **No accounts or sign-in required**: Browsing, Spaces, bookmarks, adblocking, cookie-banner suppression, reader mode, and on-device summarization work out of the box without creating an account or providing an email address.
 - **No telemetry, analytics, or crash reporters**: Focal contains zero Firebase Analytics, Sentry, Crashlytics, Mixpanel, or telemetry beacons.
 - **No Google SafeBrowsing lookups**: Android WebView SafeBrowsing (`android.webkit.WebView.EnableSafeBrowsing`) is explicitly disabled in [`AndroidManifest.xml`](app/src/main/AndroidManifest.xml) and [`WarmWebViewPool.kt`](core/engine-webview/src/main/kotlin/app/focal/engine/webview/WarmWebViewPool.kt); ad/tracker blocking runs 100% locally via Rust [`adblock-rust`](core/adblock-rust/).
-- **Global Privacy Control (`Sec-GPC: 1`) & 4-Layer Cookie Banner Shield enabled by default**: Focal signals `Sec-GPC: 1` (HTTP header & `navigator.globalPrivacyControl`) and suppresses cookie/consent walls locally across network rules, pre-paint cosmetic selectors, consent-rejection automation, and scroll-lock cleanup — all configurable in **Settings → Privacy & Security**.
+- **HTTPS-First Mode, Global Privacy Control (`Sec-GPC: 1`), & 4-Layer Cookie Banner Shield enabled by default**: Focal automatically upgrades eligible `http://` GET navigations (skipping `localhost`, `.localhost`, `.local`, single-label hosts, private/loopback/link-local/CGNAT IPs, and non-80 ports) to `https://` and silently falls back to the original `http://` URL (showing an unlocked indicator) on connection/TLS/SSL error, 3 s timeout, or redirect-back loop. Focal never falls back to `http://` for originally `https://` URLs. HTTP-only fallback hosts are cached strictly in RAM (bounded 256-entry LRU, 1 h TTL), isolated between regular browsing and Private Aperture (`◎`), never written to disk, and wiped on Private Aperture exit or Clear Browsing Data. Focal also signals `Sec-GPC: 1` (HTTP header & `navigator.globalPrivacyControl`) and suppresses cookie/consent walls locally across network rules, pre-paint cosmetic selectors, consent-rejection automation, and scroll-lock cleanup — all configurable in **Settings → Privacy & Security**.
 - **On-device AI summarization & inline answers by default**: Pinch-to-Summarize, unit/currency/math/date evaluations (`InlineFieldEvaluator`), and local bookmark/history search suggestions run strictly on your phone out of the box. Page text is never uploaded to a Focal server. Optional cloud AI (Google Gemini free tier or OpenRouter `:free` models) only runs if you explicitly connect your own key in **Settings → AI**.
 
 ---
@@ -45,7 +45,7 @@ When Private Aperture (`◎`) is active:
 - **Explicit confirmation before external app handoff**: Even if **Settings → Appearance → Open Links in Apps** is set to **Always**, Private Aperture always asks before leaving private browsing to open a link in another Android app.
 - **Explicit per-page confirmation before Cloud AI**: Even if a free cloud AI provider is connected, Private Aperture summarizes on-device first and requires one-tap confirmation per page before sending page text to the provider.
 - **Optional Biometric Lock**: Enable **Settings → Privacy & Security → Lock Private Tabs** to require device biometrics/PIN before switching into Private Aperture.
-- Closing a Private Aperture tab or exiting Private Aperture immediately destroys its in-memory session and ephemeral WebView state.
+- Closing a Private Aperture tab or exiting Private Aperture immediately destroys its in-memory session, isolated HTTPS-First HTTP-only exception cache, and ephemeral WebView state.
 
 ---
 
@@ -54,11 +54,11 @@ When Private Aperture (`◎`) is active:
 All personal browsing state remains strictly on your device inside Focal's private Android app sandbox (`android:allowBackup="false"` prevents automatic cloud backups):
 
 - **Room SQLite (`focal_browser.db`)**: Active/archived non-private tabs, Spaces, bookmarks/quick pins, local browsing history, download metadata, and per-site settings (adblock exceptions, zapped CSS selectors, reader preferences, force-dark/zoom).
-- **SharedPreferences**: Selected search engine, theme mode, scroll-hide preference, external app links preference (`Ask` / `Always` / `Never`), GPC & Cookie Banner Shield toggles, biometric lock preference, auto-update toggle, auto-update filter-lists toggle, AI engine mode & selected `:free` model ID, last update-check timestamp, last dismissed update tag, and anonymous portrait/landscape keyboard height pixels (`LaunchKeyboardStore`) for zero-jump keyboard layout.
+- **SharedPreferences**: Selected search engine, theme mode, scroll-hide preference, external app links preference (`Ask` / `Always` / `Never`), HTTPS-First Mode, GPC & Cookie Banner Shield toggles, biometric lock preference, auto-update toggle, auto-update filter-lists toggle, AI engine mode & selected `:free` model ID, last update-check timestamp, last dismissed update tag, and anonymous portrait/landscape keyboard height pixels (`LaunchKeyboardStore`) for zero-jump keyboard layout.
 - **Encrypted Keys (`AndroidKeyStore`)**: Any user-connected Gemini / OpenRouter API keys (and future sync secrets when re-enabled) are sealed with hardware-backed `AES-256-GCM` inside Android Keystore and excluded from backups.
 - **App Cache & Internal Filter Storage (`cacheDir` / `filesDir`)**: Serialized Rust adblock `.dat` engine cache, user-enabled community filter lists, `RGB_565` tab preview thumbnails, site favicons, and temporary update APKs (automatically deleted after installation).
 
-**Settings → Privacy & Security → Clear Browsing Data** wipes local browsing history, disk-cached tab thumbnails, WebView cookies, WebStorage, and WebView cache.
+**Settings → Privacy & Security → Clear Browsing Data** wipes local browsing history, disk-cached tab thumbnails, cached favicons, in-memory HTTPS-First HTTP-only fallback exceptions, Private Aperture ephemeral data, WebView cookies, and WebStorage.
 
 ---
 

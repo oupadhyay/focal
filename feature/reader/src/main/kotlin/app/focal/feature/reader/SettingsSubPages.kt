@@ -515,6 +515,19 @@ internal fun PrivacyAndSecuritySubPage(
     SettingsSectionGroup(title = "Tracking & Content Protection") {
         FocalGroupedCard {
             FocalToggleRow(
+                title = "HTTPS-First Mode",
+                subtitle = "Upgrade http:// links to HTTPS automatically and fall back silently if unsupported",
+                icon = FocalGlyphs.Lock,
+                checked = settings.httpsFirstEnabled,
+                onCheckedChange = { checked ->
+                    onUpdateSettings(settings.copy(httpsFirstEnabled = checked))
+                },
+                modifier = Modifier.testTag("settings_https_first_toggle"),
+            )
+
+            FocalHairlineDivider()
+
+            FocalToggleRow(
                 title = "Global Privacy Control",
                 subtitle = "Ask sites not to sell or share your data (Sec-GPC: 1)",
                 icon = FocalGlyphs.Shield,

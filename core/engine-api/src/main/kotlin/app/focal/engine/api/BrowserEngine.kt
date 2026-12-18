@@ -265,6 +265,9 @@ interface BrowserEngine {
     /** Wipes ephemeral cookies, `localStorage`, IndexedDB, and HTTP cache for Private Aperture `◎`. */
     fun clearEphemeralData()
 
+    /** Wipes in-memory HTTPS-First HTTP-only fallback exceptions across regular and private sessions. */
+    fun clearHttpsFirstExceptions() {}
+
     fun shutdown()
 }
 
@@ -335,6 +338,7 @@ interface EngineSession {
     fun setDeAmpEnabled(enabled: Boolean) {}
     fun setPasskeysEnabled(enabled: Boolean) {}
     fun setBlockCookieBanners(enabled: Boolean) {}
+    fun setHttpsFirstEnabled(enabled: Boolean) {}
     fun setBottomChromeInsetPx(insetPx: Int) {}
     fun setPullToRefreshEnabled(enabled: Boolean) {}
     fun setExternalAppNavigationInterceptor(interceptor: ((ExternalAppNavigationRequest) -> Boolean)?) {}

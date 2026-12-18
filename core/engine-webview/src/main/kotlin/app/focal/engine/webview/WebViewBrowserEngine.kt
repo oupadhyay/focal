@@ -44,6 +44,8 @@ class WebViewBrowserEngine(
         WebViewSession.createRestrictedFontAssetLoader(appContext)
     private val sharedCosmeticCssCache =
         LruCache<String, String>(SHARED_COSMETIC_CSS_CACHE_MAX_ENTRIES)
+    private val regularHttpOnlyHostCache = HttpOnlyHostCache()
+    private val privateHttpOnlyHostCache = HttpOnlyHostCache()
     private val coldStartEphemeralSweepDone = AtomicBoolean(false)
 
     @Volatile
@@ -82,6 +84,7 @@ class WebViewBrowserEngine(
             onSessionDisposed = ::handleSessionDisposed,
             assetLoader = sharedAssetLoader,
             cosmeticCssCache = sharedCosmeticCssCache,
+            httpOnlyHostCache = if (isPrivate) privateHttpOnlyHostCache else regularHttpOnlyHostCache,
         )
 
         activeSessions[session.sessionId] = session
@@ -146,18 +149,13 @@ class WebViewBrowserEngine(
                 return
             }
             warmPool.trimPool()
-            if (activeSessions.size >= 2) {
-                sharedCosmeticCssCache.evictAll()
-            }
             return
         }
-        if (
-            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-            activeSessions.size >= 2
-        ) {
+        val evictCosmeticCache = shouldEvictCosmeticCssCache(level)
+        if (evictCosmeticCache || activeSessions.size >= 2) {
             warmPool.trimPool()
+        }
+        if (evictCosmeticCache) {
             sharedCosmeticCssCache.evictAll()
         }
     }
@@ -185,9 +183,15 @@ class WebViewBrowserEngine(
 
     @SuppressLint("RequiresFeature")
     override fun clearEphemeralData() {
+        privateHttpOnlyHostCache.clear()
         runOnMainSyncOrPost {
             wipeEphemeralProfilesOnMain()
         }
+    }
+
+    override fun clearHttpsFirstExceptions() {
+        regularHttpOnlyHostCache.clear()
+        privateHttpOnlyHostCache.clear()
     }
 
     @SuppressLint("RequiresFeature")
@@ -216,6 +220,8 @@ class WebViewBrowserEngine(
         setGlobalTimersPaused(false)
         activeSessions.clear()
         sharedCosmeticCssCache.evictAll()
+        regularHttpOnlyHostCache.clear()
+        privateHttpOnlyHostCache.clear()
         warmPool.shutdown()
         activePrivateSessionIds.clear()
         clearEphemeralData()
@@ -235,5 +241,11 @@ class WebViewBrowserEngine(
             WebViewSession.EPHEMERAL_PROFILE_NAME,
             WebViewSession.LINK_PEEK_PROFILE_NAME,
         )
+
+        @Suppress("DEPRECATION")
+        internal fun shouldEvictCosmeticCssCache(level: Int): Boolean =
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
     }
 }

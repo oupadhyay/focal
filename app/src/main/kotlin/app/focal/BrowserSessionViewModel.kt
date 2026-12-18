@@ -297,6 +297,9 @@ class BrowserSessionViewModel private constructor(
     @Volatile
     private var blockCookieBannersEnabled: Boolean = initialSettings.blockCookieBanners
 
+    @Volatile
+    private var httpsFirstEnabled: Boolean = initialSettings.httpsFirstEnabled
+
     init {
         bindMultiTabMediaHandlers()
         if (deferBackgroundObservers) {
@@ -760,6 +763,7 @@ class BrowserSessionViewModel private constructor(
         session.setDeAmpEnabled(deAmpEnabled)
         session.setPasskeysEnabled(passkeysEnabled)
         session.setBlockCookieBanners(blockCookieBannersEnabled)
+        session.setHttpsFirstEnabled(httpsFirstEnabled)
         if (cleanUrl.isNotBlank()) {
             session.loadUrl(cleanUrl)
         }
@@ -800,6 +804,7 @@ class BrowserSessionViewModel private constructor(
         session.setDeAmpEnabled(deAmpEnabled)
         session.setPasskeysEnabled(passkeysEnabled)
         session.setBlockCookieBanners(blockCookieBannersEnabled)
+        session.setHttpsFirstEnabled(httpsFirstEnabled)
 
         synchronized(sessionLock) {
             sessionMap[tabId] = session
@@ -1888,6 +1893,14 @@ class BrowserSessionViewModel private constructor(
         }
     }
 
+    fun setHttpsFirstEnabled(enabled: Boolean) {
+        httpsFirstEnabled = enabled
+        val sessions = synchronized(sessionLock) { sessionMap.values.toList() }
+        for (session in sessions) {
+            session.setHttpsFirstEnabled(enabled)
+        }
+    }
+
     /**
      * Records a completed non-private page visit in local Room history via a single SQLite transaction.
      * Strictly no-op for Private Aperture (`◎`) tabs or non-HTTP(S) URLs.
@@ -1916,8 +1929,9 @@ class BrowserSessionViewModel private constructor(
     }
 
     /**
-     * Wipes local browsing history, disk-cached tab thumbnails, cached favicons, WebView
-     * cookies/site storage, and Private Aperture ephemeral data.
+     * Wipes local browsing history, disk-cached tab thumbnails, cached favicons, in-memory
+     * HTTPS-First HTTP-only fallback exceptions, WebView cookies/site storage, and Private
+     * Aperture ephemeral data.
      */
     fun clearBrowsingData(context: Context) {
         lastClosedTabDismissJob?.cancel()
@@ -1933,6 +1947,7 @@ class BrowserSessionViewModel private constructor(
         }
         thumbnailsHydrated.set(false)
         browserEngine.clearEphemeralData()
+        browserEngine.clearHttpsFirstExceptions()
         runCatching {
             val cm = CookieManager.getInstance()
             cm.removeAllCookies(null)
@@ -2082,6 +2097,7 @@ class BrowserSessionViewModel private constructor(
             created.setDeAmpEnabled(deAmpEnabled)
             created.setPasskeysEnabled(passkeysEnabled)
             created.setBlockCookieBanners(blockCookieBannersEnabled)
+            created.setHttpsFirstEnabled(httpsFirstEnabled)
             sessionMap[tabId] = created
             tabSpaceIds[tabId] = spaceId
             _liveSessions.value = LinkedHashMap(sessionMap)

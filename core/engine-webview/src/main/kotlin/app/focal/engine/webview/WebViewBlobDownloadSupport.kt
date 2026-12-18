@@ -382,6 +382,7 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
     ? HTMLAnchorElement.prototype.click : null;
   const origFetch = typeof window.fetch === 'function' ? window.fetch : null;
   const origSetTimeout = typeof window.setTimeout === 'function' ? window.setTimeout : setTimeout;
+  const origClearTimeout = typeof window.clearTimeout === 'function' ? window.clearTimeout : clearTimeout;
   const origWindowOpen = typeof window.open === 'function' ? window.open : null;
   const origAtob = typeof window.atob === 'function' ? window.atob : null;
 
@@ -393,6 +394,35 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
   const blobMap = new Map();
   const downloadNames = new Map();
   let trackedBytes = 0;
+  let hiddenClearTimer = null;
+
+  function clearTrackedBlobs() {
+    blobMap.clear();
+    downloadNames.clear();
+    trackedBytes = 0;
+  }
+
+  try {
+    window.addEventListener('pagehide', function() {
+      if (hiddenClearTimer !== null) {
+        origClearTimeout(hiddenClearTimer);
+        hiddenClearTimer = null;
+      }
+      clearTrackedBlobs();
+    }, true);
+    document.addEventListener('visibilitychange', function() {
+      if (document.hidden) {
+        if (hiddenClearTimer !== null) origClearTimeout(hiddenClearTimer);
+        hiddenClearTimer = origSetTimeout(function() {
+          hiddenClearTimer = null;
+          if (document.hidden) clearTrackedBlobs();
+        }, 2500);
+      } else if (hiddenClearTimer !== null) {
+        origClearTimeout(hiddenClearTimer);
+        hiddenClearTimer = null;
+      }
+    }, true);
+  } catch (_) {}
 
   function rememberDownloadName(href, name) {
     if (!href || !name) return;
@@ -424,8 +454,19 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
     }
     const name = (typeof blob.name === 'string' && blob.name) ? blob.name : '';
     const type = (typeof blob.type === 'string' && blob.type) ? blob.type : '';
-    blobMap.set(url, { blob: blob, size: size, type: type, name: name });
+    const entry = { blob: blob, size: size, type: type, name: name };
+    blobMap.set(url, entry);
     trackedBytes += size;
+    if (size > MAX_TRACKED_TOTAL_BYTES) {
+      origSetTimeout(function() {
+        try {
+          if (blobMap.get(url) === entry) {
+            trackedBytes = Math.max(0, trackedBytes - entry.size);
+            blobMap.delete(url);
+          }
+        } catch (_) {}
+      }, 5000);
+    }
   }
 
   if (origCreateObjectURL && OrigURL) {

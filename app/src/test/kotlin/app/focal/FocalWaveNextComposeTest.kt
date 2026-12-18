@@ -251,6 +251,11 @@ class FocalWaveNextComposeTest {
             }
         }
 
+        // Verify HTTPS-First toggle updates settings (defaults to true)
+        assertTrue(updatedSettings.httpsFirstEnabled)
+        composeRule.onNodeWithTag("settings_https_first_toggle").scrollToIfOverflowing().performClick()
+        assertFalse(updatedSettings.httpsFirstEnabled)
+
         // Verify Passkeys diagnostics & system settings launcher on Privacy & Security subpage
         composeRule.onNodeWithText("WebAuthn Status · Ready").scrollToIfOverflowing().assertIsDisplayed()
         composeRule.onNodeWithText("Passwords & Passkeys Settings").scrollToIfOverflowing().assertIsDisplayed().performClick()

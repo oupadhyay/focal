@@ -286,6 +286,7 @@ class FocalWaveNextTest {
         vm.setDeAmpEnabled(true)
         vm.setPasskeysEnabled(false)
         vm.setBlockCookieBanners(false)
+        vm.setHttpsFirstEnabled(false)
 
         // 1. Foreground promotion reuses exact same EngineSession with zero extra loadUrl() calls
         val peekSession = vm.createLinkPeekSession("https://news.ycombinator.com", isPrivate = false) as WaveTestSession
@@ -294,6 +295,7 @@ class FocalWaveNextTest {
         assertEquals(true, peekSession.deAmpEnabled)
         assertEquals(false, peekSession.passkeysEnabled)
         assertEquals(false, peekSession.blockCookieBannersEnabled)
+        assertEquals(false, peekSession.httpsFirstEnabled)
 
         val fgTabId = vm.promoteLinkPeekSession(
             session = peekSession,
@@ -321,16 +323,24 @@ class FocalWaveNextTest {
         assertFalse(bgPeek.foregroundState)
         assertEquals(listOf("https://lwn.net"), bgPeek.loadedUrls)
 
-        // 3. Toggling De-AMP, Passkeys, and Cookie Banner Blocking updates all live sessions immediately
+        // 3. Toggling De-AMP, Passkeys, Cookie Banner Blocking, and HTTPS-First updates all live sessions immediately
         vm.setDeAmpEnabled(false)
         vm.setPasskeysEnabled(true)
         vm.setBlockCookieBanners(true)
+        vm.setHttpsFirstEnabled(true)
         assertEquals(false, peekSession.deAmpEnabled)
         assertEquals(true, peekSession.passkeysEnabled)
         assertEquals(true, peekSession.blockCookieBannersEnabled)
+        assertEquals(true, peekSession.httpsFirstEnabled)
         assertEquals(false, bgPeek.deAmpEnabled)
         assertEquals(true, bgPeek.passkeysEnabled)
         assertEquals(true, bgPeek.blockCookieBannersEnabled)
+        assertEquals(true, bgPeek.httpsFirstEnabled)
+
+        // 4. Clearing browsing data wipes in-memory HTTPS-First HTTP-only host exceptions
+        assertEquals(0, engine.clearHttpsFirstExceptionsCalls)
+        vm.clearBrowsingData(ApplicationProvider.getApplicationContext())
+        assertEquals(1, engine.clearHttpsFirstExceptionsCalls)
     }
 
     @Test
@@ -634,6 +644,7 @@ class FocalWaveNextTest {
                 deAmpEnabled = false,
                 passkeysEnabled = false,
                 blockCookieBanners = false,
+                httpsFirstEnabled = false,
             ),
         ).also { createdViewModels += it }
 
@@ -643,6 +654,7 @@ class FocalWaveNextTest {
         assertFalse(session.deAmpEnabled)
         assertFalse(session.passkeysEnabled)
         assertFalse(session.blockCookieBannersEnabled)
+        assertFalse(session.httpsFirstEnabled)
     }
 
     private fun createViewModel(): BrowserSessionViewModel = BrowserSessionViewModel(
@@ -655,6 +667,7 @@ class FocalWaveNextTest {
     private class WaveTestEngine : BrowserEngine {
         val sessions = mutableListOf<WaveTestSession>()
         var nextSessionRestoreResult: Boolean = true
+        var clearHttpsFirstExceptionsCalls: Int = 0
 
         override fun warmup() = Unit
 
@@ -673,6 +686,9 @@ class FocalWaveNextTest {
             createSession(isPrivate = isPrivate, spaceId = spaceId)
 
         override fun prefetchUrl(url: String) = Unit
+        override fun clearHttpsFirstExceptions() {
+            clearHttpsFirstExceptionsCalls += 1
+        }
         override fun clearEphemeralData() = Unit
         override fun shutdown() = Unit
     }
@@ -705,6 +721,8 @@ class FocalWaveNextTest {
         var passkeysEnabled: Boolean = true
             private set
         var blockCookieBannersEnabled: Boolean = true
+            private set
+        var httpsFirstEnabled: Boolean = true
             private set
         var savedBundleToReturn: Bundle? = null
         var saveNavStateCalls: Int = 0
@@ -739,6 +757,10 @@ class FocalWaveNextTest {
 
         override fun setBlockCookieBanners(enabled: Boolean) {
             blockCookieBannersEnabled = enabled
+        }
+
+        override fun setHttpsFirstEnabled(enabled: Boolean) {
+            httpsFirstEnabled = enabled
         }
 
         override fun saveNavigationState(): Bundle? {

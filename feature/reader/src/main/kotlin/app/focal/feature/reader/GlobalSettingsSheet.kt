@@ -655,11 +655,15 @@ private fun SettingsRootHub(
     val privacySummary = remember(
         settings.globalPrivacyControlEnabled,
         settings.blockCookieBanners,
+        settings.httpsFirstEnabled,
         settings.biometricPrivateLockEnabled,
         biometricAvailable,
     ) {
         buildString {
             append(if (settings.globalPrivacyControlEnabled) "GPC on" else "GPC off")
+            if (settings.httpsFirstEnabled) {
+                append(" · HTTPS-First")
+            }
             if (settings.blockCookieBanners) {
                 append(" · Cookie shield")
             }

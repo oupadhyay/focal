@@ -437,6 +437,9 @@ internal fun FocalRootCoordinator(
     LaunchedEffect(browserSettings.blockCookieBanners) {
         sessionVm.setBlockCookieBanners(browserSettings.blockCookieBanners)
     }
+    LaunchedEffect(browserSettings.httpsFirstEnabled) {
+        sessionVm.setHttpsFirstEnabled(browserSettings.httpsFirstEnabled)
+    }
 
     // Live system DownloadManager progress & completion monitor (lazily allocated after Frame 1)
     val downloadProgressMonitorLazy = remember(context, databaseProvider, scope) {

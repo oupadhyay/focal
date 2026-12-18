@@ -163,6 +163,21 @@ class CookieBannerRemoverScriptsTest {
         assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("const MAX_TRACKED_TOTAL_BYTES = 33554432;"))
         assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("size === 0 || size > MAX_BLOB_BYTES"))
 
+        // Stage A runs a single combined selector probe before looping through all CMP selectors,
+        // and Stage B avoids unconditional bd.innerText layout thrash & getBoundingClientRect calls.
+        val cookieJs = CookieBannerRemoverScripts.COOKIE_BANNER_REMOVER_JS
+        assertTrue(cookieJs.contains("var CMP_SEL_ALL=CMP_SEL.join(',');"))
+        val stageBStart = cookieJs.indexOf("function stageB(){")
+        val stageBEnd = cookieJs.indexOf("function hasCmpLock(){")
+        val stageBBody = cookieJs.substring(stageBStart, stageBEnd)
+        assertTrue("Stage B must initialize bodyLen lazily (-1)", stageBBody.contains("bodyLen=-1"))
+        val attrGuardIdx = stageBBody.indexOf("if(!dlg&&!ovp&&!ATTR_RE.test(sig))continue;")
+        val rectIdx = stageBBody.indexOf("el.getBoundingClientRect()")
+        val vocabIdx = stageBBody.indexOf("if(!VOCAB_RE.test(txt))continue;")
+        val bodyInnerTextIdx = stageBBody.indexOf("bd.innerText")
+        assertTrue("Cheap dlg/ovp/ATTR_RE guard must precede getBoundingClientRect()", attrGuardIdx in 0 until rectIdx)
+        assertTrue("VOCAB_RE check must precede lazy bd.innerText layout read", vocabIdx in 0 until bodyInnerTextIdx)
+
         // Document-start bootstrap gates DOM listeners to top frame, skips same-origin subframe doc_start,
         // and defers DOMContentLoaded scan with requestIdleCallback
         val bootstrapJs = buildDocumentStartBootstrapJs("test-token-123")

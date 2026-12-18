@@ -108,6 +108,7 @@ class WebViewSession internal constructor(
     private val onSessionDisposed: (WebViewSession) -> Unit,
     private val assetLoader: WebViewAssetLoader = createRestrictedFontAssetLoader(appContext),
     private val cosmeticCssCache: LruCache<String, String> = LruCache(COSMETIC_CSS_CACHE_MAX_ENTRIES),
+    private val httpOnlyHostCache: HttpOnlyHostCache = HttpOnlyHostCache(),
     override val sessionId: String = UUID.randomUUID().toString(),
 ) : EngineSession {
 
@@ -116,6 +117,7 @@ class WebViewSession internal constructor(
         const val LINK_PEEK_PROFILE_NAME = "focal_link_peek"
         const val JS_BRIDGE_NAME = "focalBridge"
         const val ASSET_LOADER_DOMAIN = "appassets.androidplatform.net"
+        val TAB_PREVIEW_BITMAP_CONFIG: Bitmap.Config = Bitmap.Config.RGB_565
 
         // Only expose the two bundled editorial font resources under `/res/`; never expose
         // arbitrary Android resources (strings, drawables, XML) to untrusted web pages.
@@ -285,10 +287,16 @@ class WebViewSession internal constructor(
     private val lastUserCancelledGeneration = AtomicLong(-1L)
     private val failedLoadGeneration = AtomicLong(-1L)
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val blobIoDispatcher = Dispatchers.IO.limitedParallelism(1)
-    private val blobTransferAssembler = BlobTransferAssembler(
-        tempDir = File(appContext.cacheDir, "focal-blob-downloads"),
-    )
+    private val blobIoDispatcher by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        Dispatchers.IO.limitedParallelism(1)
+    }
+    private val blobTransferAssemblerLazy = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        BlobTransferAssembler(
+            tempDir = File(appContext.cacheDir, "focal-blob-downloads"),
+        )
+    }
+    private val blobTransferAssembler: BlobTransferAssembler
+        get() = blobTransferAssemblerLazy.value
     private val activeBridgeReplies = LinkedHashMap<String, JavaScriptReplyProxy>()
     private val dataUriFileNameHints = LinkedHashMap<String, String>()
     private val recentBlobDownloadAtMs = LinkedHashMap<String, Long>()
@@ -320,6 +328,18 @@ class WebViewSession internal constructor(
 
     @Volatile
     private var blockCookieBannersEnabled: Boolean = true
+
+    @Volatile
+    private var httpsFirstEnabled: Boolean = true
+
+    @Volatile
+    private var pendingHttpsUpgrade: HttpsFirstPolicy.PendingUpgrade? = null
+
+    @Volatile
+    private var httpsUpgradeTimeoutJob: Job? = null
+
+    @Volatile
+    private var lastFallbackUpgradedUrl: String? = null
 
     @Volatile
     private var multiProfileBound: Boolean = false
@@ -986,7 +1006,24 @@ class WebViewSession internal constructor(
                         ),
                     ) == true
                     if (handledExternally) {
+                        clearPendingHttpsUpgrade()
                         return true
+                    }
+
+                    val activePending = pendingHttpsUpgrade
+                    if (activePending != null) {
+                        if (HttpsFirstPolicy.isRedirectBackToHttp(targetUrl, activePending)) {
+                            clearPendingHttpsUpgrade()
+                            httpOnlyHostCache.markHttpOnly(activePending.hostKey)
+                            val targetHostKey = HttpsFirstPolicy.normalizeHostKeyFromUrl(targetUrl)
+                            if (targetHostKey.isNotEmpty() && targetHostKey != activePending.hostKey) {
+                                httpOnlyHostCache.markHttpOnly(targetHostKey)
+                            }
+                            return false
+                        }
+                        if (!HttpsFirstPolicy.matchesPendingUpgrade(targetUrl, activePending)) {
+                            clearPendingHttpsUpgrade()
+                        }
                     }
 
                     // De-AMP Google/Bing AMP viewer & CDN cache links cleanly to canonical publisher URLs
@@ -994,6 +1031,23 @@ class WebViewSession internal constructor(
                         val deamped = maybeDeAmpUrlLoopSafe(targetUrl)
                         if (deamped != null && !deamped.equals(targetUrl, ignoreCase = true)) {
                             loadUrl(deamped)
+                            return true
+                        }
+                    }
+
+                    if (
+                        httpsFirstEnabled &&
+                        request.method.equals("GET", ignoreCase = true) &&
+                        targetUrl.startsWith("http://", ignoreCase = true)
+                    ) {
+                        val candidate = HttpsFirstPolicy.tryBuildUpgrade(targetUrl)
+                        if (candidate != null && !httpOnlyHostCache.isHttpOnly(candidate.hostKey)) {
+                            loadUrlInternal(
+                                rawUrl = targetUrl,
+                                headers = emptyMap(),
+                                allowHttpsUpgrade = true,
+                                skipHistorySnapshot = request.isRedirect,
+                            )
                             return true
                         }
                     }
@@ -1143,6 +1197,10 @@ class WebViewSession internal constructor(
                 failedLoadGeneration.set(-1L)
                 if (!safeUrl.equals("about:blank", ignoreCase = true)) {
                     lastRequestedUrl = safeUrl
+                    val activePending = pendingHttpsUpgrade
+                    if (activePending != null && !HttpsFirstPolicy.matchesPendingUpgrade(safeUrl, activePending)) {
+                        clearPendingHttpsUpgrade()
+                    }
                 }
 
                 // P0-2: Reset site overrides to clean defaults when navigating to a different origin
@@ -1258,6 +1316,17 @@ class WebViewSession internal constructor(
                 }
                 if (!safeUrl.equals("about:blank", ignoreCase = true)) {
                     lastCommittedNonErrorUrl = safeUrl
+                    val activePending = pendingHttpsUpgrade
+                    if (
+                        activePending != null &&
+                        (HttpsFirstPolicy.matchesPendingUpgrade(safeUrl, activePending) ||
+                            safeUrl.equals(lastRequestedUrl, ignoreCase = true))
+                    ) {
+                        clearPendingHttpsUpgrade()
+                    }
+                    if (pendingHttpsUpgrade == null && !safeUrl.equals(lastFallbackUpgradedUrl, ignoreCase = true)) {
+                        lastFallbackUpgradedUrl = null
+                    }
                 }
                 pageMinScaleFactor = 0f
                 _telemetry.update { it.copy(currentScaleFactor = 1f, minScaleFactor = 1f) }
@@ -1335,6 +1404,17 @@ class WebViewSession internal constructor(
                 failedLoadGeneration.set(-1L)
                 if (!safeUrl.equals("about:blank", ignoreCase = true)) {
                     lastCommittedNonErrorUrl = safeUrl
+                    val activePending = pendingHttpsUpgrade
+                    if (
+                        activePending != null &&
+                        (HttpsFirstPolicy.matchesPendingUpgrade(safeUrl, activePending) ||
+                            safeUrl.equals(lastRequestedUrl, ignoreCase = true))
+                    ) {
+                        clearPendingHttpsUpgrade()
+                    }
+                    if (pendingHttpsUpgrade == null && !safeUrl.equals(lastFallbackUpgradedUrl, ignoreCase = true)) {
+                        lastFallbackUpgradedUrl = null
+                    }
                 }
                 val totalBlocked = sessionBlockedCount.get()
                 applyLiveOverridesJs(view, safeUrl)
@@ -1392,14 +1472,35 @@ class WebViewSession internal constructor(
                     it.isNotBlank() && !WebViewErrorClassifier.isInternalErrorPageUrl(it)
                 } ?: return
 
+                val description = error.description?.toString()
+                val activePending = pendingHttpsUpgrade
+                if (
+                    activePending == null &&
+                    lastFallbackUpgradedUrl != null &&
+                    failingUrl.equals(lastFallbackUpgradedUrl, ignoreCase = true) &&
+                    lastRequestedUrl.startsWith("http://", ignoreCase = true)
+                ) {
+                    return
+                }
+
                 val classified = WebViewErrorClassifier.classifyMainFrameErrorOrNull(
                     url = failingUrl,
                     errorCode = error.errorCode,
-                    description = error.description?.toString(),
+                    description = description,
                     method = request.method,
                     navigationGeneration = gen,
                     nowEpochMs = System.currentTimeMillis(),
                 ) ?: return
+
+                if (activePending != null && HttpsFirstPolicy.matchesPendingUpgrade(failingUrl, activePending)) {
+                    if (HttpsFirstPolicy.shouldFallbackOnError(error.errorCode, description, classified.kind)) {
+                        fallbackPendingHttpsUpgradeToHttp(activePending, extraHostUrl = failingUrl)
+                        return
+                    }
+                    // Clear pending on non-fallback errors (e.g., OFFLINE, DNS_FAILURE, ERR_NETWORK_CHANGED)
+                    // without caching HTTP-only so the 3 s watchdog never fires over the error canvas.
+                    clearPendingHttpsUpgrade()
+                }
 
                 failedLoadGeneration.set(gen)
                 val domain = classified.domain.ifBlank { extractHostDomain(failingUrl) }
@@ -1431,15 +1532,21 @@ class WebViewSession internal constructor(
                 val failingUrl = error.url?.trim().orEmpty()
                 if (failingUrl.isEmpty() || WebViewErrorClassifier.isInternalErrorPageUrl(failingUrl)) return
 
+                val gen = navigationGeneration.get()
+                if (lastUserCancelledGeneration.get() == gen) return
+
+                val activePending = pendingHttpsUpgrade
+                if (activePending != null && HttpsFirstPolicy.matchesPendingUpgrade(failingUrl, activePending)) {
+                    fallbackPendingHttpsUpgradeToHttp(activePending, extraHostUrl = failingUrl)
+                    return
+                }
+
                 // Only show a full-page SSL error if the certificate belongs to the current
                 // main-frame navigation target (never blank a page over a third-party tracker SSL error).
                 val currentMainUrl = lastRequestedUrl
                     .ifBlank { _state.value.url }
                     .ifBlank { view?.url.orEmpty() }
                 if (!isMatchingMainFrameSslUrl(failingUrl, currentMainUrl)) return
-
-                val gen = navigationGeneration.get()
-                if (lastUserCancelledGeneration.get() == gen) return
 
                 val classified = WebViewErrorClassifier.classifySslError(
                     url = failingUrl,
@@ -1475,6 +1582,7 @@ class WebViewSession internal constructor(
             ): Boolean {
                 if (disposed.get()) return true
                 rendererGone = true
+                clearPendingHttpsUpgrade()
                 val didCrash = detail?.didCrash() == true
                 val lastUrl = lastCommittedNonErrorUrl
                     .ifBlank { lastRequestedUrl }
@@ -1734,13 +1842,31 @@ class WebViewSession internal constructor(
     }
 
     override fun loadUrl(url: String, headers: Map<String, String>) {
-        if (!isAllowedNavigationUrl(url) || disposed.get()) return
+        loadUrlInternal(
+            rawUrl = url,
+            headers = headers,
+            allowHttpsUpgrade = true,
+            skipHistorySnapshot = false,
+        )
+    }
+
+    private fun loadUrlInternal(
+        rawUrl: String,
+        headers: Map<String, String>,
+        allowHttpsUpgrade: Boolean,
+        skipHistorySnapshot: Boolean,
+    ) {
+        if (!isAllowedNavigationUrl(rawUrl) || disposed.get()) return
         runOnMain {
             if (disposed.get()) return@runOnMain
+            clearPendingHttpsUpgrade()
+            if (allowHttpsUpgrade) {
+                lastFallbackUpgradedUrl = null
+            }
             val deamped = if (currentOverrides.blockAdsAndTrackers && deAmpEnabled) {
-                maybeDeAmpUrlLoopSafe(url) ?: url
+                maybeDeAmpUrlLoopSafe(rawUrl) ?: rawUrl
             } else {
-                url
+                rawUrl
             }
             val cleaned = if (currentOverrides.blockAdsAndTrackers) {
                 adblockController.cleanTrackingUrl(deamped).cleanUrl
@@ -1749,21 +1875,35 @@ class WebViewSession internal constructor(
             }
             if (!isAllowedNavigationUrl(cleaned)) return@runOnMain
             val isBlankTarget = cleaned.equals("about:blank", ignoreCase = true)
+            val upgrade = if (allowHttpsUpgrade && httpsFirstEnabled && !isBlankTarget) {
+                HttpsFirstPolicy.tryBuildUpgrade(cleaned)?.takeUnless { candidate ->
+                    httpOnlyHostCache.isHttpOnly(candidate.hostKey)
+                }?.copy(headers = headers)
+            } else {
+                null
+            }
+            val targetUrl = upgrade?.upgradedHttpsUrl ?: cleaned
             if (!isBlankTarget) {
                 navigationGeneration.incrementAndGet()
                 failedLoadGeneration.set(-1L)
-                lastRequestedUrl = cleaned
-                captureHistorySnapshotAsyncIfNotRecent()
+                lastRequestedUrl = targetUrl
+                if (!skipHistorySnapshot) {
+                    captureHistorySnapshotAsyncIfNotRecent()
+                }
                 historyFrames.clearForward()
                 cancelAndResetTranslation(resetState = false)
+                if (upgrade != null) {
+                    pendingHttpsUpgrade = upgrade
+                    scheduleHttpsUpgradeTimeout(upgrade)
+                }
                 _telemetry.update { it.copy(loadProgress = 8) }
                 _state.update {
                     it.copy(
-                        url = cleaned,
-                        domain = extractHostDomain(cleaned),
+                        url = targetUrl,
+                        domain = extractHostDomain(targetUrl),
                         isLoading = true,
                         loadProgress = 8,
-                        isHttps = cleaned.startsWith("https://", ignoreCase = true),
+                        isHttps = targetUrl.startsWith("https://", ignoreCase = true),
                         pageLanguageTag = null,
                         translationStatus = PageTranslationStatus(),
                         findInPageState = FindInPageState(),
@@ -1779,15 +1919,55 @@ class WebViewSession internal constructor(
                 headers
             }
             if (mergedHeaders.isEmpty()) {
-                webView.loadUrl(cleaned)
+                webView.loadUrl(targetUrl)
             } else {
-                webView.loadUrl(cleaned, mergedHeaders)
+                webView.loadUrl(targetUrl, mergedHeaders)
             }
+        }
+    }
+
+    private fun clearPendingHttpsUpgrade() {
+        pendingHttpsUpgrade = null
+        httpsUpgradeTimeoutJob?.cancel()
+        httpsUpgradeTimeoutJob = null
+    }
+
+    private fun scheduleHttpsUpgradeTimeout(pending: HttpsFirstPolicy.PendingUpgrade) {
+        httpsUpgradeTimeoutJob?.cancel()
+        httpsUpgradeTimeoutJob = sessionScope.launch {
+            delay(HttpsFirstPolicy.FALLBACK_TIMEOUT_MS)
+            if (!disposed.get() && pendingHttpsUpgrade === pending) {
+                fallbackPendingHttpsUpgradeToHttp(pending, extraHostUrl = null)
+            }
+        }
+    }
+
+    private fun fallbackPendingHttpsUpgradeToHttp(
+        pending: HttpsFirstPolicy.PendingUpgrade,
+        extraHostUrl: String?,
+    ) {
+        runOnMain {
+            if (disposed.get() || pendingHttpsUpgrade !== pending) return@runOnMain
+            clearPendingHttpsUpgrade()
+            lastFallbackUpgradedUrl = pending.upgradedHttpsUrl
+            httpOnlyHostCache.markHttpOnly(pending.hostKey)
+            val extraHost = HttpsFirstPolicy.normalizeHostKeyFromUrl(extraHostUrl)
+            if (extraHost.isNotEmpty() && extraHost != pending.hostKey) {
+                httpOnlyHostCache.markHttpOnly(extraHost)
+            }
+            runCatching { webView.stopLoading() }
+            loadUrlInternal(
+                rawUrl = pending.originalHttpUrl,
+                headers = pending.headers,
+                allowHttpsUpgrade = false,
+                skipHistorySnapshot = true,
+            )
         }
     }
 
     override fun reload() = runOnMain {
         if (disposed.get()) return@runOnMain
+        clearPendingHttpsUpgrade()
         if (_state.value.loadError != null) {
             retryFailedLoad(expectedGeneration = null)
             return@runOnMain
@@ -1817,6 +1997,7 @@ class WebViewSession internal constructor(
 
     override fun retryFailedLoad(expectedGeneration: Long?): Boolean {
         if (disposed.get()) return false
+        clearPendingHttpsUpgrade()
         val err = _state.value.loadError ?: return false
         if (expectedGeneration != null && err.navigationGeneration != expectedGeneration) {
             return false
@@ -1860,6 +2041,7 @@ class WebViewSession internal constructor(
     }
 
     override fun stopLoading() {
+        clearPendingHttpsUpgrade()
         lastUserCancelledGeneration.set(navigationGeneration.get())
         runOnMain {
             if (!disposed.get()) webView.stopLoading()
@@ -1869,6 +2051,7 @@ class WebViewSession internal constructor(
     override fun goBack(): Boolean {
         if (disposed.get()) return false
         return if (webView.canGoBack()) {
+            clearPendingHttpsUpgrade()
             navigationGeneration.incrementAndGet()
             failedLoadGeneration.set(-1L)
             _state.update { it.copy(loadError = null) }
@@ -1888,6 +2071,7 @@ class WebViewSession internal constructor(
     override fun goForward(): Boolean {
         if (disposed.get()) return false
         return if (webView.canGoForward()) {
+            clearPendingHttpsUpgrade()
             navigationGeneration.incrementAndGet()
             failedLoadGeneration.set(-1L)
             _state.update { it.copy(loadError = null) }
@@ -2343,7 +2527,7 @@ class WebViewSession internal constructor(
                 webView = webView,
                 maxWidthPx = maxWidthPx.coerceAtMost(WebViewSnapshotHelper.THUMBNAIL_MAX_WIDTH_PX),
                 preferHardwarePixelCopy = preferHardwarePixelCopy,
-                config = Bitmap.Config.ARGB_8888,
+                config = TAB_PREVIEW_BITMAP_CONFIG,
                 scope = sessionScope,
                 canCapture = ::isSnapshotCaptureEligible,
                 isAlive = { !disposed.get() },
@@ -2615,6 +2799,13 @@ class WebViewSession internal constructor(
                     )
                 }
             }
+        }
+    }
+
+    override fun setHttpsFirstEnabled(enabled: Boolean) {
+        httpsFirstEnabled = enabled
+        if (!enabled) {
+            clearPendingHttpsUpgrade()
         }
     }
 
@@ -2980,9 +3171,12 @@ class WebViewSession internal constructor(
         // Remove synchronously from engine's active session registry before tearing down WebView.
         onSessionDisposed(this)
         externalAppNavigationInterceptor = null
+        clearPendingHttpsUpgrade()
         translationGeneration.incrementAndGet()
         sessionScope.cancel()
-        blobTransferAssembler.cancelAll()
+        if (blobTransferAssemblerLazy.isInitialized()) {
+            blobTransferAssembler.cancelAll()
+        }
         historyFrames.clear()
         lastHistorySnapshotUrl = ""
         lastHistorySnapshotAtMs = 0L

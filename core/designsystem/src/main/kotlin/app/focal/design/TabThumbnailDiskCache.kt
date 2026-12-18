@@ -147,7 +147,7 @@ class TabThumbnailDiskCache(
         if (!file.isFile || file.length() <= 0L) return null
         return try {
             val options = BitmapFactory.Options().apply {
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inPreferredConfig = DECODE_BITMAP_CONFIG
             }
             val decoded = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
             if (isEffectivelyBlankThumbnail(decoded)) {
@@ -278,6 +278,7 @@ class TabThumbnailDiskCache(
         this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this == '_' || this == '-'
 
     companion object {
+        val DECODE_BITMAP_CONFIG: Bitmap.Config = Bitmap.Config.RGB_565
         internal const val LEGACY_DIR_NAME = "tab_thumbs"
         internal const val LEGACY_V2_DIR_NAME = "tab_thumbs_v2"
         internal const val DEFAULT_DIR_NAME = "tab_thumbs_v3"
