@@ -93,6 +93,26 @@ class FocalExternalIntentAndDownloadTest {
     }
 
     @Test
+    fun manifest_permitsCleartextTrafficForHttpNavigationAndRedirects() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val hasCleartextFlag =
+            (app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC) != 0
+        assertTrue(
+            "Focal's manifest must set android:usesCleartextTraffic=\"true\" so http:// links, " +
+                "http->https redirects (e.g. non-HSTS-preloaded sites like openrouter.ai), " +
+                "localhost, LAN pages, and captive portals do not fail with net::ERR_CLEARTEXT_NOT_PERMITTED",
+            hasCleartextFlag,
+        )
+        assertTrue(
+            "Focal must match standard HTTP links",
+            app.packageManager.queryIntentActivities(
+                Intent(Intent.ACTION_VIEW, Uri.parse("http://openrouter.ai/universe")),
+                PackageManager.MATCH_DEFAULT_ONLY,
+            ).any { it.activityInfo?.packageName == app.packageName },
+        )
+    }
+
+    @Test
     fun extractLaunchUrl_handlesActionViewAndSharedActionSendText() {
         assertEquals(
             "https://github.com/oupadhyay/focal/releases/download/v0.1.72/focal-arm64-v8a.apk",

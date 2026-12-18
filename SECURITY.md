@@ -32,6 +32,7 @@ When Focal updates itself in-app from GitHub Releases (`FocalReleaseUpdater`):
 ### 4. WebView Hardening
 - `allowFileAccess = false`, `allowContentAccess = false`, `allowFileAccessFromFileURLs = false`, and `allowUniversalAccessFromFileURLs = false` are enforced on every WebView instance.
 - Private Aperture (`◎`) uses an isolated ephemeral WebView profile (`focal_ephemeral`) with zero Room/disk persistence.
+- `android:usesCleartextTraffic="true"` is enabled solely for user-initiated web browsing inside WebView (`http://` links and `http://` → `https://` redirects on non-HSTS-preloaded sites, `localhost`/LAN devices, and captive portals) and user-initiated downloads. Every first-party control-plane client (`FocalReleaseUpdater`, `AdblockFilterListManager`, `UrlConnectionCloudTransport`, and `SyncRelaySessionManager`) enforces `https://` / `wss://` in code with automatic redirect following disabled, and `FaviconCache` blocks `https://` → `http://` redirect downgrades.
 
 ---
 

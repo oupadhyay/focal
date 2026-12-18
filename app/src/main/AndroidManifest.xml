@@ -71,6 +71,9 @@
         </intent>
     </queries>
 
+    <!-- Permit cleartext HTTP solely for user web browsing (http:// links, non-HSTS-preloaded
+         http->https redirects, localhost/LAN, captive portals). All first-party clients enforce
+         https:// or wss:// (and block https->http downgrades) directly in code. -->
     <application
         android:name=".FocalApplication"
         android:allowBackup="false"
@@ -80,7 +83,8 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Focal">
+        android:theme="@style/Theme.Focal"
+        android:usesCleartextTraffic="true">
 
         <!-- Lazy on-demand WorkManager init & remove unused ProcessLifecycle + GMS EmojiCompat IPC off cold-start main thread -->
         <provider

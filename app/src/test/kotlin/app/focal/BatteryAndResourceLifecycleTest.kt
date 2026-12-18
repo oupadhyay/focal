@@ -164,6 +164,143 @@ class BatteryAndResourceLifecycleTest {
     }
 
     @Test
+    fun switchingAcrossSixTabs_keepsLiveSessionsWithoutReloadingOrRestoring() {
+        val vm = createViewModel()
+        val tabIds = mutableListOf<String>()
+        val metas = mutableListOf<TabMetadataEntity>()
+        val initialSessions = mutableMapOf<String, RecordingEngineSession>()
+
+        for (i in 1..6) {
+            val url = "https://tab$i.example.com/article"
+            vm.openUrlInTab(url, privateMode = false, forceNewTab = true)
+            val id = vm.selectedTabId.value!!
+            tabIds += id
+            metas += TabMetadataEntity(
+                id = id,
+                spaceId = "personal",
+                url = url,
+                domain = "tab$i.example.com",
+                title = "Tab $i",
+                lastActiveEpochMs = 1_000L + i,
+                createdAtEpochMs = 1_000L + i,
+            )
+            initialSessions[id] = vm.getSession(id) as RecordingEngineSession
+        }
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+        assertEquals(6, vm.liveSessions.value.size)
+        for (id in tabIds) {
+            assertNotNull("Tab $id must remain live before switching", vm.getSession(id))
+            assertFalse("Tab $id must not be disposed", initialSessions[id]!!.disposed)
+        }
+
+        // Switch across all 6 tabs repeatedly — none may be evicted, re-created, restored, or reloaded
+        val visitOrder = listOf(0, 1, 2, 3, 4, 5, 0, 2, 4, 1, 3, 5, 0)
+        for (idx in visitOrder) {
+            vm.selectTab(tabIds[idx], metas)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+
+        assertEquals("No replacement sessions should be created while within cap", 6, engine.sessions.size)
+        for (id in tabIds) {
+            val session = initialSessions[id]!!
+            assertTrue("Tab $id must keep its exact live session instance", vm.liveSessions.value[id] === session)
+            assertFalse("Tab $id must remain undisposed", session.disposed)
+            assertEquals("Tab $id must only load its URL once", 1, session.loadUrlCalls)
+            assertEquals("Tab $id must never call reload()", 0, session.reloadCalls)
+            assertEquals("Tab $id must never call restoreNavigationState()", 0, session.restoreNavStateCalls)
+        }
+
+        // Opening a 7th tab hibernates only the least-recently-used tab (index 2; last 6 visits were 2, 4, 1, 3, 5, 0)
+        vm.openUrlInTab("https://tab7.example.com", privateMode = false, forceNewTab = true)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals(6, vm.liveSessions.value.size)
+        assertTrue("Least-recently-used tab (index 2) must be hibernated on 7th tab", vm.liveSessions.value[tabIds[2]] == null)
+        assertEquals(1, initialSessions[tabIds[2]]!!.saveNavStateCalls)
+        assertTrue(initialSessions[tabIds[2]]!!.disposed)
+    }
+
+    @Test
+    fun trimMemoryUiHidden_preservesLiveTabs_andBackgroundTrimKeepsMultipleRecentTabs() {
+        val vm = createViewModel()
+        val tabIds = mutableListOf<String>()
+        for (i in 1..6) {
+            vm.openUrlInTab("https://site$i.example.com", privateMode = false, forceNewTab = true)
+            tabIds += vm.selectedTabId.value!!
+        }
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals(6, vm.liveSessions.value.size)
+
+        // Switching away to another app (UI_HIDDEN) trims caches/pool without evicting live tabs
+        vm.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals(1, engine.trimMemoryCalls)
+        assertEquals(
+            "TRIM_MEMORY_UI_HIDDEN must preserve all live tabs so app-switching never forces reloads",
+            6,
+            vm.liveSessions.value.size,
+        )
+
+        // Moderate background pressure trims down to half (3 of 6), keeping the 3 most recent tabs
+        vm.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals(
+            "TRIM_MEMORY_BACKGROUND should retain 3 most recent tabs instead of dropping to 1",
+            setOf(tabIds[3], tabIds[4], tabIds[5]),
+            vm.liveSessions.value.keys,
+        )
+
+        // Complete memory pressure retains only the active tab
+        vm.onTrimMemory(BrowserSessionViewModel.TRIM_MEMORY_LEGACY_COMPLETE)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals(setOf(tabIds[5]), vm.liveSessions.value.keys)
+    }
+
+    @Test
+    fun liveWebViewCap_scalesWithDeviceRam_andTrimPolicyOnlyEvictsUnderPressure() {
+        val gib = 1024L * 1024L * 1024L
+        assertEquals(3, BrowserSessionViewModel.resolveMaxLiveWebViewSessions(totalMemBytes = 2L * gib, isLowRamDevice = true))
+        assertEquals(3, BrowserSessionViewModel.resolveMaxLiveWebViewSessions(totalMemBytes = 8L * gib, isLowRamDevice = true))
+        assertEquals(
+            BrowserSessionViewModel.DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS,
+            BrowserSessionViewModel.resolveMaxLiveWebViewSessions(totalMemBytes = 0L, isLowRamDevice = false),
+        )
+        assertEquals(4, BrowserSessionViewModel.resolveMaxLiveWebViewSessions(totalMemBytes = 3_800L * 1024L * 1024L, isLowRamDevice = false))
+        assertEquals(6, BrowserSessionViewModel.resolveMaxLiveWebViewSessions(totalMemBytes = 5_500L * 1024L * 1024L, isLowRamDevice = false))
+        assertEquals(8, BrowserSessionViewModel.resolveMaxLiveWebViewSessions(totalMemBytes = 7_400L * 1024L * 1024L, isLowRamDevice = false))
+        assertEquals(12, BrowserSessionViewModel.resolveMaxLiveWebViewSessions(totalMemBytes = 11_200L * 1024L * 1024L, isLowRamDevice = false))
+
+        // Trim targets for a 12-tab flagship device
+        assertEquals(12, BrowserSessionViewModel.resolveTrimTargetLiveSessions(BrowserSessionViewModel.TRIM_MEMORY_LEGACY_RUNNING_MODERATE, 12))
+        assertEquals(12, BrowserSessionViewModel.resolveTrimTargetLiveSessions(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, 12))
+        assertEquals(4, BrowserSessionViewModel.resolveTrimTargetLiveSessions(BrowserSessionViewModel.TRIM_MEMORY_LEGACY_RUNNING_LOW, 12))
+        assertEquals(2, BrowserSessionViewModel.resolveTrimTargetLiveSessions(BrowserSessionViewModel.TRIM_MEMORY_LEGACY_RUNNING_CRITICAL, 12))
+        assertEquals(4, BrowserSessionViewModel.resolveTrimTargetLiveSessions(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND, 12))
+        assertEquals(2, BrowserSessionViewModel.resolveTrimTargetLiveSessions(BrowserSessionViewModel.TRIM_MEMORY_LEGACY_MODERATE, 12))
+        assertEquals(1, BrowserSessionViewModel.resolveTrimTargetLiveSessions(BrowserSessionViewModel.TRIM_MEMORY_LEGACY_COMPLETE, 12))
+
+        // Trim targets for a 4-tab device never exceed baseCap or drop below 1
+        assertEquals(4, BrowserSessionViewModel.resolveTrimTargetLiveSessions(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, 4))
+        assertEquals(2, BrowserSessionViewModel.resolveTrimTargetLiveSessions(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND, 4))
+        assertEquals(1, BrowserSessionViewModel.resolveTrimTargetLiveSessions(BrowserSessionViewModel.TRIM_MEMORY_LEGACY_COMPLETE, 4))
+        assertEquals(1, BrowserSessionViewModel.resolveTrimTargetLiveSessions(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND, 1))
+
+        // Explicit cap override (e.g. 2) is respected without an overly coarse fast-path skip
+        val tightVm = BrowserSessionViewModel(
+            browserEngine = engine,
+            database = database,
+            syncManager = syncManager,
+            thumbnailDiskCache = null,
+            monotonicClockMs = { fakeClockMs },
+            maxLiveWebViewSessions = 2,
+        ).also { createdViewModels += it }
+        tightVm.openUrlInTab("https://a.example.com", forceNewTab = true)
+        tightVm.openUrlInTab("https://b.example.com", forceNewTab = true)
+        tightVm.openUrlInTab("https://c.example.com", forceNewTab = true)
+        assertEquals(2, tightVm.liveSessions.value.size)
+    }
+
+    @Test
     fun capturePreviewForTabIfStale_throttlesRapidPageLoadedSnapshots() {
         val vm = createViewModel()
         vm.openUrlInTab("https://kotlinlang.org")
@@ -511,16 +648,24 @@ class BatteryAndResourceLifecycleTest {
             private set
         var trimMemoryCalls: Int = 0
         var previewCaptureCalls: Int = 0
+        var loadUrlCalls: Int = 0
+        var reloadCalls: Int = 0
+        var saveNavStateCalls: Int = 0
+        var restoreNavStateCalls: Int = 0
+        var disposed: Boolean = false
 
         fun emitMedia(info: ActiveMediaSessionInfo?) {
             _state.value = _state.value.copy(activeMedia = info)
         }
 
         override fun loadUrl(url: String, headers: Map<String, String>) {
+            loadUrlCalls += 1
             _state.value = _state.value.copy(url = url, domain = url.substringAfter("://").substringBefore("/"))
         }
 
-        override fun reload() = Unit
+        override fun reload() {
+            reloadCalls += 1
+        }
         override fun stopLoading() = Unit
         override fun goBack(): Boolean = false
         override fun goForward(): Boolean = false
@@ -544,10 +689,22 @@ class BatteryAndResourceLifecycleTest {
             foregroundState = active
         }
 
+        override fun saveNavigationState(): android.os.Bundle {
+            saveNavStateCalls += 1
+            return android.os.Bundle().apply { putString("url", _state.value.url) }
+        }
+
+        override fun restoreNavigationState(stateBundle: android.os.Bundle): Boolean {
+            restoreNavStateCalls += 1
+            return true
+        }
+
         override fun trimMemory() {
             trimMemoryCalls += 1
         }
 
-        override fun dispose() = Unit
+        override fun dispose() {
+            disposed = true
+        }
     }
 }

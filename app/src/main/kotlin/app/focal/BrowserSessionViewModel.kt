@@ -1,5 +1,6 @@
 package app.focal
 
+import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
@@ -127,6 +128,7 @@ class BrowserSessionViewModel private constructor(
     initialSettings: FocalBrowserSettings,
     private val deferBackgroundObservers: Boolean,
     private val hasPersistedSyncPairing: () -> Boolean,
+    private val maxLiveWebViewSessionsProvider: () -> Int = { DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS },
 ) : ViewModel() {
 
     constructor(
@@ -137,6 +139,7 @@ class BrowserSessionViewModel private constructor(
         monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
         connectivityObserver: ConnectivityObserver? = null,
         initialSettings: FocalBrowserSettings = FocalBrowserSettings(),
+        maxLiveWebViewSessions: Int = DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS,
     ) : this(
         browserEngineProvider = { browserEngine },
         databaseProvider = { database },
@@ -147,6 +150,7 @@ class BrowserSessionViewModel private constructor(
         initialSettings = initialSettings,
         deferBackgroundObservers = false,
         hasPersistedSyncPairing = { true },
+        maxLiveWebViewSessionsProvider = { maxLiveWebViewSessions },
     )
 
     private val browserEngine: BrowserEngine
@@ -165,11 +169,17 @@ class BrowserSessionViewModel private constructor(
     private val connectivityObserver: ConnectivityObserver?
         get() = connectivityObserverLazy.value
 
+    private val maxLiveWebViewSessionsLazy = lazy(LazyThreadSafetyMode.PUBLICATION) {
+        maxLiveWebViewSessionsProvider().coerceAtLeast(MIN_LIVE_WEBVIEW_SESSIONS)
+    }
+    internal val maxLiveWebViewSessions: Int
+        get() = maxLiveWebViewSessionsLazy.value
+
     val initialBrowserSettings: FocalBrowserSettings = initialSettings
 
     private val sessionLock = Any()
     // Access-ordered LRU map so excess background WebViews can hibernate cleanly (eldest first)
-    private val sessionMap = LinkedHashMap<String, EngineSession>(8, 0.75f, true)
+    private val sessionMap = LinkedHashMap<String, EngineSession>(16, 0.75f, true)
     private val hibernatedLock = Any()
     private val hibernatedStates = LinkedHashMap<String, Bundle>(16, 0.75f, true)
     private val sessionJobs = ConcurrentHashMap<String, Job>()
@@ -679,16 +689,16 @@ class BrowserSessionViewModel private constructor(
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             browserEngine.trimMemory(level)
         }
-        val targetCap = when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> 1
-            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> 2
-            level >= TRIM_MEMORY_LEGACY_RUNNING_LOW -> 2
-            else -> MAX_LIVE_WEBVIEW_SESSIONS
+        if (live.size > MIN_LIVE_WEBVIEW_SESSIONS) {
+            val targetCap = resolveTrimTargetLiveSessions(
+                level = level,
+                baseCap = maxLiveWebViewSessions,
+            )
+            hibernateExcessBackgroundSessions(
+                keepTabId = _selectedTabId.value,
+                maxLiveCount = targetCap,
+            )
         }
-        hibernateExcessBackgroundSessions(
-            keepTabId = _selectedTabId.value,
-            maxLiveCount = targetCap,
-        )
         val maxHibernatedToKeep = when {
             level >= TRIM_MEMORY_LEGACY_COMPLETE -> 0
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> 4
@@ -862,13 +872,16 @@ class BrowserSessionViewModel private constructor(
 
     private fun hibernateExcessBackgroundSessions(
         keepTabId: String?,
-        maxLiveCount: Int = MAX_LIVE_WEBVIEW_SESSIONS,
+        maxLiveCount: Int? = null,
     ) {
+        val hasMultipleSessions = synchronized(sessionLock) { sessionMap.size > MIN_LIVE_WEBVIEW_SESSIONS }
+        if (!hasMultipleSessions) return
+        val resolvedCap = (maxLiveCount ?: maxLiveWebViewSessions).coerceAtLeast(MIN_LIVE_WEBVIEW_SESSIONS)
         val toHibernate = mutableListOf<Pair<String, EngineSession>>()
         synchronized(sessionLock) {
-            if (sessionMap.size <= maxLiveCount) return
+            if (sessionMap.size <= resolvedCap) return
             val iter = sessionMap.entries.iterator()
-            while (iter.hasNext() && sessionMap.size > maxLiveCount) {
+            while (iter.hasNext() && sessionMap.size > resolvedCap) {
                 val (candidateId, candidateSession) = iter.next()
                 if (candidateId == keepTabId) continue
                 // Never hibernate a tab actively playing background audio/video
@@ -2503,16 +2516,74 @@ class BrowserSessionViewModel private constructor(
     companion object {
         private const val TAB_PREVIEW_MAX_WIDTH_PX = 720
         private const val MAX_CACHED_TAB_PREVIEWS = 6
-        private const val MAX_LIVE_WEBVIEW_SESSIONS = 2
+        internal const val DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS = 6
+        private const val MIN_LIVE_WEBVIEW_SESSIONS = 1
+        private const val LOW_RAM_MAX_LIVE_WEBVIEW_SESSIONS = 3
+        private const val STANDARD_4GB_MAX_LIVE_WEBVIEW_SESSIONS = 4
+        private const val STANDARD_6GB_MAX_LIVE_WEBVIEW_SESSIONS = 6
+        private const val STANDARD_8GB_MAX_LIVE_WEBVIEW_SESSIONS = 8
+        private const val HIGH_RAM_MAX_LIVE_WEBVIEW_SESSIONS = 12
+        private const val MIB_BYTES = 1024L * 1024L
+        private const val GIB_BYTES = 1024L * MIB_BYTES
         private const val MAX_HIBERNATED_STATES = 10
         private const val UNDO_CLOSE_TAB_TIMEOUT_MS = 4_500L
         private const val RENDERER_CRASH_LOOP_WINDOW_MS = 60_000L
         const val PAGE_LOADED_PREVIEW_THROTTLE_MS = 15_000L
-        // Numeric equivalents of legacy pre-API 34 foreground trim constants so API 29–33 devices
-        // still reclaim background sessions & bitmap caches without compileSdk 35 deprecation warnings.
+        // Numeric equivalents of legacy pre-API 34 trim constants so API 29–33 devices still
+        // reclaim background sessions & bitmap caches without compileSdk 35 deprecation warnings.
         internal const val TRIM_MEMORY_LEGACY_RUNNING_MODERATE = 5
         internal const val TRIM_MEMORY_LEGACY_RUNNING_LOW = 10
+        internal const val TRIM_MEMORY_LEGACY_RUNNING_CRITICAL = 15
+        internal const val TRIM_MEMORY_LEGACY_MODERATE = 60
         internal const val TRIM_MEMORY_LEGACY_COMPLETE = 80
+
+        /**
+         * Scales the live WebView LRU cap with physical device RAM so switching across recent tabs
+         * stays instant instead of forcing `WebView.restoreState()` reloads. Thresholds leave room
+         * for Android kernel/GPU RAM carveouts below advertised device RAM.
+         */
+        internal fun resolveMaxLiveWebViewSessions(
+            totalMemBytes: Long,
+            isLowRamDevice: Boolean,
+        ): Int = when {
+            isLowRamDevice -> LOW_RAM_MAX_LIVE_WEBVIEW_SESSIONS
+            totalMemBytes <= 0L -> DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS
+            totalMemBytes >= 10L * GIB_BYTES -> HIGH_RAM_MAX_LIVE_WEBVIEW_SESSIONS
+            totalMemBytes >= 6L * GIB_BYTES -> STANDARD_8GB_MAX_LIVE_WEBVIEW_SESSIONS
+            totalMemBytes >= 4L * GIB_BYTES + 512L * MIB_BYTES -> STANDARD_6GB_MAX_LIVE_WEBVIEW_SESSIONS
+            else -> STANDARD_4GB_MAX_LIVE_WEBVIEW_SESSIONS
+        }
+
+        private fun resolveDeviceMaxLiveWebViewSessions(context: Context): Int = runCatching {
+            val am = context.getSystemService(ActivityManager::class.java)
+                ?: return DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS
+            val memInfo = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(memInfo)
+            resolveMaxLiveWebViewSessions(
+                totalMemBytes = memInfo.totalMem,
+                isLowRamDevice = am.isLowRamDevice,
+            )
+        }.getOrDefault(DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS)
+
+        /**
+         * Computes the live-session cap for [onTrimMemory]. `TRIM_MEMORY_UI_HIDDEN` only signals
+         * that the user moved to another app (not memory pressure), so it keeps [baseCap] intact
+         * while standby WebViews, preview bitmaps, favicons, and Undo bundles are still trimmed.
+         */
+        internal fun resolveTrimTargetLiveSessions(level: Int, baseCap: Int): Int {
+            val safeBase = baseCap.coerceAtLeast(MIN_LIVE_WEBVIEW_SESSIONS)
+            val moderateCap = minOf(safeBase, (safeBase / 2).coerceIn(2, 4))
+            val tightCap = minOf(safeBase, 2)
+            return when {
+                level >= TRIM_MEMORY_LEGACY_COMPLETE -> MIN_LIVE_WEBVIEW_SESSIONS
+                level >= TRIM_MEMORY_LEGACY_MODERATE -> tightCap
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> moderateCap
+                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> safeBase
+                level >= TRIM_MEMORY_LEGACY_RUNNING_CRITICAL -> tightCap
+                level >= TRIM_MEMORY_LEGACY_RUNNING_LOW -> moderateCap
+                else -> safeBase
+            }
+        }
 
         fun factory(app: FocalApplication): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
@@ -2530,6 +2601,7 @@ class BrowserSessionViewModel private constructor(
                         hasPersistedSyncPairing = {
                             FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED && app.hasPersistedSyncPrefs()
                         },
+                        maxLiveWebViewSessionsProvider = { resolveDeviceMaxLiveWebViewSessions(app) },
                     ) as T
                 }
             }

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
+import android.security.NetworkSecurityPolicy
 import android.view.MotionEvent
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -143,6 +144,14 @@ class FocalEmulatorVerificationTest {
         assertFalse(
             "Android PackageManager must NOT match Focal for local file:// intents",
             resolvesFocal(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("file:///sdcard/photo.jpg"), "image/jpeg")),
+        )
+        assertTrue(
+            "Android NetworkSecurityPolicy must permit cleartext traffic for user-initiated HTTP navigation and redirects",
+            NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted,
+        )
+        assertTrue(
+            "Android NetworkSecurityPolicy must permit cleartext HTTP redirect probes to openrouter.ai",
+            NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted("openrouter.ai"),
         )
 
         // Wait for first-boot Gboard IME animation + LaunchKeyboardStore 180ms stabilize debounce

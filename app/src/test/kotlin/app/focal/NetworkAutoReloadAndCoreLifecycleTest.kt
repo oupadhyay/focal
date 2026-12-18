@@ -231,7 +231,8 @@ class NetworkAutoReloadAndCoreLifecycleTest {
     fun closingActiveTab_wakesHibernatedFallbackSessionInsteadOfLeavingNull() {
         val vm = createVm()
         val tabs = mutableListOf<TabMetadataEntity>()
-        for (i in 1..5) {
+        val totalToOpen = BrowserSessionViewModel.DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS + 1
+        for (i in 1..totalToOpen) {
             vm.openUrlInTab("https://tab$i.example.com", privateMode = false, forceNewTab = true)
             val id = vm.selectedTabId.value!!
             tabs.add(
@@ -246,7 +247,7 @@ class NetworkAutoReloadAndCoreLifecycleTest {
                 ),
             )
         }
-        // Tab 1 was hibernated by MAX_LIVE_WEBVIEW_SESSIONS = 4
+        // Tab 1 was hibernated once live sessions exceeded DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS
         assertNull(vm.getSession(tabs.first().id))
 
         // Close Tab 5 while Tab 1 is first candidate in list -> Tab 1 must be woken immediately (P0-4)

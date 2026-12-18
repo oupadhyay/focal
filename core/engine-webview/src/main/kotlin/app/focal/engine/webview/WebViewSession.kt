@@ -137,6 +137,12 @@ class WebViewSession internal constructor(
         private const val HISTORY_SNAPSHOT_DEDUP_WINDOW_MS = 400L
         private const val COSMETIC_CSS_CACHE_MAX_ENTRIES = 128
 
+        // Keep paused live tabs bound to Focal's own process priority (not WAIVED) so briefly
+        // switching apps does not drop the shared Chromium renderer to CACHED_EMPTY and let lmkd
+        // kill it while Focal itself stays alive (which would force background tabs to reload).
+        internal const val PAUSED_RENDERER_PRIORITY = WebView.RENDERER_PRIORITY_BOUND
+        internal const val PAUSED_RENDERER_WAIVED_WHEN_NOT_VISIBLE = false
+
         internal fun createRestrictedFontAssetLoader(appContext: Context): WebViewAssetLoader {
             val resourcesHandler = WebViewAssetLoader.ResourcesPathHandler(appContext.applicationContext)
             val restrictedFontHandler = WebViewAssetLoader.PathHandler { path ->
@@ -2680,7 +2686,10 @@ class WebViewSession internal constructor(
                 runCatching { webView.onPause() }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     runCatching {
-                        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+                        webView.setRendererPriorityPolicy(
+                            PAUSED_RENDERER_PRIORITY,
+                            PAUSED_RENDERER_WAIVED_WHEN_NOT_VISIBLE,
+                        )
                     }
                 }
             }

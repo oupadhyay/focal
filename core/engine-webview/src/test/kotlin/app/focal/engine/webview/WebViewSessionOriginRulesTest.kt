@@ -1,5 +1,6 @@
 package app.focal.engine.webview
 
+import android.webkit.WebView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -47,5 +48,11 @@ class WebViewSessionOriginRulesTest {
         assertFalse(WebViewSession.isBlockedExternalScheme("mailto:test@example.com"))
         assertFalse(WebViewSession.isBlockedExternalScheme("tel:+15550100"))
         assertFalse(WebViewSession.isBlockedExternalScheme("upi://pay?pa=user@upi"))
+    }
+
+    @Test
+    fun `paused live tabs bind renderer priority to app instead of waiving it`() {
+        assertEquals(WebView.RENDERER_PRIORITY_BOUND, WebViewSession.PAUSED_RENDERER_PRIORITY)
+        assertFalse(WebViewSession.PAUSED_RENDERER_WAIVED_WHEN_NOT_VISIBLE)
     }
 }
