@@ -527,6 +527,145 @@ class NetworkAutoReloadAndCoreLifecycleTest {
         assertEquals(listOf(720 to true, 720 to false), session.previewCaptureCalls)
     }
 
+    @Test
+    fun externalUrl_rapidDuplicateBurst_reusesSingleTabWithoutReloading() = runBlocking {
+        val vm = createVm()
+        vm.openExternalUrl("https://time.is")
+        val firstTabId = requireNotNull(vm.selectedTabId.value)
+        val firstSession = vm.getSession(firstTabId) as FakeEngineSession
+        assertEquals(listOf("https://time.is"), firstSession.loadedUrls)
+
+        // Second & third duplicate intents within the 2s burst window (with trailing slash / www variation)
+        fakeClockMs += 150L
+        vm.openExternalUrl("https://time.is/")
+        fakeClockMs += 400L
+        vm.openExternalUrl("https://www.time.is/")
+
+        assertEquals("Rapid duplicate intents must stay on the original tab", firstTabId, vm.selectedTabId.value)
+        assertEquals("Rapid duplicate intents must not spawn extra WebView sessions", 1, engine.sessions.size)
+        assertEquals(
+            "Rapid duplicate intents must not abort or reload the in-flight load",
+            listOf("https://time.is"),
+            firstSession.loadedUrls,
+        )
+
+        delay(120L)
+        val rows = database.tabMetadataDao().getAllActiveTabsOnce()
+        assertEquals("Only one tab row should exist in Room", listOf(firstTabId), rows.map { it.id })
+    }
+
+    @Test
+    fun externalUrl_rapidDuplicateBurst_httpToHttpsUpgradeReusesTabAndLoadsHttps() = runBlocking {
+        val vm = createVm()
+        vm.openExternalUrl("http://time.is/")
+        val firstTabId = requireNotNull(vm.selectedTabId.value)
+        val firstSession = vm.getSession(firstTabId) as FakeEngineSession
+
+        fakeClockMs += 250L
+        vm.openExternalUrl("https://time.is/")
+        assertEquals("HTTP->HTTPS burst duplicate should reuse the same tab", firstTabId, vm.selectedTabId.value)
+        assertEquals(listOf("http://time.is/", "https://time.is/"), firstSession.loadedUrls)
+        delay(120L)
+        assertEquals(listOf(firstTabId), database.tabMetadataDao().getAllActiveTabsOnce().map { it.id })
+    }
+
+    @Test
+    fun externalUrl_reopeningSameUrlAfterBurst_opensSecondTab() = runBlocking {
+        val vm = createVm()
+        vm.openExternalUrl("https://time.is/")
+        val firstTabId = requireNotNull(vm.selectedTabId.value)
+        delay(120L)
+
+        // After the 2s burst window, reopening the same URL opens a second tab
+        fakeClockMs += BrowserSessionViewModel.EXTERNAL_INTENT_DEDUP_WINDOW_MS
+        vm.openExternalUrl("https://time.is/")
+        val secondTabId = requireNotNull(vm.selectedTabId.value)
+        assertTrue("Re-opening same URL after burst window must open a second tab", secondTabId != firstTabId)
+        delay(120L)
+        assertEquals(setOf(firstTabId, secondTabId), database.tabMetadataDao().getAllActiveTabsOnce().map { it.id }.toSet())
+    }
+
+    @Test
+    fun externalUrl_withinBurst_opensNewRegularTabWhenNavigatedPrivateOrOtherSpace() = runBlocking {
+        val vm = createVm()
+        // 1. Private tab on time.is must never be reused by external intents
+        vm.openUrlInTab("https://time.is/", privateMode = true)
+        val privateId = requireNotNull(vm.selectedTabId.value)
+
+        vm.openExternalUrl("https://time.is/")
+        val regularId = requireNotNull(vm.selectedTabId.value)
+        assertTrue("External link must not reuse a Private tab", regularId != privateId)
+        assertFalse("External link must switch out of Private Aperture", vm.isPrivateAperture.value)
+
+        // 2. If user navigated the live tab away from time.is within the burst window, don't clobber it
+        val regularSession = vm.getSession(regularId) as FakeEngineSession
+        regularSession.emitTitleAndUrl("https://example.org/other", "example.org", "Other")
+        fakeClockMs += 200L
+        vm.openExternalUrl("https://time.is/")
+        val newRegularId = requireNotNull(vm.selectedTabId.value)
+        assertTrue("Must not reuse a live tab that navigated to another URL", newRegularId != regularId)
+        assertEquals("https://example.org/other", regularSession.state.value.url)
+
+        // 3. Matching tab in a different Space must stay untouched when another Space is active
+        vm.selectSpace("work")
+        fakeClockMs += 200L
+        vm.openExternalUrl("https://time.is/")
+        val workTimeId = requireNotNull(vm.selectedTabId.value)
+        assertTrue(workTimeId != newRegularId)
+        assertEquals("work", vm.activeSpaceId.value)
+        delay(120L)
+        val allIds = database.tabMetadataDao().getAllActiveTabsOnce().map { it.id }.toSet()
+        assertTrue("Personal space time.is tab must remain intact", newRegularId in allIds)
+        assertTrue("Work space time.is tab must be persisted separately", workTimeId in allIds)
+    }
+
+    @Test
+    fun externalUrl_coldStartWithExistingSameUrlInRoom_keepsPriorTabAndOpensSecondTab() = runBlocking {
+        database.tabMetadataDao().upsertTab(
+            TabMetadataEntity(
+                id = "persisted-timeis-1",
+                spaceId = "personal",
+                url = "https://time.is/",
+                domain = "time.is",
+                title = "Time.is 09:38am",
+                lastActiveEpochMs = 1_000L,
+                createdAtEpochMs = 1_000L,
+            ),
+        )
+
+        val vm = createVm()
+        vm.openExternalUrl("https://time.is")
+        val newTabId = requireNotNull(vm.selectedTabId.value)
+        assertTrue(newTabId != "persisted-timeis-1")
+        delay(150L)
+
+        val rows = database.tabMetadataDao().getAllActiveTabsOnce()
+        assertEquals(
+            "Cold-start external open must keep the prior time.is tab and open a second tab",
+            setOf(newTabId, "persisted-timeis-1"),
+            rows.map { it.id }.toSet(),
+        )
+        assertFalse("Prior tab must not be tombstoned", "persisted-timeis-1" in vm.closedTabIds.value)
+    }
+
+    @Test
+    fun externalUrl_closingTabImmediately_allowsFreshTabWithinBurstWindow() = runBlocking {
+        val vm = createVm()
+        vm.openExternalUrl("https://time.is/")
+        val firstTabId = requireNotNull(vm.selectedTabId.value)
+        delay(100L)
+
+        vm.closeTab(firstTabId, database.tabMetadataDao().getAllActiveTabsOnce())
+        assertNotNull(vm.lastClosedTab.value)
+
+        fakeClockMs += 200L
+        vm.openExternalUrl("https://time.is/")
+        val secondTabId = requireNotNull(vm.selectedTabId.value)
+        assertTrue("Re-opening a just-closed URL must mint a fresh tab ID", secondTabId != firstTabId)
+        assertNotNull(vm.getSession(secondTabId))
+        assertNull("Opening external URL must dismiss Undo snackbar", vm.lastClosedTab.value)
+    }
+
     private fun createVm(): BrowserSessionViewModel = BrowserSessionViewModel(
         browserEngine = engine,
         database = database,
@@ -598,6 +737,7 @@ class NetworkAutoReloadAndCoreLifecycleTest {
         var disposed: Boolean = false
         var foregroundState: Boolean = true
         var lastLoadedUrl: String? = null
+        val loadedUrls = mutableListOf<String>()
         val retryCalls = mutableListOf<Long?>()
         val mediaPlayCommands = mutableListOf<Boolean>()
         val previewCaptureCalls = mutableListOf<Pair<Int, Boolean>>()
@@ -630,6 +770,7 @@ class NetworkAutoReloadAndCoreLifecycleTest {
 
         override fun loadUrl(url: String, headers: Map<String, String>) {
             lastLoadedUrl = url
+            loadedUrls += url
             _state.value = _state.value.copy(
                 url = url,
                 domain = url.substringAfter("://").substringBefore("/"),

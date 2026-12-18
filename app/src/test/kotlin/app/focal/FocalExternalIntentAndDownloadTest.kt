@@ -164,6 +164,74 @@ class FocalExternalIntentAndDownloadTest {
     }
 
     @Test
+    fun extractLaunchUrl_ignoresLaunchedFromHistoryAndScrubsConsumedIntent() {
+        assertTrue(
+            FocalExternalIntentAndDownloadMath.isLaunchedFromHistory(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY,
+            ),
+        )
+        assertFalse(FocalExternalIntentAndDownloadMath.isLaunchedFromHistory(Intent.FLAG_ACTIVITY_NEW_TASK))
+        assertNull(
+            "Stale ACTION_VIEW replayed from Recents must be ignored",
+            FocalExternalIntentAndDownloadMath.extractLaunchUrl(
+                action = Intent.ACTION_VIEW,
+                dataString = "https://time.is/",
+                sharedText = null,
+                intentFlags = Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY,
+            ),
+        )
+        assertNull(
+            "Stale ACTION_SEND replayed from Recents must be ignored",
+            FocalExternalIntentAndDownloadMath.extractLaunchUrl(
+                action = Intent.ACTION_SEND,
+                dataString = null,
+                sharedText = "https://time.is/",
+                intentFlags = Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY,
+            ),
+        )
+
+        val consumedView = Intent(Intent.ACTION_VIEW, Uri.parse("https://time.is/")).apply {
+            putExtra(FocalQuickLaunchWidget.EXTRA_LAUNCH_MODE, FocalQuickLaunchWidget.LAUNCH_MODE_SEARCH)
+            putExtra(Intent.EXTRA_TEXT, "https://time.is/")
+        }
+        val scrubbed = FocalExternalIntentAndDownloadMath.scrubConsumedLaunchIntent(
+            source = consumedView,
+            extraLaunchModeKey = FocalQuickLaunchWidget.EXTRA_LAUNCH_MODE,
+        )
+        assertEquals(Intent.ACTION_MAIN, scrubbed.action)
+        assertNull(scrubbed.data)
+        assertNull(scrubbed.dataString)
+        assertFalse(scrubbed.hasExtra(Intent.EXTRA_TEXT))
+        assertFalse(scrubbed.hasExtra(FocalQuickLaunchWidget.EXTRA_LAUNCH_MODE))
+        assertNull(
+            FocalExternalIntentAndDownloadMath.extractLaunchUrl(
+                action = scrubbed.action,
+                dataString = scrubbed.dataString,
+                sharedText = scrubbed.getStringExtra(Intent.EXTRA_TEXT),
+            ),
+        )
+    }
+
+    @Test
+    fun externalUrlDedup_normalizesSameDestination() {
+        assertTrue(FocalExternalIntentAndDownloadMath.isSameExternalDestination("https://time.is", "https://time.is/"))
+        assertTrue(FocalExternalIntentAndDownloadMath.isSameExternalDestination("HTTPS://WWW.TIME.IS/", "https://time.is"))
+        assertTrue(FocalExternalIntentAndDownloadMath.isSameExternalDestination("http://time.is/", "https://time.is/"))
+        assertTrue(FocalExternalIntentAndDownloadMath.isSameExternalDestination("https://example.com:443/a/", "https://example.com/a"))
+        assertTrue(FocalExternalIntentAndDownloadMath.isSameExternalDestination("http://example.com:80/a", "http://example.com/a"))
+        assertTrue(FocalExternalIntentAndDownloadMath.isSameExternalDestination("https://example.com/a?x=1&y=2", "https://example.com/a?x=1&y=2"))
+
+        assertFalse(FocalExternalIntentAndDownloadMath.isSameExternalDestination("https://time.is/Tokyo", "https://time.is/Paris"))
+        assertFalse(FocalExternalIntentAndDownloadMath.isSameExternalDestination("https://example.com/Foo", "https://example.com/foo"))
+        assertFalse(FocalExternalIntentAndDownloadMath.isSameExternalDestination("https://example.com/a?x=1", "https://example.com/a?x=2"))
+        assertFalse(FocalExternalIntentAndDownloadMath.isSameExternalDestination("https://example.com/docs#intro", "https://example.com/docs#api"))
+        assertFalse(FocalExternalIntentAndDownloadMath.isSameExternalDestination("https://example.com:8443/", "https://example.com/"))
+        assertFalse(FocalExternalIntentAndDownloadMath.isSameExternalDestination("https://user@example.com/", "https://example.com/"))
+        assertFalse(FocalExternalIntentAndDownloadMath.isSameExternalDestination("about:blank", "about:blank"))
+        assertFalse(FocalExternalIntentAndDownloadMath.isSameExternalDestination("focal-pair://v1?secret=a", "focal-pair://v1?secret=a"))
+    }
+
+    @Test
     fun resolveDownloadMimeType_andPreserveExtension_fixGithubOctetStreamApkBug() {
         val apkUrl = "https://github.com/oupadhyay/focal/releases/download/v0.1.72/focal-arm64-v8a.apk"
         assertEquals(

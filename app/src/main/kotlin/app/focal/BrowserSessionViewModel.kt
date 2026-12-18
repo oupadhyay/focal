@@ -278,6 +278,10 @@ class BrowserSessionViewModel private constructor(
     @Volatile
     private var lastClosedTabExpiresAtMs: Long = 0L
 
+    private var lastExternalOpenTabId: String? = null
+    private var lastExternalOpenUrl: String? = null
+    private var lastExternalOpenAtMs: Long = 0L
+
     private val updaterCoordinator = BrowserUpdaterCoordinator(
         scope = viewModelScope,
         isPrivateApertureProvider = { _isPrivateAperture.value },
@@ -1372,6 +1376,87 @@ class BrowserSessionViewModel private constructor(
     }
 
     /**
+     * Opens an external `ACTION_VIEW`/`ACTION_SEND` URL in a new Regular (non-private) tab while
+     * suppressing rapid duplicate bursts within [EXTERNAL_INTENT_DEDUP_WINDOW_MS] (same URL in the
+     * active Space, still open and on the same page) so duplicate intents do not spawn a second tab
+     * or abort an in-flight load. Reopening the same URL after the burst window opens a new tab.
+     */
+    fun openExternalUrl(url: String) {
+        _pendingNewTabInSearch.value = false
+        val trimmedUrl = url.trim()
+        if (trimmedUrl.isEmpty()) return
+        if (trimmedUrl.startsWith("focal-pair://", ignoreCase = true)) {
+            stageIncomingPairingUri(trimmedUrl)
+            return
+        }
+
+        val nowMono = monotonicClockMs()
+        val currentSpace = _activeSpaceId.value
+        val recentTabId = lastExternalOpenTabId
+        val recentUrl = lastExternalOpenUrl
+        val elapsedSinceLastMs = nowMono - lastExternalOpenAtMs
+        if (
+            recentTabId != null &&
+            recentUrl != null &&
+            !closedTabIdSet.contains(recentTabId) &&
+            (tabSpaceIds[recentTabId] ?: currentSpace) == currentSpace &&
+            elapsedSinceLastMs in 0L until EXTERNAL_INTENT_DEDUP_WINDOW_MS &&
+            FocalExternalIntentAndDownloadMath.isSameExternalDestination(
+                existingUrl = recentUrl,
+                incomingUrl = trimmedUrl,
+            )
+        ) {
+            val recentSession = getSession(recentTabId)
+            if (recentSession != null && !recentSession.isPrivate) {
+                val liveUrl = recentSession.state.value.url.takeIf { it.isNotBlank() && it != "about:blank" }
+                val stillOnSamePage = liveUrl == null ||
+                    FocalExternalIntentAndDownloadMath.isSameExternalDestination(liveUrl, trimmedUrl)
+                if (stillOnSamePage) {
+                    dismissUndoCloseTab()
+                    if (_selectedTabId.value != recentTabId) {
+                        getSession(_selectedTabId.value)?.setElementZapperActive(false)
+                    }
+                    focusExistingRegularTab(recentTabId, spaceId = tabSpaceIds[recentTabId] ?: currentSpace)
+                    val isBurstSchemeUpgrade = recentUrl.startsWith("http://", ignoreCase = true) &&
+                        trimmedUrl.startsWith("https://", ignoreCase = true)
+                    if (isBurstSchemeUpgrade) {
+                        autoReloadJobs.remove(recentTabId)?.cancel()
+                        autoReloadPolicy.onLoadSucceeded(recentTabId)
+                        recentSession.loadUrl(trimmedUrl)
+                        lastExternalOpenUrl = trimmedUrl
+                        lastExternalOpenAtMs = nowMono
+                    }
+                    return
+                }
+            }
+        }
+
+        openUrlInTab(
+            url = trimmedUrl,
+            privateMode = false,
+            openInBackground = false,
+            forceNewTab = true,
+            skipOutgoingPreviewCapture = true,
+        )
+        val createdTabId = _selectedTabId.value
+        if (createdTabId != null) {
+            lastExternalOpenTabId = createdTabId
+            lastExternalOpenUrl = trimmedUrl
+            lastExternalOpenAtMs = nowMono
+        }
+    }
+
+    private fun focusExistingRegularTab(tabId: String, spaceId: String) {
+        _activeSpaceId.value = spaceId
+        _selectedTabId.value = tabId
+        updatePrivateApertureState(false)
+        updateOverlaySheet(ActiveOverlaySheet.None)
+        FocalMediaBridge.onSelectedTabChanged(tabId)
+        syncForegroundSession(tabId)
+        refreshActiveAutoReloadUiState()
+    }
+
+    /**
      * Opens or navigates [url] in the active or new tab:
      * - Intercepts `focal-pair://` URIs into SAS confirmation (`P0-6`).
      * - Reuses the current private `selectedTabId` during normal Private Aperture navigation (`P0-3`).
@@ -1710,6 +1795,10 @@ class BrowserSessionViewModel private constructor(
         }
 
         markTabClosed(tabId)
+        if (lastExternalOpenTabId == tabId) {
+            lastExternalOpenTabId = null
+            lastExternalOpenUrl = null
+        }
         autoReloadJobs.remove(tabId)?.cancel()
         autoReloadPolicy.onTabClosed(tabId)
         lastRendererCrashAtMs.remove(tabId)
@@ -2506,6 +2595,9 @@ class BrowserSessionViewModel private constructor(
         lastClosedTabDismissJob?.cancel()
         lastClosedTabExpiresAtMs = 0L
         _lastClosedTab.value = null
+        lastExternalOpenTabId = null
+        lastExternalOpenUrl = null
+        lastExternalOpenAtMs = 0L
         previewEvictionJob?.cancel()
         previewEvictionJob = null
         updaterCoordinator.clear()
@@ -2561,6 +2653,7 @@ class BrowserSessionViewModel private constructor(
         private const val GIB_BYTES = 1024L * MIB_BYTES
         private const val MAX_HIBERNATED_STATES = 10
         private const val UNDO_CLOSE_TAB_TIMEOUT_MS = 4_500L
+        internal const val EXTERNAL_INTENT_DEDUP_WINDOW_MS = 2_000L
         private const val RENDERER_CRASH_LOOP_WINDOW_MS = 60_000L
         const val PAGE_LOADED_PREVIEW_THROTTLE_MS = 15_000L
         // Numeric equivalents of legacy pre-API 34 trim constants so API 29–33 devices still

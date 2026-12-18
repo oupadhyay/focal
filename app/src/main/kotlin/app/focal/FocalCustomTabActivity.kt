@@ -127,6 +127,7 @@ class FocalCustomTabActivity : ComponentActivity() {
         FocalCustomTabViewModel.factory(application as FocalApplication)
     }
     private var countedAsForeground: Boolean = false
+    private var handoffToMainStarted: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -286,15 +287,29 @@ class FocalCustomTabActivity : ComponentActivity() {
         runCatching { startActivity(Intent.createChooser(shareIntent, null)) }
     }
 
-    private fun openInFocalAndFinish(url: String) {
-        val safeUrl = url.trim().takeIf { isHttpOrHttps(it) } ?: return
-        val mainIntent = Intent(this, MainActivity::class.java).apply {
+    internal fun tryBeginMainHandoff(context: android.content.Context, url: String): Intent? {
+        if (handoffToMainStarted || isFinishing || isDestroyed) return null
+        val safeUrl = url.trim().takeIf { isHttpOrHttps(it) } ?: return null
+        handoffToMainStarted = true
+        return Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             data = Uri.parse(safeUrl)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { startActivity(mainIntent) }
-        finish()
+    }
+
+    internal fun resetMainHandoffAfterFailure() {
+        handoffToMainStarted = false
+    }
+
+    private fun openInFocalAndFinish(url: String) {
+        val mainIntent = tryBeginMainHandoff(this, url) ?: return
+        val launched = runCatching { startActivity(mainIntent) }.isSuccess
+        if (launched) {
+            finish()
+        } else {
+            resetMainHandoffAfterFailure()
+        }
     }
 
     override fun onStart() {

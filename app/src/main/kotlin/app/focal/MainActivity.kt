@@ -73,18 +73,36 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
-        val initialLaunchUrl = if (savedInstanceState == null) {
+        val incomingIntent = intent
+        val launchedFromHistory = FocalExternalIntentAndDownloadMath.isLaunchedFromHistory(
+            incomingIntent?.flags ?: 0,
+        )
+        val initialLaunchUrl = if (savedInstanceState == null && !launchedFromHistory) {
             FocalExternalIntentAndDownloadMath.extractLaunchUrl(
-                action = intent?.action,
-                dataString = intent?.dataString,
-                sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT),
+                action = incomingIntent?.action,
+                dataString = incomingIntent?.dataString,
+                sharedText = runCatching { incomingIntent?.getStringExtra(Intent.EXTRA_TEXT) }.getOrNull(),
+                intentFlags = incomingIntent?.flags ?: 0,
             )
         } else {
             null
         }
-        if (savedInstanceState == null) {
+        val initialLaunchMode = if (savedInstanceState == null && !launchedFromHistory) {
+            runCatching { incomingIntent?.getStringExtra(FocalQuickLaunchWidget.EXTRA_LAUNCH_MODE) }.getOrNull()
+        } else {
+            null
+        }
+        if (savedInstanceState == null && !launchedFromHistory) {
             pendingExternalUriValue = initialLaunchUrl
-            pendingLaunchModeValue = intent?.getStringExtra(FocalQuickLaunchWidget.EXTRA_LAUNCH_MODE)
+            pendingLaunchModeValue = initialLaunchMode
+        }
+        if (incomingIntent != null && (initialLaunchUrl != null || initialLaunchMode != null || launchedFromHistory)) {
+            setIntent(
+                FocalExternalIntentAndDownloadMath.scrubConsumedLaunchIntent(
+                    source = incomingIntent,
+                    extraLaunchModeKey = FocalQuickLaunchWidget.EXTRA_LAUNCH_MODE,
+                ),
+            )
         }
         isInPipModeValue = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         initialSkipFirstFrameDeferral = initialLaunchUrl != null
@@ -194,17 +212,28 @@ class MainActivity : ComponentActivity() {
 
         val focalApp = application as FocalApplication
         val shell = instantShellView
+        val vm = sessionVm
+        vm.onAppForegroundChanged(inForeground = isAppInForegroundValue)
+
+        val pendingUri = pendingExternalUriValue
+        val bridgeInitialExternalUri = if (
+            pendingUri != null && !pendingUri.trim().startsWith("focal-pair://", ignoreCase = true)
+        ) {
+            pendingExternalUriValue = null
+            vm.openExternalUrl(url = pendingUri)
+            null
+        } else {
+            pendingUri
+        }
+
         val bridge = FocalComposeHostBridge(
-            initialExternalUri = pendingExternalUriValue,
+            initialExternalUri = bridgeInitialExternalUri,
             initialLaunchMode = pendingLaunchModeValue,
             initialInPipMode = isInPipModeValue,
             initialInForeground = isAppInForegroundValue,
             initialAllowSearchAutoFocus = shell == null,
         )
         composeHostBridge = bridge
-
-        val vm = sessionVm
-        vm.onAppForegroundChanged(inForeground = isAppInForegroundValue)
 
         attachFocalComposeContent(
             activity = this,
@@ -308,32 +337,45 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
+        if (
+            isFinishing ||
+            isDestroyed ||
+            FocalExternalIntentAndDownloadMath.isLaunchedFromHistory(intent.flags)
+        ) {
+            return
+        }
         val launchUrl = FocalExternalIntentAndDownloadMath.extractLaunchUrl(
             action = intent.action,
             dataString = intent.dataString,
-            sharedText = intent.getStringExtra(Intent.EXTRA_TEXT),
+            sharedText = runCatching { intent.getStringExtra(Intent.EXTRA_TEXT) }.getOrNull(),
+            intentFlags = intent.flags,
         )
-        val launchMode = intent.getStringExtra(FocalQuickLaunchWidget.EXTRA_LAUNCH_MODE)
+        val launchMode = runCatching {
+            intent.getStringExtra(FocalQuickLaunchWidget.EXTRA_LAUNCH_MODE)
+        }.getOrNull()
         ensureComposeAttached(skipFirstFrameDeferral = true)
 
         if (launchUrl != null && !launchUrl.trim().startsWith("focal-pair://", ignoreCase = true)) {
             // Start navigation synchronously on the pooled WebView before onResume() with zero Compose frame hop
             pendingExternalUriValue = null
             composeHostBridge?.pendingExternalUri = null
-            sessionVm.openUrlInTab(
-                url = launchUrl,
-                privateMode = false,
-                openInBackground = false,
-                forceNewTab = true,
-                skipOutgoingPreviewCapture = true,
-            )
+            sessionVm.openExternalUrl(url = launchUrl)
         } else {
             pendingExternalUriValue = launchUrl
             composeHostBridge?.pendingExternalUri = launchUrl
         }
         pendingLaunchModeValue = launchMode
         composeHostBridge?.pendingLaunchMode = launchMode
+        setIntent(
+            if (launchUrl != null || launchMode != null) {
+                FocalExternalIntentAndDownloadMath.scrubConsumedLaunchIntent(
+                    source = intent,
+                    extraLaunchModeKey = FocalQuickLaunchWidget.EXTRA_LAUNCH_MODE,
+                )
+            } else {
+                intent
+            },
+        )
     }
 
     override fun onPictureInPictureModeChanged(

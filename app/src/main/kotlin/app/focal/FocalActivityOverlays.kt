@@ -491,11 +491,68 @@ internal object FocalExternalIntentAndDownloadMath {
         "*/*",
     )
 
+    fun isLaunchedFromHistory(intentFlags: Int): Boolean =
+        (intentFlags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+
+    fun scrubConsumedLaunchIntent(source: Intent, extraLaunchModeKey: String): Intent {
+        return Intent(source).apply {
+            if (action == Intent.ACTION_VIEW || action == Intent.ACTION_SEND) {
+                action = Intent.ACTION_MAIN
+                setDataAndType(null, null)
+            }
+            val clearedText = runCatching { removeExtra(Intent.EXTRA_TEXT) }.isSuccess
+            val clearedMode = runCatching { removeExtra(extraLaunchModeKey) }.isSuccess
+            if (!clearedText || !clearedMode) {
+                replaceExtras(null as android.os.Bundle?)
+            }
+        }
+    }
+
+    fun normalizeExternalUrlKey(rawUrl: String?): String? {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        return runCatching {
+            val uri = Uri.parse(trimmed)
+            val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return@runCatching null
+            if (scheme != "https" && scheme != "http") return@runCatching null
+            val host = uri.host
+                ?.lowercase(Locale.ROOT)
+                ?.removePrefix("www.")
+                ?.takeIf { it.isNotEmpty() }
+                ?: return@runCatching null
+            val port = uri.port
+            val defaultPort = if (scheme == "https") 443 else 80
+            val portPart = if (port > 0 && port != defaultPort) ":$port" else ""
+            val userInfoPart = uri.encodedUserInfo
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { "$it@" }
+                .orEmpty()
+            val pathPart = uri.encodedPath.orEmpty().trimEnd('/')
+            val queryPart = uri.encodedQuery
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { "?$it" }
+                .orEmpty()
+            val fragmentPart = uri.encodedFragment
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { "#$it" }
+                .orEmpty()
+            "$userInfoPart$host$portPart$pathPart$queryPart$fragmentPart"
+        }.getOrNull()
+    }
+
+    fun isSameExternalDestination(existingUrl: String?, incomingUrl: String?): Boolean {
+        val existingKey = normalizeExternalUrlKey(existingUrl) ?: return false
+        val incomingKey = normalizeExternalUrlKey(incomingUrl) ?: return false
+        return existingKey == incomingKey
+    }
+
     fun extractLaunchUrl(
         action: String?,
         dataString: String?,
         sharedText: String?,
+        intentFlags: Int = 0,
     ): String? {
+        if (isLaunchedFromHistory(intentFlags)) return null
         val direct = dataString?.trim().orEmpty()
         if (direct.startsWith("https://", ignoreCase = true) ||
             direct.startsWith("http://", ignoreCase = true) ||

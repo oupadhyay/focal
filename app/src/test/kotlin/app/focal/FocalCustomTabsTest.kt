@@ -189,6 +189,55 @@ class FocalCustomTabsTest {
     }
 
     @Test
+    fun router_ignoresLaunchedFromHistoryIntentWithoutStartingActivity() {
+        val incoming = Intent(Intent.ACTION_VIEW, Uri.parse("https://time.is/")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        }
+        val activity = Robolectric.buildActivity(FocalIntentRouterActivity::class.java, incoming)
+            .create()
+            .get()
+        assertTrue("Router must still finish for history-replayed intents", activity.isFinishing)
+        assertNull(
+            "Router must not forward FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY intents to MainActivity",
+            shadowOf(activity).nextStartedActivity,
+        )
+
+        val recreated = Robolectric.buildActivity(
+            FocalIntentRouterActivity::class.java,
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://time.is/")),
+        ).create(android.os.Bundle()).get()
+        assertTrue("Recreated router must still finish", recreated.isFinishing)
+        assertNull(
+            "Recreated router must not re-dispatch ACTION_VIEW",
+            shadowOf(recreated).nextStartedActivity,
+        )
+    }
+
+    @Test
+    fun customTabActivity_tryBeginMainHandoff_isSingleShotAndResetsOnFailure() {
+        val app = ApplicationProvider.getApplicationContext<FocalApplication>()
+        val activity = FocalCustomTabActivity()
+
+        val first = activity.tryBeginMainHandoff(app, "https://time.is/")
+        assertNotNull("First Open-in-Focal handoff should build a MainActivity intent", first)
+        assertEquals(MainActivity::class.java.name, first?.component?.className)
+        assertEquals(Intent.ACTION_VIEW, first?.action)
+        assertEquals(Uri.parse("https://time.is/"), first?.data)
+        assertTrue((first!!.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+
+        assertNull(
+            "Second rapid Open-in-Focal tap before finish() must be ignored",
+            activity.tryBeginMainHandoff(app, "https://time.is/"),
+        )
+
+        activity.resetMainHandoffAfterFailure()
+        assertNotNull(
+            "Handoff gate should reopen if startActivity fails so the user can retry",
+            activity.tryBeginMainHandoff(app, "https://time.is/"),
+        )
+    }
+
+    @Test
     fun customTabsPolicy_gatesPrefetchOnHttpsHostPrivateTabsAndLowMemory() {
         assertTrue(FocalCustomTabsPolicy.isPrefetchAllowed("https://example.com", hasPrivateTabs = false, isLowMemory = false))
         assertTrue(FocalCustomTabsPolicy.isPrefetchAllowed("  HTTPS://sub.example.org/path?a=1 ", hasPrivateTabs = false, isLowMemory = false))

@@ -1044,7 +1044,7 @@ internal fun FocalRootCoordinator(
     }
 
     // Handle external VIEW / focal-pair:// intents with explicit SAS confirmation (P0-6)
-    // Always open external app links in a new Regular tab so external apps can never hijack Private Aperture (Security P2-4)
+    // Always open external app links in a new Regular tab (deduplicating rapid bursts) so external apps can never hijack Private Aperture (Security P2-4)
     LaunchedEffect(externalIntentUri) {
         val uri = externalIntentUri ?: return@LaunchedEffect
         onExternalUriConsumed()
@@ -1053,13 +1053,7 @@ internal fun FocalRootCoordinator(
                 sessionVm.stageIncomingPairingUri(uri)
             }
         } else {
-            sessionVm.openUrlInTab(
-                url = uri,
-                privateMode = false,
-                openInBackground = false,
-                forceNewTab = true,
-                skipOutgoingPreviewCapture = true,
-            )
+            sessionVm.openExternalUrl(url = uri)
         }
     }
 

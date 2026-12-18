@@ -43,6 +43,7 @@ internal object FocalIntentRouting {
 
     fun buildTargetIntent(context: Context, incoming: Intent?): Intent? {
         if (incoming == null) return null
+        if (FocalExternalIntentAndDownloadMath.isLaunchedFromHistory(incoming.flags)) return null
         val uri = extractHttpUri(incoming) ?: return null
         return if (hasCustomTabSessionExtra(incoming)) {
             // Omit FLAG_ACTIVITY_NEW_TASK so FocalCustomTabActivity stays inside the caller's task
@@ -73,9 +74,11 @@ class FocalIntentRouterActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
-            val target = FocalIntentRouting.buildTargetIntent(this, intent)
-            if (target != null) {
-                startActivity(target)
+            if (savedInstanceState == null) {
+                val target = FocalIntentRouting.buildTargetIntent(this, intent)
+                if (target != null) {
+                    startActivity(target)
+                }
             }
         } catch (_: RuntimeException) {
             // Ignore malformed or unlaunchable external intents safely.
