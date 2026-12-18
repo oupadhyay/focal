@@ -10,6 +10,7 @@ import android.security.NetworkSecurityPolicy
 import android.view.MotionEvent
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.browser.customtabs.CustomTabsService
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
@@ -117,33 +118,50 @@ class FocalEmulatorVerificationTest {
         // Verify real Android API 34 PackageManagerService resolves Focal for GitHub Release
         // MIME-typed HTTPS downloads and browser selector intents (and ignores local file://)
         val pm = app.packageManager
-        fun resolvesFocal(intent: Intent): Boolean =
+        fun resolvesActivity(intent: Intent, className: String): Boolean =
             pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).any {
                 it.activityInfo?.packageName == app.packageName &&
-                    it.activityInfo?.name == MainActivity::class.java.name
+                    it.activityInfo?.name == className
             }
+        val mainName = MainActivity::class.java.name
+        val routerName = FocalIntentRouterActivity::class.java.name
         val githubApkUri = Uri.parse(
             "https://github.com/oupadhyay/focal/releases/download/v0.1.73/focal-arm64-v8a.apk",
         )
         assertTrue(
-            "Android PackageManager must list Focal for GitHub HTTPS APK download intents",
-            resolvesFocal(Intent(Intent.ACTION_VIEW).setDataAndType(githubApkUri, "application/vnd.android.package-archive")),
+            "Android PackageManager must list Focal router for GitHub HTTPS APK download intents",
+            resolvesActivity(
+                Intent(Intent.ACTION_VIEW).setDataAndType(githubApkUri, "application/vnd.android.package-archive"),
+                routerName,
+            ),
         )
         assertTrue(
-            "Android PackageManager must list Focal for GitHub HTTPS octet-stream download intents",
-            resolvesFocal(Intent(Intent.ACTION_VIEW).setDataAndType(githubApkUri, "application/octet-stream")),
+            "Android PackageManager must list Focal router for GitHub HTTPS octet-stream download intents",
+            resolvesActivity(
+                Intent(Intent.ACTION_VIEW).setDataAndType(githubApkUri, "application/octet-stream"),
+                routerName,
+            ),
         )
         assertTrue(
-            "Android PackageManager must list Focal for browser selector intents",
-            resolvesFocal(
+            "Android PackageManager must list MainActivity for browser selector intents",
+            resolvesActivity(
                 Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER).apply {
                     data = githubApkUri
                 },
+                mainName,
             ),
         )
+        val fileIntent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("file:///sdcard/photo.jpg"), "image/jpeg")
         assertFalse(
             "Android PackageManager must NOT match Focal for local file:// intents",
-            resolvesFocal(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("file:///sdcard/photo.jpg"), "image/jpeg")),
+            resolvesActivity(fileIntent, mainName) || resolvesActivity(fileIntent, routerName),
+        )
+        assertTrue(
+            "Android PackageManager must expose FocalCustomTabsService for Custom Tabs discovery",
+            pm.queryIntentServices(
+                Intent(CustomTabsService.ACTION_CUSTOM_TABS_CONNECTION).setPackage(app.packageName),
+                0,
+            ).any { it.serviceInfo?.name == FocalCustomTabsService::class.java.name },
         )
         assertTrue(
             "Android NetworkSecurityPolicy must permit cleartext traffic for user-initiated HTTP navigation and redirects",

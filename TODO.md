@@ -4,7 +4,7 @@ Planned features and improvements intentionally deferred beyond `v0.2.0` to keep
 
 ## Browsing & Migration
 - [ ] **Bookmarks Import & Export**: Standard Netscape HTML and JSON bookmark import/export inside [`BookmarksSheet`](feature/spaces/src/main/kotlin/app/focal/feature/spaces/BookmarksSheet.kt) for migrating from Chrome, Brave, Firefox, and Arc Search.
-- [ ] **Android Custom Tabs (`CustomTabsService`)**: Expose an in-app Custom Tabs host so links tapped in third-party apps (Reddit, Slack, Gmail, Bluesky, X) can open inside a lightweight Smoked Glass Focal sheet.
+- [x] **Android Custom Tabs (`CustomTabsService`)**: Minimal v1 in-app Custom Tabs host (`FocalIntentRouterActivity`, `FocalCustomTabsService`, `FocalCustomTabActivity`) so links tapped in third-party apps open inside a lightweight Smoked Glass Focal sheet in the caller's task — shipped in `v0.2.7` *(caller toolbar tinting, custom action buttons/menu items, navigation callbacks, and partial-height sheets remain deferred)*.
 
 ## Adblock & Privacy
 - [x] **Automatic Background Adblock Filter-List Updates**: Periodic idle/unmetered `WorkManager` refresh for enabled community lists in [`AdblockFilterListManager`](core/adblock-rust/src/main/kotlin/app/focal/adblock/AdblockFilterListManager.kt) (daily over unmetered Wi-Fi when battery isn't low, skipping unchanged `.dat` recompiles, toggleable in settings, with `EasyList Cookie` enabled by default alongside the built-in 4-layer Cookie Banner Shield — shipped in `v0.2.5`).

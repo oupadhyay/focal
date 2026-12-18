@@ -885,7 +885,7 @@ private fun CalmOpticalLaunchCanvas(
  * captive-portal awareness, POST resubmission protection, and transparent auto-reload status.
  */
 @Composable
-private fun PageLoadErrorRecoveryCanvas(
+fun PageLoadErrorRecoveryCanvas(
     recovery: NetworkErrorRecoveryUi,
     isPrivateAperture: Boolean,
     onRetry: () -> Unit,

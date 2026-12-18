@@ -129,6 +129,8 @@ class BrowserSessionViewModel private constructor(
     private val deferBackgroundObservers: Boolean,
     private val hasPersistedSyncPairing: () -> Boolean,
     private val maxLiveWebViewSessionsProvider: () -> Int = { DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS },
+    private val onHasPrivateTabsChanged: (Boolean) -> Unit = {},
+    private val hasOtherForegroundHost: () -> Boolean = { false },
 ) : ViewModel() {
 
     constructor(
@@ -140,6 +142,8 @@ class BrowserSessionViewModel private constructor(
         connectivityObserver: ConnectivityObserver? = null,
         initialSettings: FocalBrowserSettings = FocalBrowserSettings(),
         maxLiveWebViewSessions: Int = DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS,
+        onHasPrivateTabsChanged: (Boolean) -> Unit = {},
+        hasOtherForegroundHost: () -> Boolean = { false },
     ) : this(
         browserEngineProvider = { browserEngine },
         databaseProvider = { database },
@@ -151,6 +155,8 @@ class BrowserSessionViewModel private constructor(
         deferBackgroundObservers = false,
         hasPersistedSyncPairing = { true },
         maxLiveWebViewSessionsProvider = { maxLiveWebViewSessions },
+        onHasPrivateTabsChanged = onHasPrivateTabsChanged,
+        hasOtherForegroundHost = hasOtherForegroundHost,
     )
 
     private val browserEngine: BrowserEngine
@@ -598,6 +604,8 @@ class BrowserSessionViewModel private constructor(
     private fun updatePrivateApertureState(enabled: Boolean) {
         _isPrivateAperture.value = enabled
         FocalMediaBridge.onApertureChanged(enabled)
+        val hasAnyPrivate = enabled || synchronized(privateTabLock) { privateTabMap.isNotEmpty() }
+        onHasPrivateTabsChanged(hasAnyPrivate)
     }
 
     fun prepareTabSwitcherOpening() {
@@ -867,7 +875,8 @@ class BrowserSessionViewModel private constructor(
             }
             session.setForegroundActive((appInForeground && id == activeTabId) || isMediaPlaying)
         }
-        browserEngine.setGlobalTimersPaused(paused = !appInForeground && !hasPlayingMedia)
+        val anyHostForeground = appInForeground || hasOtherForegroundHost()
+        browserEngine.setGlobalTimersPaused(paused = !anyHostForeground && !hasPlayingMedia)
     }
 
     private fun hibernateExcessBackgroundSessions(
@@ -2004,6 +2013,7 @@ class BrowserSessionViewModel private constructor(
             privateTabMap.clear()
             _privateTabs.value = persistentListOf()
         }
+        onHasPrivateTabsChanged(false)
         browserEngine.clearEphemeralData()
 
         updatePrivateApertureState(false)
@@ -2425,18 +2435,25 @@ class BrowserSessionViewModel private constructor(
                 .sortedByDescending { it.lastActiveEpochMs }
                 .toImmutableList()
         }
+        onHasPrivateTabsChanged(true)
     }
 
     private fun removePrivateTabInMemory(tabId: String): Boolean {
-        return synchronized(privateTabLock) {
-            val removed = privateTabMap.remove(tabId) != null
-            if (removed) {
+        var remainingPrivate = false
+        val removed = synchronized(privateTabLock) {
+            val didRemove = privateTabMap.remove(tabId) != null
+            if (didRemove) {
                 _privateTabs.value = privateTabMap.values
                     .sortedByDescending { it.lastActiveEpochMs }
                     .toImmutableList()
             }
-            removed
+            remainingPrivate = privateTabMap.isNotEmpty()
+            didRemove
         }
+        if (removed) {
+            onHasPrivateTabsChanged(remainingPrivate || _isPrivateAperture.value)
+        }
+        return removed
     }
 
     private fun putPreviewBitmap(tabId: String, bitmap: Bitmap) {
@@ -2507,6 +2524,7 @@ class BrowserSessionViewModel private constructor(
         if (hadPrivateTabs) {
             browserEngine.clearEphemeralData()
         }
+        onHasPrivateTabsChanged(false)
         FocalMediaBridge.clearMediaHandlers()
         FocalMediaBridge.clearAll()
         FocalMediaBridge.releaseServiceConnection()
@@ -2602,6 +2620,8 @@ class BrowserSessionViewModel private constructor(
                             FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED && app.hasPersistedSyncPrefs()
                         },
                         maxLiveWebViewSessionsProvider = { resolveDeviceMaxLiveWebViewSessions(app) },
+                        onHasPrivateTabsChanged = app::setHasPrivateTabs,
+                        hasOtherForegroundHost = { app.hasForegroundCustomTab },
                     ) as T
                 }
             }

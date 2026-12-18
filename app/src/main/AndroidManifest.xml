@@ -131,25 +131,6 @@
                 <category android:name="android.intent.category.APP_BROWSER" />
             </intent-filter>
 
-            <!-- Default Browser HTTP/HTTPS Intent Filter (no explicit MIME type) -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="http" />
-                <data android:scheme="https" />
-            </intent-filter>
-
-            <!-- HTTP/HTTPS Intent Filter with explicit MIME type (e.g. GitHub Release APK/ZIP/TXT asset downloads) -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="http" />
-                <data android:scheme="https" />
-                <data android:mimeType="*/*" />
-            </intent-filter>
-
             <!-- Share links from other Android apps directly into Focal -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -172,6 +153,43 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Lightweight non-Compose router separating Custom Tabs (caller's task) from regular links -->
+        <activity
+            android:name=".FocalIntentRouterActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="standard"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay">
+
+            <!-- Default Browser HTTP/HTTPS Intent Filter (no explicit MIME type) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+
+            <!-- HTTP/HTTPS Intent Filter with explicit MIME type (e.g. GitHub Release APK/ZIP/TXT asset downloads) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- Minimal v1 Android Custom Tab host (launched solely via FocalIntentRouterActivity inside caller's task) -->
+        <activity
+            android:name=".FocalCustomTabActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
+            android:exported="false"
+            android:launchMode="standard"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Home-Screen Smoked Glass Quick-Launch Widget (Search + Private Aperture) -->
         <receiver
             android:name=".FocalQuickLaunchWidget"
@@ -189,6 +207,15 @@
         <receiver
             android:name=".FocalUpdateInstallReceiver"
             android:exported="false" />
+
+        <!-- Android Custom Tabs provider service (warmup & guarded HTTPS prefetch) -->
+        <service
+            android:name=".FocalCustomTabsService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.support.customtabs.action.CustomTabsService" />
+            </intent-filter>
+        </service>
 
         <!-- Background Audio & PiP Media3 Session Service -->
         <service

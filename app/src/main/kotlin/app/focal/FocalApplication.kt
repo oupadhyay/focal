@@ -26,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Process-level container initializing Focal's 120Hz runtime graph lazily:
@@ -49,6 +50,28 @@ class FocalApplication : Application(), Configuration.Provider {
     }
 
     private val interactiveServicesStarted = AtomicBoolean(false)
+    private val hasPrivateTabsFlag = AtomicBoolean(false)
+    private val foregroundCustomTabCount = AtomicInteger(0)
+
+    /** True whenever Private Aperture is active or any private tab (including hibernated) exists. */
+    val hasPrivateTabs: Boolean
+        get() = hasPrivateTabsFlag.get()
+
+    fun setHasPrivateTabs(hasPrivate: Boolean) {
+        hasPrivateTabsFlag.set(hasPrivate)
+    }
+
+    /** True while at least one [FocalCustomTabActivity] instance is started in the foreground. */
+    val hasForegroundCustomTab: Boolean
+        get() = foregroundCustomTabCount.get() > 0
+
+    fun onCustomTabForegroundChanged(inForeground: Boolean) {
+        if (inForeground) {
+            foregroundCustomTabCount.incrementAndGet()
+        } else {
+            foregroundCustomTabCount.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+        }
+    }
 
     private val nativeAdblockControllerLazy = lazy(LazyThreadSafetyMode.PUBLICATION) {
         NativeAdblockController(autoLoadNativeLibrary = false)

@@ -23,12 +23,22 @@ class FocalExternalIntentAndDownloadTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val pm = app.packageManager
 
-        fun resolvesFocal(intent: Intent, flags: Int = PackageManager.MATCH_DEFAULT_ONLY): Boolean {
+        fun resolvesActivity(
+            intent: Intent,
+            activityClassName: String,
+            flags: Int = PackageManager.MATCH_DEFAULT_ONLY,
+        ): Boolean {
             return pm.queryIntentActivities(intent, flags).any {
                 it.activityInfo?.packageName == app.packageName &&
-                    it.activityInfo?.name == MainActivity::class.java.name
+                    it.activityInfo?.name == activityClassName
             }
         }
+
+        val mainName = MainActivity::class.java.name
+        val routerName = FocalIntentRouterActivity::class.java.name
+        fun resolvesRouter(intent: Intent): Boolean = resolvesActivity(intent, routerName)
+        fun resolvesMain(intent: Intent, flags: Int = PackageManager.MATCH_DEFAULT_ONLY): Boolean =
+            resolvesActivity(intent, mainName, flags)
 
         val apkUrl = Uri.parse("https://github.com/oupadhyay/focal/releases/download/v0.1.72/focal-arm64-v8a.apk")
         val zipUrl = Uri.parse("https://github.com/oupadhyay/focal/releases/download/v0.1.72/focal-bridge-extension.zip")
@@ -36,30 +46,34 @@ class FocalExternalIntentAndDownloadTest {
 
         // GitHub Android app sends ACTION_VIEW with https URI + explicit asset MIME type
         assertTrue(
-            "Focal must appear for HTTPS APK download intents",
-            resolvesFocal(Intent(Intent.ACTION_VIEW).setDataAndType(apkUrl, "application/vnd.android.package-archive")),
+            "Focal router must appear for HTTPS APK download intents",
+            resolvesRouter(Intent(Intent.ACTION_VIEW).setDataAndType(apkUrl, "application/vnd.android.package-archive")),
         )
         assertTrue(
-            "Focal must appear for HTTPS octet-stream download intents",
-            resolvesFocal(Intent(Intent.ACTION_VIEW).setDataAndType(apkUrl, "application/octet-stream")),
+            "Focal router must appear for HTTPS octet-stream download intents",
+            resolvesRouter(Intent(Intent.ACTION_VIEW).setDataAndType(apkUrl, "application/octet-stream")),
         )
         assertTrue(
-            "Focal must appear for HTTPS ZIP download intents",
-            resolvesFocal(Intent(Intent.ACTION_VIEW).setDataAndType(zipUrl, "application/zip")),
+            "Focal router must appear for HTTPS ZIP download intents",
+            resolvesRouter(Intent(Intent.ACTION_VIEW).setDataAndType(zipUrl, "application/zip")),
         )
         assertTrue(
-            "Focal must appear for HTTPS text/plain intents",
-            resolvesFocal(Intent(Intent.ACTION_VIEW).setDataAndType(txtUrl, "text/plain")),
+            "Focal router must appear for HTTPS text/plain intents",
+            resolvesRouter(Intent(Intent.ACTION_VIEW).setDataAndType(txtUrl, "text/plain")),
         )
-        // Standard web links with null MIME type
+        // Standard web links with null MIME type route through FocalIntentRouterActivity (not singleTask MainActivity)
         assertTrue(
-            "Focal must match standard HTTPS links",
-            resolvesFocal(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))),
+            "Focal router must match standard HTTPS links",
+            resolvesRouter(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))),
+        )
+        assertFalse(
+            "MainActivity must not claim standard HTTPS ACTION_VIEW filters directly",
+            resolvesMain(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))),
         )
         // System CATEGORY_APP_BROWSER discovery with MATCH_DEFAULT_ONLY (startActivity / chooser path)
         assertTrue(
-            "Focal must advertise CATEGORY_APP_BROWSER with CATEGORY_DEFAULT",
-            resolvesFocal(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)),
+            "MainActivity must advertise CATEGORY_APP_BROWSER with CATEGORY_DEFAULT",
+            resolvesMain(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)),
         )
         val browserSelectorIntent = Intent.makeMainSelectorActivity(
             Intent.ACTION_MAIN,
@@ -68,27 +82,29 @@ class FocalExternalIntentAndDownloadTest {
             data = apkUrl
         }
         assertTrue(
-            "Focal must match Intent.makeMainSelectorActivity(ACTION_MAIN, CATEGORY_APP_BROWSER)",
-            resolvesFocal(requireNotNull(browserSelectorIntent.selector)),
+            "MainActivity must match Intent.makeMainSelectorActivity(ACTION_MAIN, CATEGORY_APP_BROWSER)",
+            resolvesMain(requireNotNull(browserSelectorIntent.selector)),
         )
-        // Launcher icon resolution
+        // Launcher icon resolution stays on MainActivity for zero cold-start hop
         assertTrue(
-            "Focal must keep its standard LAUNCHER entry",
-            resolvesFocal(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), flags = 0),
+            "MainActivity must keep its standard LAUNCHER entry",
+            resolvesMain(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), flags = 0),
         )
-        // Share link to Focal
+        // Share link to Focal stays on MainActivity
         assertTrue(
-            "Focal must accept ACTION_SEND text/plain links",
-            resolvesFocal(Intent(Intent.ACTION_SEND).setType("text/plain")),
+            "MainActivity must accept ACTION_SEND text/plain links",
+            resolvesMain(Intent(Intent.ACTION_SEND).setType("text/plain")),
         )
         // Must NOT hijack local file:// or content:// media intents
+        val fileIntent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("file:///sdcard/photo.jpg"), "image/jpeg")
+        val contentIntent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://media/external/images/1"), "image/png")
         assertFalse(
             "Focal must not hijack local file:// intents",
-            resolvesFocal(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("file:///sdcard/photo.jpg"), "image/jpeg")),
+            resolvesMain(fileIntent) || resolvesRouter(fileIntent),
         )
         assertFalse(
             "Focal must not hijack local content:// intents",
-            resolvesFocal(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://media/external/images/1"), "image/png")),
+            resolvesMain(contentIntent) || resolvesRouter(contentIntent),
         )
     }
 
