@@ -28,6 +28,8 @@ object FocalDarkReaderEngine {
     const val BASE_STYLE_ID = "focal-dark-reader-base"
     const val CANVAS_DARK_HEX = "#121417"
     const val TEXT_LIGHT_HEX = "#E5E7EB"
+    const val CANVAS_LIGHT_HEX = "#F8F9FA"
+    const val TEXT_DARK_HEX = "#1A1D24"
 
     data class RgbaColor(
         val r: Int,
@@ -168,9 +170,101 @@ object FocalDarkReaderEngine {
         }
     }
 
+    private fun hueMidLuminance(h: Double, s: Double): Double {
+        val hh = (((h % 360.0) + 360.0) % 360.0) / 60.0
+        val x = s * (1.0 - abs((hh % 2.0) - 1.0))
+        val (r1, g1, b1) = when {
+            hh < 1.0 -> Triple(s, x, 0.0)
+            hh < 2.0 -> Triple(x, s, 0.0)
+            hh < 3.0 -> Triple(0.0, s, x)
+            hh < 4.0 -> Triple(0.0, x, s)
+            hh < 5.0 -> Triple(x, 0.0, s)
+            else -> Triple(s, 0.0, x)
+        }
+        val m = 0.5 - s * 0.5
+        return 0.2126 * (r1 + m) + 0.7152 * (g1 + m) + 0.0722 * (b1 + m)
+    }
+
+    /**
+     * Symmetric perceptual HSL transform lifting inherently dark surfaces onto Focal's crisp
+     * alabaster/white ramp (`#F8F9FA`–`#EDEEEF`) while preserving relative elevation and brand
+     * hues. Returns `null` if transparent or already light enough to remain untouched.
+     */
+    fun transformLightBackgroundRgb(color: RgbaColor): RgbaColor? {
+        if (color.a <= 0.01) return null
+        val y = relativeLuminance(color.r, color.g, color.b)
+        val (h, s, l) = rgbToHsl(color.r, color.g, color.b)
+        if (y >= 0.72 && l >= 0.68) return null
+        val chroma = (max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b))) / 255.0
+
+        return if (s <= 0.16 || chroma <= 0.10) {
+            val newL = (0.995 - l * 0.42).coerceIn(0.82, 0.995)
+            val newH = if (s < 0.04) 220.0 else h
+            val newS = if (s < 0.04) 0.04 else min(s * 0.25, 0.12)
+            hslToRgb(newH, newS, newL, color.a)
+        } else if (l < 0.38) {
+            val newL = (0.94 - l * 0.24).coerceIn(0.84, 0.94)
+            val newS = min(s * 0.72, 0.58)
+            hslToRgb(h, newS, newL, color.a)
+        } else if (y < 0.58) {
+            val newL = max(l * 1.45, 0.84).coerceAtMost(0.92)
+            val newS = min(s * 0.68, 0.54)
+            hslToRgb(h, newS, newL, color.a)
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Symmetric perceptual HSL transform mapping light dark-mode copy onto high-contrast charcoal
+     * and darkening pastel links/accents for WCAG AA+ readability on light canvases while
+     * preserving hue. Returns `null` if transparent or already dark.
+     */
+    fun transformLightForegroundRgb(color: RgbaColor): RgbaColor? {
+        if (color.a <= 0.01) return null
+        val y = relativeLuminance(color.r, color.g, color.b)
+        val (h, s, l) = rgbToHsl(color.r, color.g, color.b)
+        if (y <= 0.42 && l <= 0.48) return null
+        val chroma = (max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b))) / 255.0
+
+        return if (s <= 0.18 || chroma <= 0.10) {
+            val newL = (0.10 + (1.0 - l) * 0.42).coerceIn(0.10, 0.36)
+            val newH = if (s < 0.04) 220.0 else h
+            val newS = if (s < 0.04) 0.08 else min(s * 0.25, 0.12)
+            hslToRgb(newH, newS, newL, color.a)
+        } else {
+            val newS = s.coerceIn(0.55, 0.88)
+            val brightHueDrop = max(0.0, hueMidLuminance(h, newS) - 0.28) * 0.31
+            val newL = (0.38 - max(l - 0.45, 0.0) * 0.14 - brightHueDrop).coerceIn(0.20, 0.38)
+            hslToRgb(h, newS, newL, color.a)
+        }
+    }
+
+    /**
+     * Transforms dark or stark-white borders into crisp, visible light-mode hairlines without
+     * vanishing against alabaster/white surfaces.
+     */
+    fun transformLightBorderRgb(color: RgbaColor): RgbaColor? {
+        if (color.a <= 0.01) return null
+        val (h, s, l) = rgbToHsl(color.r, color.g, color.b)
+        val chroma = (max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b))) / 255.0
+        if (l in 0.72..0.88 && (s <= 0.16 || chroma <= 0.10)) return null
+        return if (l < 0.72) {
+            val newL = (0.86 - l * 0.16).coerceIn(0.74, 0.86)
+            val newH = if (s < 0.04) 220.0 else h
+            val newS = if (s < 0.04 || chroma <= 0.10) 0.08 else min(s * 0.55, 0.38)
+            hslToRgb(newH, newS, newL, color.a)
+        } else {
+            val newL = 0.78
+            val newH = if (s < 0.04) 220.0 else h
+            val newS = if (s < 0.04 || chroma <= 0.10) 0.08 else min(s * 0.45, 0.32)
+            hslToRgb(newH, newS, newL, color.a)
+        }
+    }
+
     /**
      * Returns JavaScript that installs (idempotently) and enables Focal's Dynamic Dark Reader engine
-     * on the active document.
+     * on the active document in Dark mode.
      */
     fun buildEnableScript(): String = """
         (function() {
@@ -180,6 +274,29 @@ object FocalDarkReaderEngine {
           }
         })();
     """.trimIndent()
+
+    /**
+     * Returns JavaScript that installs (idempotently) and enables Focal's symmetric perceptual HSL
+     * Light mode fallback on the active document.
+     */
+    fun buildEnableLightScript(): String = """
+        (function() {
+          $ENGINE_BOOTSTRAP_JS
+          if (window.__focalDarkReader) {
+            window.__focalDarkReader.enable('light');
+          }
+        })();
+    """.trimIndent()
+
+    /**
+     * Dispatches the appropriate script for [mode]: [SiteThemeMode.DARK] enables dark mode,
+     * [SiteThemeMode.LIGHT] enables perceptual light mode, and [SiteThemeMode.AUTO] disables.
+     */
+    fun buildEnableScript(mode: SiteThemeMode): String = when (mode) {
+        SiteThemeMode.DARK -> buildEnableScript()
+        SiteThemeMode.LIGHT -> buildEnableLightScript()
+        SiteThemeMode.AUTO -> buildDisableScript()
+    }
 
     /**
      * Returns JavaScript that cleanly disables Focal's Dynamic Dark Reader engine, disconnects its
@@ -228,7 +345,9 @@ object FocalDarkReaderEngine {
 
             const state = {
               enabled: false,
+              mode: 'dark',
               rootNeedsDark: true,
+              rootNeedsLight: false,
               isApplying: false,
               origMap: new WeakMap(),
               appliedMap: new WeakMap(),
@@ -251,8 +370,16 @@ object FocalDarkReaderEngine {
               borderCache: new Map(),
               canvasCtx: null,
               domReadyHandler: null,
-              loadHandler: null
+              loadHandler: null,
+              colorSchemeMql: null,
+              colorSchemeHandler: null
             };
+
+            function clearColorCaches() {
+              state.bgCache.clear();
+              state.fgCache.clear();
+              state.borderCache.clear();
+            }
 
             function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
@@ -346,30 +473,99 @@ object FocalDarkReaderEngine {
               return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
             }
 
+            function transformBgDark(c) {
+              const y = luma(c[0], c[1], c[2]);
+              const hsl = rgbToHsl(c[0], c[1], c[2]);
+              const h = hsl[0], s = hsl[1], l = hsl[2];
+              if (y <= 0.22 && l <= 0.28) return null;
+              if (s <= 0.16) {
+                const newL = clamp(0.075 + (1 - l) * 0.24, 0.075, 0.24);
+                return hslToRgbaCss(s < 0.04 ? 220 : h, s < 0.04 ? 0.10 : Math.min(s, 0.10), newL, c[3]);
+              } else if (l > 0.62) {
+                const newL = clamp(0.12 + (1 - l) * 0.28, 0.12, 0.24);
+                return hslToRgbaCss(h, Math.min(s * 0.72, 0.55), newL, c[3]);
+              } else if (y > 0.34 || l > 0.45) {
+                const newL = Math.max(0.16, Math.min(l * 0.68, 0.36));
+                return hslToRgbaCss(h, Math.min(s, 0.72), newL, c[3]);
+              }
+              return null;
+            }
+
+            function hueMidLuma(h, s) {
+              const hh = (((h % 360) + 360) % 360) / 60;
+              const x = s * (1 - Math.abs((hh % 2) - 1));
+              let r1 = 0, g1 = 0, b1 = 0;
+              if (hh < 1) { r1 = s; g1 = x; }
+              else if (hh < 2) { r1 = x; g1 = s; }
+              else if (hh < 3) { g1 = s; b1 = x; }
+              else if (hh < 4) { g1 = x; b1 = s; }
+              else if (hh < 5) { r1 = x; b1 = s; }
+              else { r1 = s; b1 = x; }
+              const m = 0.5 - s * 0.5;
+              return 0.2126 * (r1 + m) + 0.7152 * (g1 + m) + 0.0722 * (b1 + m);
+            }
+
+            function transformBgLight(c) {
+              const y = luma(c[0], c[1], c[2]);
+              const hsl = rgbToHsl(c[0], c[1], c[2]);
+              const h = hsl[0], s = hsl[1], l = hsl[2];
+              if (y >= 0.72 && l >= 0.68) return null;
+              const chroma = (Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2])) / 255;
+              if (s <= 0.16 || chroma <= 0.10) {
+                const newL = clamp(0.995 - l * 0.42, 0.82, 0.995);
+                return hslToRgbaCss(s < 0.04 ? 220 : h, s < 0.04 ? 0.04 : Math.min(s * 0.25, 0.12), newL, c[3]);
+              } else if (l < 0.38) {
+                const newL = clamp(0.94 - l * 0.24, 0.84, 0.94);
+                return hslToRgbaCss(h, Math.min(s * 0.72, 0.58), newL, c[3]);
+              } else if (y < 0.58) {
+                const newL = Math.min(Math.max(l * 1.45, 0.84), 0.92);
+                return hslToRgbaCss(h, Math.min(s * 0.68, 0.54), newL, c[3]);
+              }
+              return null;
+            }
+
             function transformBg(raw) {
               if (state.bgCache.has(raw)) return state.bgCache.get(raw);
               const c = parseColor(raw);
               let out = null;
               if (c && c[3] > 0.01) {
-                const y = luma(c[0], c[1], c[2]);
-                const hsl = rgbToHsl(c[0], c[1], c[2]);
-                const h = hsl[0], s = hsl[1], l = hsl[2];
-                if (!(y <= 0.22 && l <= 0.28)) {
-                  if (s <= 0.16) {
-                    const newL = clamp(0.075 + (1 - l) * 0.24, 0.075, 0.24);
-                    out = hslToRgbaCss(s < 0.04 ? 220 : h, s < 0.04 ? 0.10 : Math.min(s, 0.10), newL, c[3]);
-                  } else if (l > 0.62) {
-                    const newL = clamp(0.12 + (1 - l) * 0.28, 0.12, 0.24);
-                    out = hslToRgbaCss(h, Math.min(s * 0.72, 0.55), newL, c[3]);
-                  } else if (y > 0.34 || l > 0.45) {
-                    const newL = Math.max(0.16, Math.min(l * 0.68, 0.36));
-                    out = hslToRgbaCss(h, Math.min(s, 0.72), newL, c[3]);
-                  }
-                }
+                out = (state.mode === 'light') ? transformBgLight(c) : transformBgDark(c);
               }
               if (state.bgCache.size > 1024) state.bgCache.clear();
               state.bgCache.set(raw, out);
               return out;
+            }
+
+            function transformFgDark(c) {
+              const y = luma(c[0], c[1], c[2]);
+              const hsl = rgbToHsl(c[0], c[1], c[2]);
+              const h = hsl[0], s = hsl[1], l = hsl[2];
+              if (y >= 0.48 && l >= 0.58) return null;
+              if (s <= 0.18) {
+                const newL = clamp(0.90 - l * 0.44, 0.64, 0.91);
+                return hslToRgbaCss(s < 0.04 ? 220 : h, s < 0.04 ? 0.08 : Math.min(s, 0.08), newL, c[3]);
+              } else {
+                const blueBoost = (h >= 205 && h <= 265) ? 0.06 : 0;
+                const newL = clamp(0.84 - l * 0.25 + blueBoost, 0.68, 0.85);
+                return hslToRgbaCss(h, clamp(s, 0.45, 0.82), newL, c[3]);
+              }
+            }
+
+            function transformFgLight(c) {
+              const y = luma(c[0], c[1], c[2]);
+              const hsl = rgbToHsl(c[0], c[1], c[2]);
+              const h = hsl[0], s = hsl[1], l = hsl[2];
+              if (y <= 0.42 && l <= 0.48) return null;
+              const chroma = (Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2])) / 255;
+              if (s <= 0.18 || chroma <= 0.10) {
+                const newL = clamp(0.10 + (1 - l) * 0.42, 0.10, 0.36);
+                return hslToRgbaCss(s < 0.04 ? 220 : h, s < 0.04 ? 0.08 : Math.min(s * 0.25, 0.12), newL, c[3]);
+              } else {
+                const newS = clamp(s, 0.55, 0.88);
+                const brightHueDrop = Math.max(0, hueMidLuma(h, newS) - 0.28) * 0.31;
+                const newL = clamp(0.38 - Math.max(l - 0.45, 0) * 0.14 - brightHueDrop, 0.20, 0.38);
+                return hslToRgbaCss(h, newS, newL, c[3]);
+              }
             }
 
             function transformFg(raw) {
@@ -377,23 +573,36 @@ object FocalDarkReaderEngine {
               const c = parseColor(raw);
               let out = null;
               if (c && c[3] > 0.01) {
-                const y = luma(c[0], c[1], c[2]);
-                const hsl = rgbToHsl(c[0], c[1], c[2]);
-                const h = hsl[0], s = hsl[1], l = hsl[2];
-                if (!(y >= 0.48 && l >= 0.58)) {
-                  if (s <= 0.18) {
-                    const newL = clamp(0.90 - l * 0.44, 0.64, 0.91);
-                    out = hslToRgbaCss(s < 0.04 ? 220 : h, s < 0.04 ? 0.08 : Math.min(s, 0.08), newL, c[3]);
-                  } else {
-                    const blueBoost = (h >= 205 && h <= 265) ? 0.06 : 0;
-                    const newL = clamp(0.84 - l * 0.25 + blueBoost, 0.68, 0.85);
-                    out = hslToRgbaCss(h, clamp(s, 0.45, 0.82), newL, c[3]);
-                  }
-                }
+                out = (state.mode === 'light') ? transformFgLight(c) : transformFgDark(c);
               }
               if (state.fgCache.size > 1024) state.fgCache.clear();
               state.fgCache.set(raw, out);
               return out;
+            }
+
+            function transformBorderDark(c) {
+              const hsl = rgbToHsl(c[0], c[1], c[2]);
+              const h = hsl[0], s = hsl[1], l = hsl[2];
+              if (l >= 0.16 && l <= 0.34 && s <= 0.15) return null;
+              if (l > 0.34) {
+                const newL = clamp(0.18 + (1 - l) * 0.18, 0.18, 0.32);
+                return hslToRgbaCss(s < 0.04 ? 220 : h, s < 0.04 ? 0.10 : Math.min(s * 0.65, 0.40), newL, c[3]);
+              } else {
+                return hslToRgbaCss(s < 0.04 ? 220 : h, Math.min(s, 0.35), 0.28, c[3]);
+              }
+            }
+
+            function transformBorderLight(c) {
+              const hsl = rgbToHsl(c[0], c[1], c[2]);
+              const h = hsl[0], s = hsl[1], l = hsl[2];
+              const chroma = (Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2])) / 255;
+              if (l >= 0.72 && l <= 0.88 && (s <= 0.16 || chroma <= 0.10)) return null;
+              if (l < 0.72) {
+                const newL = clamp(0.86 - l * 0.16, 0.74, 0.86);
+                return hslToRgbaCss(s < 0.04 ? 220 : h, (s < 0.04 || chroma <= 0.10) ? 0.08 : Math.min(s * 0.55, 0.38), newL, c[3]);
+              } else {
+                return hslToRgbaCss(s < 0.04 ? 220 : h, (s < 0.04 || chroma <= 0.10) ? 0.08 : Math.min(s * 0.45, 0.32), 0.78, c[3]);
+              }
             }
 
             function transformBorder(raw) {
@@ -401,16 +610,7 @@ object FocalDarkReaderEngine {
               const c = parseColor(raw);
               let out = null;
               if (c && c[3] > 0.01) {
-                const hsl = rgbToHsl(c[0], c[1], c[2]);
-                const h = hsl[0], s = hsl[1], l = hsl[2];
-                if (!(l >= 0.16 && l <= 0.34 && s <= 0.15)) {
-                  if (l > 0.34) {
-                    const newL = clamp(0.18 + (1 - l) * 0.18, 0.18, 0.32);
-                    out = hslToRgbaCss(s < 0.04 ? 220 : h, s < 0.04 ? 0.10 : Math.min(s * 0.65, 0.40), newL, c[3]);
-                  } else {
-                    out = hslToRgbaCss(s < 0.04 ? 220 : h, Math.min(s, 0.35), 0.28, c[3]);
-                  }
-                }
+                out = (state.mode === 'light') ? transformBorderLight(c) : transformBorderDark(c);
               }
               if (state.borderCache.size > 1024) state.borderCache.clear();
               state.borderCache.set(raw, out);
@@ -432,6 +632,7 @@ object FocalDarkReaderEngine {
             }
 
             function transformShadow(shadow) {
+              if (state.mode === 'light') return null;
               if (!shadow || shadow === 'none') return null;
               let changed = false;
               const replaced = shadow.replace(GRADIENT_COLOR_RE, function(token) {
@@ -448,14 +649,27 @@ object FocalDarkReaderEngine {
               return changed ? replaced : null;
             }
 
-            function ensureBaseStyle(rootNeedsCanvasDark) {
+            function ensureBaseStyle(needsCanvasTransform) {
               let style = document.getElementById(BASE_STYLE_ID);
               if (!style) {
                 style = document.createElement('style');
                 style.id = BASE_STYLE_ID;
                 (document.head || document.documentElement).appendChild(style);
               }
-              const rootAndInputRules = rootNeedsCanvasDark
+              if (state.mode === 'light') {
+                const rootAndInputRules = needsCanvasTransform
+                  ? 'html { background-color: $CANVAS_LIGHT_HEX !important; color: $TEXT_DARK_HEX; } ' +
+                    'input:not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="color"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select { ' +
+                    'background-color: #FFFFFF !important; color: $TEXT_DARK_HEX !important; border-color: #CBD5E1 !important; } ' +
+                    'input::placeholder, textarea::placeholder { color: #64748B !important; } ' +
+                    'hr { border-color: #E2E8F0 !important; } '
+                  : '';
+                style.textContent =
+                  ':root { color-scheme: light !important; } ' +
+                  rootAndInputRules;
+                return;
+              }
+              const rootAndInputRules = needsCanvasTransform
                 ? 'html { background-color: $CANVAS_DARK_HEX !important; color: $TEXT_LIGHT_HEX; } ' +
                   'input:not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="color"]):not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select { ' +
                   'background-color: #1A1D24 !important; color: $TEXT_LIGHT_HEX !important; border-color: #323743 !important; } ' +
@@ -581,7 +795,16 @@ object FocalDarkReaderEngine {
               return hsl[2] < 0.32 && hsl[1] <= 0.18;
             }
 
+            function isLightNeutralColor(raw) {
+              const c = parseColor(raw);
+              if (!c || c[3] <= 0.05) return false;
+              const hsl = rgbToHsl(c[0], c[1], c[2]);
+              const chroma = (Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2])) / 255;
+              return hsl[2] > 0.72 && (hsl[1] <= 0.18 || chroma <= 0.10);
+            }
+
             function analyzeElement(el) {
+              if (state.mode === 'light' && !state.rootNeedsLight) return null;
               if (!el || el.nodeType !== 1 || !el.style) return null;
               const tag = el.tagName ? el.tagName.toUpperCase() : '';
               if (SKIP_TAGS.has(tag)) return null;
@@ -608,23 +831,9 @@ object FocalDarkReaderEngine {
               const bg = cs.backgroundColor;
               const parsedBg = parseColor(bg);
 
-              if (!photoBg) {
-                if (!isFocalApplied(el, applied, 'background-color')) {
-                  if (isRootOrBody && state.rootNeedsDark && (!parsedBg || parsedBg[3] <= 0.01)) {
-                    updates.push(['background-color', '$CANVAS_DARK_HEX']);
-                  } else {
-                    const nextBg = transformBg(bg);
-                    if (nextBg) updates.push(['background-color', nextBg]);
-                  }
-                }
-                if (!isClippedGradientText && !isFocalApplied(el, applied, 'background-image')) {
-                  const nextGrad = transformGradient(bgImg);
-                  if (nextGrad) updates.push(['background-image', nextGrad]);
-                }
-              }
-
-              // Propagate overPhotoMap top-down so elements at any depth inside a photographic or
-              // media hero container stay protected without extra parent getComputedStyle() reads.
+              // Propagate overPhotoMap top-down BEFORE transforming backgrounds/gradients so
+              // child gradient or translucent legibility scrims inside a photo hero stay intact
+              // alongside their overlay text, while opaque nested cards lighten both bg and text.
               const hasOpaqueOwnBg = !!(parsedBg && parsedBg[3] >= 0.35);
               const parentEl = el.parentElement;
               const parentOverPhoto = !!(
@@ -634,6 +843,30 @@ object FocalDarkReaderEngine {
               );
               const overRawPhoto = photoBg || (parentOverPhoto && !hasOpaqueOwnBg);
               state.overPhotoMap.set(el, overRawPhoto);
+
+              if (!overRawPhoto) {
+                if (!isClippedGradientText && !isFocalApplied(el, applied, 'background-color')) {
+                  if (state.mode === 'light') {
+                    if (isRootOrBody && state.rootNeedsLight && (!parsedBg || parsedBg[3] <= 0.01)) {
+                      updates.push(['background-color', '$CANVAS_LIGHT_HEX']);
+                    } else {
+                      const nextBg = transformBg(bg);
+                      if (nextBg) updates.push(['background-color', nextBg]);
+                    }
+                  } else {
+                    if (isRootOrBody && state.rootNeedsDark && (!parsedBg || parsedBg[3] <= 0.01)) {
+                      updates.push(['background-color', '$CANVAS_DARK_HEX']);
+                    } else {
+                      const nextBg = transformBg(bg);
+                      if (nextBg) updates.push(['background-color', nextBg]);
+                    }
+                  }
+                }
+                if (!isClippedGradientText && !isFocalApplied(el, applied, 'background-image')) {
+                  const nextGrad = transformGradient(bgImg);
+                  if (nextGrad) updates.push(['background-image', nextGrad]);
+                }
+              }
 
               if (!overRawPhoto && !isClippedGradientText && !isFocalApplied(el, applied, 'color')) {
                 const nextFg = transformFg(cs.color);
@@ -671,17 +904,32 @@ object FocalDarkReaderEngine {
               }
 
               const lowerTag = el.tagName ? el.tagName.toLowerCase() : '';
-              if (SVG_SHAPE_TAGS.has(lowerTag)) {
-                if (!isFocalApplied(el, applied, 'fill')) {
-                  const fill = cs.fill;
-                  if (fill && fill !== 'none' && isDarkNeutralColor(fill)) {
-                    updates.push(['fill', '$TEXT_LIGHT_HEX']);
+              if (SVG_SHAPE_TAGS.has(lowerTag) && !overRawPhoto) {
+                if (state.mode === 'light') {
+                  if (!isFocalApplied(el, applied, 'fill')) {
+                    const fill = cs.fill;
+                    if (fill && fill !== 'none' && isLightNeutralColor(fill)) {
+                      updates.push(['fill', '$TEXT_DARK_HEX']);
+                    }
                   }
-                }
-                if (!isFocalApplied(el, applied, 'stroke')) {
-                  const stroke = cs.stroke;
-                  if (stroke && stroke !== 'none' && isDarkNeutralColor(stroke)) {
-                    updates.push(['stroke', '$TEXT_LIGHT_HEX']);
+                  if (!isFocalApplied(el, applied, 'stroke')) {
+                    const stroke = cs.stroke;
+                    if (stroke && stroke !== 'none' && isLightNeutralColor(stroke)) {
+                      updates.push(['stroke', '$TEXT_DARK_HEX']);
+                    }
+                  }
+                } else {
+                  if (!isFocalApplied(el, applied, 'fill')) {
+                    const fill = cs.fill;
+                    if (fill && fill !== 'none' && isDarkNeutralColor(fill)) {
+                      updates.push(['fill', '$TEXT_LIGHT_HEX']);
+                    }
+                  }
+                  if (!isFocalApplied(el, applied, 'stroke')) {
+                    const stroke = cs.stroke;
+                    if (stroke && stroke !== 'none' && isDarkNeutralColor(stroke)) {
+                      updates.push(['stroke', '$TEXT_LIGHT_HEX']);
+                    }
                   }
                 }
               }
@@ -819,6 +1067,22 @@ object FocalDarkReaderEngine {
               state.observedRoots.add(target);
               const observer = new MutationObserver(function(mutations) {
                 if (!state.enabled || state.isApplying) return;
+                if (state.mode === 'light' && !state.rootNeedsLight) {
+                  for (let i = 0; i < mutations.length; i++) {
+                    const m = mutations[i];
+                    if (
+                      m.type === 'attributes' &&
+                      (m.target === document.documentElement || m.target === document.body) &&
+                      (m.attributeName === 'data-theme' || m.attributeName === 'data-color-mode' || m.attributeName === 'class')
+                    ) {
+                      state.needsRootReeval = true;
+                    }
+                  }
+                  if (state.needsRootReeval) {
+                    scheduleFlush();
+                  }
+                  return;
+                }
                 let hasQueued = false;
                 for (let i = 0; i < mutations.length; i++) {
                   const m = mutations[i];
@@ -892,19 +1156,126 @@ object FocalDarkReaderEngine {
               return needsDark;
             }
 
+            function checkRootNeedsCanvasLight() {
+              const base = document.getElementById(BASE_STYLE_ID);
+              const prevDisabled = base ? base.disabled : false;
+              const docEl = document.documentElement;
+              const body = document.body;
+              const hadDocOrig = !!(docEl && state.origMap.has(docEl));
+              const hadBodyOrig = !!(body && state.origMap.has(body));
+              let needsLight = false;
+              const prevApplying = state.isApplying;
+              state.isApplying = true;
+              try {
+                if (base) base.disabled = true;
+                if (hadDocOrig) restoreElement(docEl);
+                if (hadBodyOrig) restoreElement(body);
+                const docCs = docEl ? window.getComputedStyle(docEl) : null;
+                const bodyCs = body ? window.getComputedStyle(body) : null;
+                const docBg = docCs ? parseColor(docCs.backgroundColor) : null;
+                const bodyBg = bodyCs ? parseColor(bodyCs.backgroundColor) : null;
+                const docIsExplicitlyDark = !!(docBg && docBg[3] > 0.5 && luma(docBg[0], docBg[1], docBg[2]) <= 0.35);
+                const bodyIsExplicitlyDark = !!(bodyBg && bodyBg[3] > 0.5 && luma(bodyBg[0], bodyBg[1], bodyBg[2]) <= 0.35);
+                const docIsExplicitlyLight = !!(docBg && docBg[3] > 0.5 && luma(docBg[0], docBg[1], docBg[2]) >= 0.65);
+                const bodyIsExplicitlyLight = !!(bodyBg && bodyBg[3] > 0.5 && luma(bodyBg[0], bodyBg[1], bodyBg[2]) >= 0.65);
+                if (bodyIsExplicitlyLight) {
+                  needsLight = false;
+                } else if (bodyIsExplicitlyDark || docIsExplicitlyDark) {
+                  needsLight = true;
+                } else if (!docIsExplicitlyLight && body) {
+                  const bodyFg = bodyCs ? parseColor(bodyCs.color) : null;
+                  const hasLightBodyText = !!(bodyFg && bodyFg[3] > 0.5 && luma(bodyFg[0], bodyFg[1], bodyFg[2]) >= 0.72);
+                  if (hasLightBodyText) {
+                    const spaRoot =
+                      document.querySelector('#__next, #root, #app, main') ||
+                      body.firstElementChild;
+                    if (spaRoot) {
+                      if (state.origMap.has(spaRoot)) restoreElement(spaRoot);
+                      const spaBg = parseColor(window.getComputedStyle(spaRoot).backgroundColor);
+                      if (spaBg && spaBg[3] > 0.5 && luma(spaBg[0], spaBg[1], spaBg[2]) <= 0.35) {
+                        needsLight = true;
+                      }
+                    }
+                  }
+                }
+              } finally {
+                if (base) base.disabled = prevDisabled;
+                state.isApplying = prevApplying;
+              }
+              return needsLight;
+            }
+
+            function restoreTrackedElements() {
+              state.pendingQueue.length = 0;
+              state.pendingHead = 0;
+              state.pendingSet = new WeakSet();
+              state.reevalSet = new WeakSet();
+              state.styleChangedSet = new WeakSet();
+              const prevApplying = state.isApplying;
+              state.isApplying = true;
+              try {
+                for (let i = 0; i < state.trackedRefs.length; i++) {
+                  const entry = state.trackedRefs[i];
+                  const el = HAS_WEAK_REF ? entry.deref() : entry;
+                  if (el) restoreElement(el);
+                }
+              } finally {
+                state.isApplying = prevApplying;
+              }
+              state.trackedRefs.length = 0;
+              state.trackedSet = new WeakSet();
+              state.origMap = new WeakMap();
+              state.appliedMap = new WeakMap();
+              state.overPhotoMap = new WeakMap();
+            }
+
             function reevaluateRootDarkness() {
               if (!state.enabled) return;
+              if (state.mode === 'light') {
+                const prevNeedsLight = state.rootNeedsLight;
+                state.rootNeedsLight = checkRootNeedsCanvasLight();
+                ensureBaseStyle(state.rootNeedsLight);
+                if (state.rootNeedsLight) {
+                  enqueueRoot(document, true);
+                } else if (prevNeedsLight || state.trackedRefs.length > 0) {
+                  restoreTrackedElements();
+                }
+                return;
+              }
               state.rootNeedsDark = checkRootNeedsCanvasDark();
               ensureBaseStyle(state.rootNeedsDark);
               enqueueRoot(document, true);
             }
 
             window.__focalDarkReader = {
-              enable: function() {
-                state.rootNeedsDark = checkRootNeedsCanvasDark();
+              enable: function(requestedMode) {
+                const nextMode = (requestedMode === 'light') ? 'light' : 'dark';
+                if (state.enabled && state.mode !== nextMode) {
+                  window.__focalDarkReader.disable();
+                } else if (state.enabled && state.mode === nextMode) {
+                  if (document.readyState !== 'complete' || (nextMode === 'light' && !state.rootNeedsLight)) {
+                    reevaluateRootDarkness();
+                  }
+                  return;
+                }
+                clearColorCaches();
+                state.mode = nextMode;
                 state.enabled = true;
-                ensureBaseStyle(state.rootNeedsDark);
-                enqueueRoot(document, true);
+                if (nextMode === 'light') {
+                  state.rootNeedsDark = false;
+                  state.rootNeedsLight = checkRootNeedsCanvasLight();
+                  ensureBaseStyle(state.rootNeedsLight);
+                  if (state.rootNeedsLight) {
+                    enqueueRoot(document, true);
+                  } else {
+                    observeRoot(document);
+                  }
+                } else {
+                  state.rootNeedsLight = false;
+                  state.rootNeedsDark = checkRootNeedsCanvasDark();
+                  ensureBaseStyle(state.rootNeedsDark);
+                  enqueueRoot(document, true);
+                }
                 if (!state.domReadyHandler && document.readyState === 'loading') {
                   state.domReadyHandler = function() {
                     state.domReadyHandler = null;
@@ -919,21 +1290,38 @@ object FocalDarkReaderEngine {
                   };
                   window.addEventListener('load', state.loadHandler, { once: true });
                 }
+                if (!state.colorSchemeHandler && typeof window.matchMedia === 'function') {
+                  try {
+                    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+                    if (mql) {
+                      const handler = function() {
+                        if (!state.enabled) return;
+                        state.needsRootReeval = true;
+                        scheduleFlush();
+                      };
+                      state.colorSchemeMql = mql;
+                      state.colorSchemeHandler = handler;
+                      if (typeof mql.addEventListener === 'function') {
+                        mql.addEventListener('change', handler);
+                      } else if (typeof mql.addListener === 'function') {
+                        mql.addListener(handler);
+                      }
+                    }
+                  } catch (_) {}
+                }
               },
               disable: function() {
                 state.enabled = false;
+                state.mode = 'dark';
                 state.rootNeedsDark = true;
+                state.rootNeedsLight = false;
                 state.needsCompact = false;
                 state.needsRootReeval = false;
+                clearColorCaches();
                 if (state.rafId) {
                   window.cancelAnimationFrame(state.rafId);
                   state.rafId = 0;
                 }
-                state.pendingQueue.length = 0;
-                state.pendingHead = 0;
-                state.pendingSet = new WeakSet();
-                state.reevalSet = new WeakSet();
-                state.styleChangedSet = new WeakSet();
                 state.observers.forEach(function(obs) {
                   try { obs.disconnect(); } catch (_) {}
                 });
@@ -947,23 +1335,20 @@ object FocalDarkReaderEngine {
                   window.removeEventListener('load', state.loadHandler);
                   state.loadHandler = null;
                 }
+                if (state.colorSchemeMql && state.colorSchemeHandler) {
+                  try {
+                    if (typeof state.colorSchemeMql.removeEventListener === 'function') {
+                      state.colorSchemeMql.removeEventListener('change', state.colorSchemeHandler);
+                    } else if (typeof state.colorSchemeMql.removeListener === 'function') {
+                      state.colorSchemeMql.removeListener(state.colorSchemeHandler);
+                    }
+                  } catch (_) {}
+                }
+                state.colorSchemeMql = null;
+                state.colorSchemeHandler = null;
                 const base = document.getElementById(BASE_STYLE_ID);
                 if (base) base.remove();
-                state.isApplying = true;
-                try {
-                  for (let i = 0; i < state.trackedRefs.length; i++) {
-                    const entry = state.trackedRefs[i];
-                    const el = HAS_WEAK_REF ? entry.deref() : entry;
-                    if (el) restoreElement(el);
-                  }
-                } finally {
-                  state.isApplying = false;
-                }
-                state.trackedRefs.length = 0;
-                state.trackedSet = new WeakSet();
-                state.origMap = new WeakMap();
-                state.appliedMap = new WeakMap();
-                state.overPhotoMap = new WeakMap();
+                restoreTrackedElements();
               }
             };
           })();

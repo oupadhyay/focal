@@ -3,6 +3,7 @@ package app.focal.engine.webview
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.MutableContextWrapper
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
@@ -384,7 +385,11 @@ class WebViewSession internal constructor(
     private var bottomChromeInsetPx: Int = 0
     private var lastAppliedBottomInsetPx: Int = -1
     private var hasInjectedLiveOverrides: Boolean = false
-    private var hasInjectedDarkReader: Boolean = false
+    private var appliedDynamicThemeMode: SiteThemeMode? = null
+    private var attachedHostContext: Context? = null
+    private var appliedSiteThemeHost: Context? = null
+    private var appliedSiteThemeMode: SiteThemeMode? = null
+    private var appliedSiteThemeSystemNightMode: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
     private var hasAppliedHiddenSelectors: Boolean = false
     private var lastHistorySnapshotUrl: String = ""
     private var lastHistorySnapshotAtMs: Long = 0L
@@ -426,6 +431,26 @@ class WebViewSession internal constructor(
         installDocumentStartScripts(this)
         installTouchAndScrollListeners(this)
         installClients(this)
+    }
+
+    init {
+        runOnMain {
+            applySiteThemeContextOnMain(
+                targetView = webView,
+                siteThemeMode = currentOverrides.siteThemeMode,
+                dispatchConfigurationChange = true,
+            )
+        }
+        (webView as? FocalWebView)?.onHostConfigurationChanged = { newConfig ->
+            if (!disposed.get()) {
+                applySiteThemeContextOnMain(
+                    targetView = webView,
+                    siteThemeMode = currentOverrides.siteThemeMode,
+                    dispatchConfigurationChange = false,
+                    overrideSystemUiMode = newConfig.uiMode,
+                )
+            }
+        }
     }
 
     @SuppressLint("WebViewApiAvailability")
@@ -1286,7 +1311,7 @@ class WebViewSession internal constructor(
 
                 lastAppliedBottomInsetPx = -1
                 hasInjectedLiveOverrides = false
-                hasInjectedDarkReader = false
+                appliedDynamicThemeMode = null
                 hasAppliedHiddenSelectors = false
                 cancelAndResetTranslation(resetState = false)
                 sessionBlockedCount.set(0L)
@@ -2207,6 +2232,96 @@ class WebViewSession internal constructor(
         )
     }
 
+    fun attachHostContext(hostContext: Context) {
+        if (disposed.get()) return
+        val unwrappedHost = WebViewSiteThemeContext.unwrapHostContext(hostContext)
+        runOnMain {
+            if (disposed.get()) return@runOnMain
+            attachedHostContext = unwrappedHost
+            applySiteThemeContextOnMain(
+                targetView = webView,
+                siteThemeMode = currentOverrides.siteThemeMode,
+                dispatchConfigurationChange = true,
+            )
+        }
+    }
+
+    fun detachHostContext() {
+        if (disposed.get()) return
+        runOnMain {
+            if (disposed.get()) return@runOnMain
+            attachedHostContext = null
+            applySiteThemeContextOnMain(
+                targetView = webView,
+                siteThemeMode = currentOverrides.siteThemeMode,
+                dispatchConfigurationChange = true,
+            )
+        }
+    }
+
+    private fun applySiteThemeContextOnMain(
+        targetView: WebView,
+        siteThemeMode: SiteThemeMode,
+        dispatchConfigurationChange: Boolean,
+        overrideSystemUiMode: Int? = null,
+    ) {
+        if (disposed.get()) return
+        val wrapper = targetView.context as? MutableContextWrapper ?: return
+        val isPrimaryWebView = targetView === webView
+        val baseHost = if (isPrimaryWebView) {
+            attachedHostContext ?: appContext
+        } else {
+            WebViewSiteThemeContext.unwrapHostContext(wrapper)
+        }
+        val systemNightMode = WebViewSiteThemeContext.normalizeSystemNightMode(
+            overrideSystemUiMode ?: appContext.resources.configuration.uiMode,
+        )
+        if (
+            isPrimaryWebView &&
+            !WebViewSiteThemeContext.shouldReapply(
+                previousBaseHost = appliedSiteThemeHost,
+                nextBaseHost = baseHost,
+                previousMode = appliedSiteThemeMode,
+                nextMode = siteThemeMode,
+                previousSystemNightMode = appliedSiteThemeSystemNightMode,
+                nextSystemNightMode = systemNightMode,
+                hasActiveWrapper = wrapper.baseContext is FocalSiteThemeContextWrapper,
+            )
+        ) {
+            return
+        }
+
+        val resolved = WebViewSiteThemeContext.resolve(
+            siteThemeMode = siteThemeMode,
+            systemUiMode = systemNightMode,
+        )
+        val wrapped = WebViewSiteThemeContext.buildWrappedContext(
+            baseHost = baseHost,
+            resolved = resolved,
+        )
+        wrapper.baseContext = wrapped
+        if (isPrimaryWebView) {
+            appliedSiteThemeHost = baseHost
+            appliedSiteThemeMode = siteThemeMode
+            appliedSiteThemeSystemNightMode = systemNightMode
+        }
+
+        if (dispatchConfigurationChange) {
+            val effectiveConfig = WebViewSiteThemeContext.buildEffectiveConfiguration(wrapped)
+            val focalView = targetView as? FocalWebView
+            if (focalView != null) {
+                focalView.isDispatchingSiteThemeConfig = true
+                try {
+                    targetView.dispatchConfigurationChanged(effectiveConfig)
+                } finally {
+                    focalView.isDispatchingSiteThemeConfig = false
+                }
+            } else {
+                targetView.dispatchConfigurationChanged(effectiveConfig)
+            }
+        }
+    }
+
     private fun applyOriginOverrides(
         overrides: OriginOverrides,
         applyLiveDomScripts: Boolean,
@@ -2218,6 +2333,13 @@ class WebViewSession internal constructor(
         } else {
             overrides.copy(origin = normalizedOrigin)
         }
+        if (disposed.get()) {
+            return AppliedOriginOverrides(
+                overrides = normalized,
+                userAgentChanged = false,
+                effectiveUserAgent = resolveDesiredUserAgent(normalized.desktopSite),
+            )
+        }
         currentOverrides = normalized
         _state.update { it.copy(activeOverrides = normalized) }
 
@@ -2225,12 +2347,39 @@ class WebViewSession internal constructor(
         var uaChanged = false
         runOnMain {
             if (disposed.get()) return@runOnMain
+            // 1. Sync themed WebView Context + dispatch merged Configuration BEFORE settings/JS
+            //    so Chromium DarkModeHelper & Blink prefers-color-scheme update first.
+            applySiteThemeContextOnMain(
+                targetView = targetView,
+                siteThemeMode = normalized.siteThemeMode,
+                dispatchConfigurationChange = true,
+            )
+            if (targetView !== webView) {
+                applySiteThemeContextOnMain(
+                    targetView = webView,
+                    siteThemeMode = normalized.siteThemeMode,
+                    dispatchConfigurationChange = true,
+                )
+            }
+            // 2. Pre-JS-off teardown: cleanly restore FocalDarkReaderEngine DOM edits while JS
+            //    is still enabled before applySettingsForOverrides sets javaScriptEnabled = false.
+            if (
+                applyLiveDomScripts &&
+                appliedDynamicThemeMode != null &&
+                !normalized.javascriptEnabled &&
+                targetView.settings.javaScriptEnabled
+            ) {
+                appliedDynamicThemeMode = null
+                targetView.evaluateJavascript(FocalDarkReaderEngine.buildDisableScript(), null)
+            }
+            // 3. Sync cookie-banner handler & WebSettings (including ALGORITHMIC_DARKENING gate)
             syncCookieBannerScriptHandler(targetView)
             uaChanged = applySettingsForOverrides(targetView, normalized, desiredUa)
             if (targetView !== webView) {
                 syncCookieBannerScriptHandler(webView)
                 applySettingsForOverrides(webView, normalized, desiredUa)
             }
+            // 4. Apply live DOM scripts (FocalDarkReaderEngine DARK/LIGHT/disable + fonts + hidden selectors)
             if (applyLiveDomScripts) {
                 val activeUrl = targetView.url
                 applyLiveOverridesJs(targetView, activeUrl)
@@ -2284,6 +2433,7 @@ class WebViewSession internal constructor(
     }
 
     override fun setSiteOverrides(overrides: OriginOverrides) {
+        if (disposed.get()) return
         applyOriginOverrides(
             overrides = overrides,
             applyLiveDomScripts = true,
@@ -2302,16 +2452,33 @@ class WebViewSession internal constructor(
             pageDomain.isBlank() ||
             ov.origin.equals(pageDomain, ignoreCase = true)
 
-        val needsDark = matchesOrigin && ov.siteThemeMode == SiteThemeMode.DARK && ov.javascriptEnabled
+        val desiredDynamicThemeMode = if (
+            matchesOrigin &&
+            ov.javascriptEnabled &&
+            ov.siteThemeMode != SiteThemeMode.AUTO
+        ) {
+            ov.siteThemeMode
+        } else {
+            null
+        }
         val needsFonts = matchesOrigin && ov.overridePublisherFonts
 
-        // 1. Dynamic Dark Reader HSL engine (cleanly reversible without page reload)
-        if (needsDark) {
-            hasInjectedDarkReader = true
-            target.evaluateJavascript(FocalDarkReaderEngine.buildEnableScript(), null)
-        } else if (hasInjectedDarkReader) {
-            hasInjectedDarkReader = false
-            target.evaluateJavascript(FocalDarkReaderEngine.buildDisableScript(), null)
+        // 1. Dynamic Dark/Light Reader HSL engine (cleanly reversible without page reload)
+        when (desiredDynamicThemeMode) {
+            SiteThemeMode.DARK -> {
+                appliedDynamicThemeMode = SiteThemeMode.DARK
+                target.evaluateJavascript(FocalDarkReaderEngine.buildEnableScript(), null)
+            }
+            SiteThemeMode.LIGHT -> {
+                appliedDynamicThemeMode = SiteThemeMode.LIGHT
+                target.evaluateJavascript(FocalDarkReaderEngine.buildEnableLightScript(), null)
+            }
+            else -> {
+                if (appliedDynamicThemeMode != null) {
+                    appliedDynamicThemeMode = null
+                    target.evaluateJavascript(FocalDarkReaderEngine.buildDisableScript(), null)
+                }
+            }
         }
 
         // 2. Editorial Font overrides (independent stylesheet so toggling fonts never disturbs dark mode)
@@ -3382,7 +3549,13 @@ class WebViewSession internal constructor(
             (webView as? FocalWebView)?.apply {
                 pullToRefreshEnabled = false
                 onPullToRefreshGesture = null
+                onHostConfigurationChanged = null
             }
+            appliedDynamicThemeMode = null
+            attachedHostContext = null
+            appliedSiteThemeHost = null
+            appliedSiteThemeMode = null
+            appliedSiteThemeSystemNightMode = Configuration.UI_MODE_NIGHT_UNDEFINED
             runCatching { webView.webViewClient = WebViewClient() }
             runCatching { webView.webChromeClient = null }
             runCatching { webView.setDownloadListener(null) }
@@ -3395,8 +3568,7 @@ class WebViewSession internal constructor(
             }
             runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
             runCatching {
-                (webView.context as? MutableContextWrapper)?.baseContext =
-                    webView.context.applicationContext
+                (webView.context as? MutableContextWrapper)?.baseContext = appContext
             }
             runCatching { webView.stopLoading() }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

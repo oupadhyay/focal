@@ -1,12 +1,13 @@
 package app.focal.engine.webview
 
-import android.content.MutableContextWrapper
+import android.content.res.Configuration
 import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import app.focal.engine.api.EngineSession
@@ -26,6 +27,7 @@ fun WebEngineSurface(
 ) {
     val webSession = session as? WebViewSession ?: return
     val hostContext = LocalContext.current
+    val hostNightMode = LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK
     key(webSession.sessionId) {
         val ownParentRef = androidx.compose.runtime.remember { arrayOfNulls<android.view.ViewParent>(1) }
         AndroidView(
@@ -33,12 +35,7 @@ fun WebEngineSurface(
             factory = {
                 val view = webSession.webView
                 (view.parent as? ViewGroup)?.removeView(view)
-                val unwrappedHost = (hostContext as? MutableContextWrapper)?.baseContext ?: hostContext
-                (view.context as? MutableContextWrapper)?.let { wrapper ->
-                    if (wrapper.baseContext !== unwrappedHost) {
-                        wrapper.baseContext = unwrappedHost
-                    }
-                }
+                webSession.attachHostContext(hostContext)
                 view.layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -47,12 +44,10 @@ fun WebEngineSurface(
             },
             update = { view ->
                 ownParentRef[0] = view.parent
-                val unwrappedHost = (hostContext as? MutableContextWrapper)?.baseContext ?: hostContext
-                (view.context as? MutableContextWrapper)?.let { wrapper ->
-                    if (wrapper.baseContext !== unwrappedHost) {
-                        wrapper.baseContext = unwrappedHost
-                    }
-                }
+                // Track host night-mode configuration changes so AUTO sessions re-sync live.
+                @Suppress("UNUSED_EXPRESSION")
+                hostNightMode
+                webSession.attachHostContext(hostContext)
             },
             onRelease = { view ->
                 val ownParent = ownParentRef[0]
@@ -61,7 +56,7 @@ fun WebEngineSurface(
                 // a newly promoted live host (e.g. LinkPeekSheet -> BrowserViewportScreen).
                 val stillOwnedOrDetached = view.parent == null || view.parent === ownParent
                 if (stillOwnedOrDetached) {
-                    (view.context as? MutableContextWrapper)?.baseContext = view.context.applicationContext
+                    webSession.detachHostContext()
                 }
             },
         )

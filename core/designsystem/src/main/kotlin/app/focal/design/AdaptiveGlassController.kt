@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.Closeable
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 @Immutable
@@ -310,6 +311,7 @@ class AdaptiveGlassController(
     private data class PendingSampleRequest(
         val windowRef: WeakReference<Window>,
         val rect: Rect,
+        val generation: Long,
     )
 
     private val _state = MutableStateFlow(
@@ -359,9 +361,26 @@ class AdaptiveGlassController(
     private val closed = AtomicBoolean(false)
     private val samplerThreadQuit = AtomicBoolean(false)
     private val pendingPrioritySample = AtomicReference<PendingSampleRequest?>(null)
+    private val sampleGeneration = AtomicLong(0L)
+    private val stateLock = Any()
 
     @Volatile
     private var lastSampleElapsedMs: Long = 0L
+
+    /**
+     * Returns the current monotonic sampling epoch. Any in-flight `PixelCopy` callback whose
+     * captured generation no longer matches this epoch is silently discarded.
+     */
+    fun currentSampleGeneration(): Long = sampleGeneration.get()
+
+    /**
+     * Invalidates any in-flight or queued `PixelCopy` samples so stale outgoing-tab, outgoing-mode,
+     * or Private Aperture framebuffers cannot overwrite [state].
+     */
+    fun invalidateInFlightSamples(): Long = synchronized(stateLock) {
+        pendingPrioritySample.set(null)
+        sampleGeneration.incrementAndGet()
+    }
 
     /**
      * Cheap lock-free gate allowing scroll callers to short-circuit before computing or allocating
@@ -414,13 +433,16 @@ class AdaptiveGlassController(
      * where no web page is loaded).
      */
     fun resetToDarkOled() {
-        pendingPrioritySample.set(null)
-        _state.value = GlassLuminanceState(
-            isDarkGlass = true,
-            medianLuminance = 0.08f,
-            lightStatusBarIcons = true,
-            sampledSurfaceArgb = null,
-        )
+        synchronized(stateLock) {
+            pendingPrioritySample.set(null)
+            sampleGeneration.incrementAndGet()
+            _state.value = GlassLuminanceState(
+                isDarkGlass = true,
+                medianLuminance = 0.08f,
+                lightStatusBarIcons = true,
+                sampledSurfaceArgb = null,
+            )
+        }
     }
 
     /**
@@ -429,8 +451,11 @@ class AdaptiveGlassController(
      * on frame 0 without waiting for `PixelCopy`.
      */
     fun applyCachedState(cached: GlassLuminanceState) {
-        pendingPrioritySample.set(null)
-        _state.value = cached
+        synchronized(stateLock) {
+            pendingPrioritySample.set(null)
+            sampleGeneration.incrementAndGet()
+            _state.value = cached
+        }
     }
 
     /**
@@ -439,13 +464,16 @@ class AdaptiveGlassController(
      * beneath the incoming page while `PixelCopy` settles.
      */
     fun resetSurfaceForPendingSample(defaultDarkGlass: Boolean) {
-        pendingPrioritySample.set(null)
-        _state.value = GlassLuminanceState(
-            isDarkGlass = defaultDarkGlass,
-            medianLuminance = if (defaultDarkGlass) 0.08f else 0.92f,
-            lightStatusBarIcons = defaultDarkGlass,
-            sampledSurfaceArgb = null,
-        )
+        synchronized(stateLock) {
+            pendingPrioritySample.set(null)
+            sampleGeneration.incrementAndGet()
+            _state.value = GlassLuminanceState(
+                isDarkGlass = defaultDarkGlass,
+                medianLuminance = if (defaultDarkGlass) 0.08f else 0.92f,
+                lightStatusBarIcons = defaultDarkGlass,
+                sampledSurfaceArgb = null,
+            )
+        }
     }
 
     /**
@@ -455,6 +483,29 @@ class AdaptiveGlassController(
         medianLuminance: Float,
         sampledSurfaceArgb: Int? = _state.value.sampledSurfaceArgb,
     ) {
+        synchronized(stateLock) {
+            val prev = _state.value
+            val next = resolveNextState(
+                previous = prev,
+                medianLuminance = medianLuminance,
+                sampledSurfaceArgb = sampledSurfaceArgb,
+            )
+            if (next !== prev) {
+                _state.value = next
+            }
+        }
+    }
+
+    /**
+     * Applies a measured luminance readback strictly if [expectedGeneration] still matches
+     * [currentSampleGeneration]. Returns `true` if applied or `false` if discarded as stale.
+     */
+    fun applyMeasuredLuminanceIfCurrent(
+        expectedGeneration: Long,
+        medianLuminance: Float,
+        sampledSurfaceArgb: Int? = _state.value.sampledSurfaceArgb,
+    ): Boolean = synchronized(stateLock) {
+        if (sampleGeneration.get() != expectedGeneration) return@synchronized false
         val prev = _state.value
         val next = resolveNextState(
             previous = prev,
@@ -464,6 +515,7 @@ class AdaptiveGlassController(
         if (next !== prev) {
             _state.value = next
         }
+        true
     }
 
     private fun requestSampleInternal(
@@ -476,9 +528,16 @@ class AdaptiveGlassController(
         if (sampleRect.width() <= 0 || sampleRect.height() <= 0) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val rectCopy = Rect(sampleRect)
+        val dispatchGeneration = sampleGeneration.get()
         if (!inFlight.compareAndSet(false, true)) {
             if (queueIfBusy) {
-                pendingPrioritySample.set(PendingSampleRequest(WeakReference(window), rectCopy))
+                pendingPrioritySample.set(
+                    PendingSampleRequest(
+                        windowRef = WeakReference(window),
+                        rect = rectCopy,
+                        generation = dispatchGeneration,
+                    ),
+                )
             }
             return
         }
@@ -490,6 +549,7 @@ class AdaptiveGlassController(
         }
 
         lastSampleElapsedMs = timestampMs
+        val requestGen = sampleGeneration.get()
 
         try {
             val bitmap = sampleBitmap
@@ -507,7 +567,12 @@ class AdaptiveGlassController(
                 bitmap,
                 { copyResult ->
                     try {
-                        if (!closed.get() && copyResult == PixelCopy.SUCCESS && !bitmap.isRecycled) {
+                        if (
+                            !closed.get() &&
+                            copyResult == PixelCopy.SUCCESS &&
+                            !bitmap.isRecycled &&
+                            sampleGeneration.get() == requestGen
+                        ) {
                             bitmap.getPixels(
                                 pixelBuffer,
                                 0,
@@ -529,7 +594,8 @@ class AdaptiveGlassController(
                                 scratchG = greenScratch,
                                 scratchB = blueScratch,
                             )
-                            updateFromMeasuredLuminance(
+                            applyMeasuredLuminanceIfCurrent(
+                                expectedGeneration = requestGen,
                                 medianLuminance = median,
                                 sampledSurfaceArgb = surfaceArgb,
                             )
@@ -541,9 +607,14 @@ class AdaptiveGlassController(
                         } else {
                             val queued = pendingPrioritySample.getAndSet(null)
                             val queuedWindow = queued?.windowRef?.get()
-                            if (queued != null && queuedWindow != null && !closed.get()) {
+                            if (
+                                queued != null &&
+                                queuedWindow != null &&
+                                !closed.get() &&
+                                sampleGeneration.get() == queued.generation
+                            ) {
                                 mainHandler.post {
-                                    if (!closed.get()) {
+                                    if (!closed.get() && sampleGeneration.get() == queued.generation) {
                                         requestSampleInternal(
                                             window = queuedWindow,
                                             sampleRect = queued.rect,
@@ -586,7 +657,7 @@ class AdaptiveGlassController(
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
-            pendingPrioritySample.set(null)
+            invalidateInFlightSamples()
             if (!inFlight.get()) {
                 quitSamplerThreadOnce()
             } else {

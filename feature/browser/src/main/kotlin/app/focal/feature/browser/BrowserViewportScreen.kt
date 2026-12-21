@@ -278,11 +278,15 @@ fun BrowserViewportScreen(
     // Brief GPU tile-settle & Undo reload cover: masks Chromium's 1-2 frame blank white/black flash
     // on WebView resume or Undo page reload using the tab's cached preview bitmap or surface color.
     var transitionCoverActive by remember(activeSession?.sessionId) { mutableStateOf(false) }
+    val validTransitionBitmap = transitionPreviewBitmap?.takeUnless { it.isRecycled }
     var latchedTransitionBitmap by remember(activeSession?.sessionId) {
-        mutableStateOf(transitionPreviewBitmap?.takeUnless { it.isRecycled })
+        mutableStateOf(validTransitionBitmap)
     }
-    if (transitionPreviewBitmap != null && !transitionPreviewBitmap.isRecycled) {
-        latchedTransitionBitmap = transitionPreviewBitmap
+    if (latchedTransitionBitmap !== validTransitionBitmap) {
+        latchedTransitionBitmap = validTransitionBitmap
+    }
+    if (validTransitionBitmap == null && adaptiveSurfaceColor == null && transitionCoverActive) {
+        transitionCoverActive = false
     }
     var previousSessionId by remember { mutableStateOf(activeSession?.sessionId) }
     var previousOverlayOpen by remember { mutableStateOf(isOverlaySheetOpen) }
