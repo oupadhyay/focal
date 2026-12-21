@@ -1,5 +1,6 @@
 package app.focal.engine.webview
 
+import app.focal.engine.api.SiteThemeMode
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -203,9 +204,9 @@ object FocalDarkReaderEngine {
      * explicitly disabled JavaScript on a site with Dark Web Pages enabled.
      */
     fun shouldUseNativeAlgorithmicDarkening(
-        forceDarkWebSurface: Boolean,
+        siteThemeMode: SiteThemeMode,
         javascriptEnabled: Boolean,
-    ): Boolean = forceDarkWebSurface && !javascriptEnabled
+    ): Boolean = siteThemeMode == SiteThemeMode.DARK && !javascriptEnabled
 
     private const val ENGINE_BOOTSTRAP_JS: String = """
         if (!window.__focalDarkReader) {

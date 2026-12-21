@@ -84,7 +84,6 @@ import app.focal.ai.cloud.CloudPageAssistant
 import app.focal.database.DownloadRecordEntity
 import app.focal.database.DownloadRecordStatus
 import app.focal.database.FocalDatabase
-import app.focal.database.OriginOverrideEntity
 import app.focal.database.TabMetadataEntity
 import app.focal.design.AdaptiveGlassController
 import app.focal.design.ExternalAppLinksMode
@@ -102,8 +101,10 @@ import app.focal.design.ReaderPaperPalette
 import app.focal.design.shaders.SmokedGlassBox
 import app.focal.engine.api.EngineSession
 import app.focal.engine.api.EngineSessionEvent
+import app.focal.engine.api.OriginKeyNormalizer
 import app.focal.engine.api.OriginOverrides
 import app.focal.engine.api.PageTranslationPhase
+import app.focal.engine.api.SiteThemeMode
 import app.focal.engine.webview.OAuthUrlDetector
 import app.focal.engine.webview.PasskeySupportHelper
 import app.focal.feature.browser.BrowserViewportScreen
@@ -222,6 +223,8 @@ internal fun attachFocalComposeContent(
                     bridge.biometricLockEnabledForStop = biometricEnabled
                     bridge.latestRegularTabsForStop = regularTabs
                 },
+                originOverrideRepositoryProvider = { focalApp.originOverrideRepository },
+                privateOriginOverrideStoreProvider = { focalApp.privateOriginOverrideStore },
             )
         }
     }
@@ -263,6 +266,8 @@ internal fun FocalRootCoordinator(
     onRegisterHardwareKeyboardHandler: (((FocalKeyboardAction) -> Boolean)?) -> Unit,
     onSyncKeyboardTextInputFocus: (Boolean) -> Unit,
     onSyncStopSecurityState: (biometricEnabled: Boolean, regularTabs: List<TabMetadataEntity>) -> Unit,
+    originOverrideRepositoryProvider: () -> OriginOverrideRepository? = { null },
+    privateOriginOverrideStoreProvider: () -> PrivateOriginOverrideStore? = { null },
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -637,34 +642,45 @@ internal fun FocalRootCoordinator(
         }
     }
 
-    // Observe per-origin overrides strictly for non-private sessions & non-blank origins (Security P2-4 & Logic P0-2)
-    val effectiveIsPrivateSession = activeSession?.isPrivate == true || isPrivateAperture
-    val currentOrigin = activeSessionState?.domain.orEmpty()
-    val savedOverrideEntity by remember(databaseProvider, currentOrigin, effectiveIsPrivateSession) {
-        if (currentOrigin.isBlank() || effectiveIsPrivateSession) {
-            flowOf<OriginOverrideEntity?>(null)
+    // Active session's true privacy boundary (falls back to aperture chrome mode when no tab is live).
+    // Keeping this distinct from `isPrivateAperture` guarantees toggling `◎ Private` in Tab Switcher
+    // or Search over a live Regular tab never swaps stores, clobbers overrides, or bleeds Private
+    // overrides into the Regular WebViewSession — while still guaranteeing zero Room access whenever
+    // Private Aperture has no tab or a Private tab is active (even while peeking at a Regular Space).
+    val activeSessionIsPrivate = activeSession?.isPrivate ?: isPrivateAperture
+    val currentOrigin = OriginKeyNormalizer.normalize(activeSessionState?.domain)
+    val regularOverrideRepo = if (!postFirstFrameReady || activeSessionIsPrivate) {
+        null
+    } else {
+        remember(originOverrideRepositoryProvider) { originOverrideRepositoryProvider() }
+    }
+    val regularOverridesByOrigin: Map<String, OriginOverrides> =
+        if (regularOverrideRepo != null) {
+            key(regularOverrideRepo) {
+                regularOverrideRepo.overridesFlow.collectAsStateWithLifecycle().value
+            }
         } else {
-            databaseProvider().originOverrideDao().observeOverrideForOrigin(currentOrigin)
+            emptyMap()
         }
-    }.collectAsStateWithLifecycle(initialValue = null)
-    var privateOverridesByOrigin by remember(isPrivateAperture) {
-        mutableStateOf<Map<String, OriginOverrides>>(emptyMap())
+    val privateOverrideStore = remember(privateOriginOverrideStoreProvider) {
+        privateOriginOverrideStoreProvider() ?: PrivateOriginOverrideStore()
+    }
+    val privateOverridesByOrigin by key(privateOverrideStore) {
+        privateOverrideStore.overridesFlow.collectAsStateWithLifecycle()
     }
 
     val effectiveOverrides = remember(
         currentOrigin,
-        savedOverrideEntity,
-        effectiveIsPrivateSession,
+        regularOverridesByOrigin,
+        activeSessionIsPrivate,
         privateOverridesByOrigin,
     ) {
-        if (effectiveIsPrivateSession) {
+        if (currentOrigin.isBlank()) {
+            OriginOverrides(origin = "")
+        } else if (activeSessionIsPrivate) {
             privateOverridesByOrigin[currentOrigin] ?: OriginOverrides(origin = currentOrigin)
         } else {
-            // Verify origin equality so transient stale Room emissions never leak across origins (P0-2)
-            savedOverrideEntity
-                ?.takeIf { it.origin.equals(currentOrigin, ignoreCase = true) }
-                ?.toEngineOverrides()
-                ?: OriginOverrides(origin = currentOrigin)
+            regularOverridesByOrigin[currentOrigin] ?: OriginOverrides(origin = currentOrigin)
         }
     }
 
@@ -681,16 +697,16 @@ internal fun FocalRootCoordinator(
             globalReaderDefaults = withContext(Dispatchers.IO) { readerDefaultsStoreLazy.value.read() }
         }
     }
-    var privateReaderPrefsOverride by remember(isPrivateAperture) {
+    var privateReaderPrefsOverride by remember(activeSessionIsPrivate) {
         mutableStateOf<app.focal.feature.reader.ReaderPreferences?>(null)
     }
     val effectiveReaderPrefs = remember(
         effectiveOverrides,
         globalReaderDefaults,
-        effectiveIsPrivateSession,
+        activeSessionIsPrivate,
         privateReaderPrefsOverride,
     ) {
-        if (effectiveIsPrivateSession && privateReaderPrefsOverride != null) {
+        if (activeSessionIsPrivate && privateReaderPrefsOverride != null) {
             privateReaderPrefsOverride!!
         } else {
             ReaderSitePreferencesResolver.resolve(effectiveOverrides, globalReaderDefaults)
@@ -704,20 +720,31 @@ internal fun FocalRootCoordinator(
     val isSystemDark = isSystemInDarkTheme()
     val appDarkUi = appChromeTheme.resolveDarkUi(isSystemDark)
 
-    val persistSiteOverrides: (OriginOverrides) -> Unit = { updated ->
-        activeSession?.setSiteOverrides(updated)
-        // Defense-in-depth: never write visited domain names to SQLite during Private Aperture ◎ sessions (P0-1)
-        val isPriv = activeSession?.isPrivate == true || isPrivateAperture
-        if (isPriv) {
-            if (updated.origin.isNotBlank()) {
-                privateOverridesByOrigin = privateOverridesByOrigin + (updated.origin to updated)
+    val mutateSiteOverrides: (
+        rawOrigin: String,
+        isPrivateSession: Boolean,
+        transform: (OriginOverrides) -> OriginOverrides,
+    ) -> OriginOverrides? = { rawOrigin, isPriv, transform ->
+        val normalizedOrigin = OriginKeyNormalizer.normalize(rawOrigin)
+        if (normalizedOrigin.isEmpty()) {
+            null
+        } else {
+            // Defense-in-depth: never read or write visited domain names to SQLite during Private Aperture ◎ sessions (P0-1)
+            val updated = if (isPriv) {
+                privateOverrideStore.update(normalizedOrigin, transform)
+            } else {
+                originOverrideRepositoryProvider()?.update(normalizedOrigin, transform)
+                    ?: transform(OriginOverrides(origin = normalizedOrigin)).copy(origin = normalizedOrigin)
             }
-        } else if (updated.origin.isNotBlank()) {
-            scope.launch(Dispatchers.IO) {
-                databaseProvider().originOverrideDao().upsertOverride(
-                    updated.toEntity(updatedAtEpochMs = System.currentTimeMillis()),
-                )
+            val activeNorm = OriginKeyNormalizer.normalize(activeSession?.state?.value?.domain)
+            if (
+                activeSession != null &&
+                activeSession.isPrivate == isPriv &&
+                (activeNorm.isEmpty() || activeNorm == normalizedOrigin)
+            ) {
+                activeSession.setSiteOverrides(updated)
             }
+            updated
         }
     }
 
@@ -815,6 +842,7 @@ internal fun FocalRootCoordinator(
     val latestActiveUrlForReader by rememberUpdatedState(activeSessionState?.url.orEmpty())
     LaunchedEffect(
         activeSession,
+        activeSessionIsPrivate,
         activeSessionState?.url,
         activeSessionState?.isLoading,
         activeSessionState?.isReaderEligible,
@@ -825,6 +853,7 @@ internal fun FocalRootCoordinator(
         val session = activeSession ?: return@LaunchedEffect
         val pageUrl = activeSessionState?.url.orEmpty()
         if (
+            session.isPrivate == activeSessionIsPrivate &&
             activeSessionState?.loadError == null &&
             ReaderSitePreferencesResolver.shouldAutoOpenReader(
                 autoReaderEnabled = effectiveOverrides.autoReaderMode,
@@ -855,11 +884,26 @@ internal fun FocalRootCoordinator(
         }
     }
 
-    LaunchedEffect(activeSession, effectiveOverrides, currentOrigin) {
+    LaunchedEffect(
+        activeSession,
+        effectiveOverrides,
+        currentOrigin,
+        activeSessionIsPrivate,
+        postFirstFrameReady,
+        regularOverrideRepo,
+    ) {
+        val awaitingHydration = !activeSessionIsPrivate && (
+            !postFirstFrameReady ||
+                regularOverrideRepo == null ||
+                (!regularOverrideRepo.isHydrated && !regularOverridesByOrigin.containsKey(currentOrigin))
+            )
         if (
+            !awaitingHydration &&
             activeSession != null &&
+            activeSession.isPrivate == activeSessionIsPrivate &&
             currentOrigin.isNotBlank() &&
-            effectiveOverrides.origin.equals(currentOrigin, ignoreCase = true)
+            OriginKeyNormalizer.normalize(effectiveOverrides.origin) == currentOrigin &&
+            activeSession.state.value.activeOverrides != effectiveOverrides
         ) {
             activeSession.setSiteOverrides(effectiveOverrides)
         }
@@ -1160,7 +1204,7 @@ internal fun FocalRootCoordinator(
             autoUi != null && autoUi.effectiveKind == app.focal.engine.api.PageLoadErrorKind.RENDERER_CRASHED ->
                 NetworkErrorRecoveryUi(
                     url = autoUi.url,
-                    domain = runCatching { Uri.parse(autoUi.url).host?.removePrefix("www.").orEmpty() }.getOrDefault(""),
+                    domain = OriginKeyNormalizer.normalizeFromUrl(autoUi.url),
                     effectiveKind = autoUi.effectiveKind,
                     canGoBack = activeSessionState?.canGoBack == true,
                 )
@@ -1353,7 +1397,7 @@ internal fun FocalRootCoordinator(
         overlaySheet is ActiveOverlaySheet.Reader -> {
             effectiveReaderPrefs.theme.id == ReaderPaperPalette.Obsidian.id
         }
-        overlaySheet == ActiveOverlaySheet.None && hasLoadedWebUrl && !hasActiveLoadError && !isPrivateAperture -> {
+        overlaySheet == ActiveOverlaySheet.None && hasLoadedWebUrl && !hasActiveLoadError && !isPrivateAperture && !activeSessionIsPrivate -> {
             glassState.lightStatusBarIcons
         }
         else -> appDarkUi || isPrivateAperture
@@ -1368,8 +1412,8 @@ internal fun FocalRootCoordinator(
     val latestIsInPip by rememberUpdatedState(isInPictureInPictureMode)
     val latestHasLoadedWebUrl by rememberUpdatedState(hasLoadedWebUrl)
     val latestHasActiveLoadError by rememberUpdatedState(hasActiveLoadError)
-    val latestEffectiveOverrides by rememberUpdatedState(effectiveOverrides)
-    val latestPersistSiteOverrides by rememberUpdatedState(persistSiteOverrides)
+    val latestCurrentOrigin by rememberUpdatedState(currentOrigin)
+    val latestMutateSiteOverrides by rememberUpdatedState(mutateSiteOverrides)
 
     val computeCleanWebSampleRect: () -> Rect? = {
         val rootInsets = ViewCompat.getRootWindowInsets(view)
@@ -1414,8 +1458,8 @@ internal fun FocalRootCoordinator(
         glassState,
         selectedTabId,
         currentOrigin,
-        effectiveIsPrivateSession,
-        effectiveOverrides.forceDarkWebSurface,
+        activeSessionIsPrivate,
+        effectiveOverrides.siteThemeMode,
         overlaySheet == ActiveOverlaySheet.None,
         hasLoadedWebUrl,
         hasActiveLoadError,
@@ -1423,20 +1467,23 @@ internal fun FocalRootCoordinator(
     ) {
         val tabId = selectedTabId ?: return@LaunchedEffect
         if (
+            activeSession != null &&
+            activeSession.isPrivate == activeSessionIsPrivate &&
             overlaySheet == ActiveOverlaySheet.None &&
             hasLoadedWebUrl &&
             !hasActiveLoadError &&
             activeSessionState?.isLoading != true &&
             glassState.sampledSurfaceArgb != null
         ) {
-            val tabKey = "$tabId:${effectiveOverrides.forceDarkWebSurface}"
+            val themeMode = effectiveOverrides.siteThemeMode
+            val tabKey = "$tabId:${themeMode.name}"
             tabGlassCache[tabKey] = glassState
             while (tabGlassCache.size > 24) {
                 val eldest = tabGlassCache.entries.firstOrNull()?.key ?: break
                 tabGlassCache.remove(eldest)
             }
-            if (!effectiveIsPrivateSession && currentOrigin.isNotBlank()) {
-                val domainKey = "${currentOrigin.lowercase(Locale.ROOT)}:${effectiveOverrides.forceDarkWebSurface}"
+            if (!activeSessionIsPrivate && currentOrigin.isNotBlank()) {
+                val domainKey = "$currentOrigin:${themeMode.name}"
                 domainGlassCache[domainKey] = glassState
                 while (domainGlassCache.size > 32) {
                     val eldest = domainGlassCache.entries.firstOrNull()?.key ?: break
@@ -1452,34 +1499,39 @@ internal fun FocalRootCoordinator(
     LaunchedEffect(
         selectedTabId,
         currentOrigin,
+        activeSessionIsPrivate,
         hasLoadedWebUrl,
         hasActiveLoadError,
         overlaySheet == ActiveOverlaySheet.None,
-        effectiveOverrides.forceDarkWebSurface,
+        effectiveOverrides.siteThemeMode,
     ) {
         if (!hasLoadedWebUrl || hasActiveLoadError) {
             settleSampleJob?.cancel()
             adaptiveGlass.resetToDarkOled()
-        } else if (overlaySheet == ActiveOverlaySheet.None && !isInPictureInPictureMode) {
+        } else if (
+            activeSession.isPrivate == activeSessionIsPrivate &&
+            overlaySheet == ActiveOverlaySheet.None &&
+            !isInPictureInPictureMode
+        ) {
             val tabId = selectedTabId
-            val forceDark = effectiveOverrides.forceDarkWebSurface
-            val cached = tabId?.let { tabGlassCache["$it:$forceDark"] }
-                ?: if (!forceDark) {
+            val themeMode = effectiveOverrides.siteThemeMode
+            val cached = tabId?.let { tabGlassCache["$it:${themeMode.name}"] }
+                ?: if (themeMode == SiteThemeMode.AUTO) {
                     sessionVm.getCachedPreviewBitmap(tabId)?.let { bmp ->
                         AdaptiveGlassController.sampleFromPreviewBitmap(bmp)
                     }
                 } else {
                     null
                 }
-                ?: if (!effectiveIsPrivateSession && currentOrigin.isNotBlank()) {
-                    domainGlassCache["${currentOrigin.lowercase(Locale.ROOT)}:$forceDark"]
+                ?: if (!activeSessionIsPrivate && currentOrigin.isNotBlank()) {
+                    domainGlassCache["$currentOrigin:${themeMode.name}"]
                 } else {
                     null
                 }
             if (cached != null) {
                 adaptiveGlass.applyCachedState(cached)
             } else {
-                adaptiveGlass.resetSurfaceForPendingSample(defaultDarkGlass = appDarkUi || isPrivateAperture)
+                adaptiveGlass.resetSurfaceForPendingSample(defaultDarkGlass = appDarkUi || activeSessionIsPrivate)
             }
             if (activeSessionState?.isLoading != true) {
                 scheduleSettledGlassSample(90L)
@@ -1833,22 +1885,16 @@ internal fun FocalRootCoordinator(
                 is EngineSessionEvent.ElementZapped -> {
                     val selector = event.cssSelector.trim()
                     if (selector.isNotEmpty()) {
-                        val currentBase = latestEffectiveOverrides
-                        val targetOrigin = event.origin.ifBlank { currentBase.origin }
-                        if (targetOrigin.isNotBlank()) {
-                            // Verify origin equality so Element Zapper never copies another origin's overrides (P0-2)
-                            val safeBase = if (currentBase.origin.equals(targetOrigin, ignoreCase = true)) {
-                                currentBase
-                            } else {
-                                OriginOverrides(origin = targetOrigin)
+                        val targetOrigin = OriginKeyNormalizer.normalize(
+                            event.origin.ifBlank { latestCurrentOrigin },
+                        )
+                        if (targetOrigin.isNotEmpty()) {
+                            val isPriv = session.isPrivate
+                            latestMutateSiteOverrides(targetOrigin, isPriv) { current ->
+                                current.copy(
+                                    hiddenCssSelectors = (current.hiddenCssSelectors + selector).distinct(),
+                                )
                             }
-                            val updatedSelectors = (safeBase.hiddenCssSelectors + selector).distinct()
-                            latestPersistSiteOverrides(
-                                safeBase.copy(
-                                    origin = targetOrigin,
-                                    hiddenCssSelectors = updatedSelectors,
-                                ),
-                            )
                         }
                     }
                 }
@@ -2807,7 +2853,7 @@ internal fun FocalRootCoordinator(
                             databaseProvider = databaseProvider,
                             overlaySheet = overlaySheet,
                             isPrivateAperture = isPrivateAperture,
-                            effectiveIsPrivateSession = effectiveIsPrivateSession,
+                            activeSessionIsPrivate = activeSessionIsPrivate,
                             activeSpaceId = activeSpaceId,
                             selectedTabId = selectedTabId,
                             activeSession = activeSession,
@@ -2858,9 +2904,11 @@ internal fun FocalRootCoordinator(
                                 appearanceStore.writeTheme(nextTheme)
                             },
                             onRequestPrivateAperture = requestPrivateAperture,
-                            onPersistSiteOverrides = persistSiteOverrides,
+                            onMutateSiteOverrides = { transform ->
+                                mutateSiteOverrides(currentOrigin, activeSessionIsPrivate, transform)
+                            },
                             onUpdateReaderPreferences = { updatedPrefs ->
-                                if (effectiveIsPrivateSession) {
+                                if (activeSessionIsPrivate) {
                                     privateReaderPrefsOverride = updatedPrefs
                                 } else {
                                     globalReaderDefaults = updatedPrefs
@@ -2972,7 +3020,7 @@ internal fun FocalRootCoordinator(
                                 val prompt = pendingExternalAppPrompt
                                 pendingExternalAppPrompt = null
                                 if (prompt != null) {
-                                    if (rememberAlways && !isPrivateAperture) {
+                                    if (rememberAlways && !isPrivateAperture && activeSession?.isPrivate != true) {
                                         bypassedExternalHosts.clear()
                                         latestUpdateBrowserSettings(
                                             latestBrowserSettings.copy(

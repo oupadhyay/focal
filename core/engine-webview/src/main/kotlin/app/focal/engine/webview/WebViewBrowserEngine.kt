@@ -12,6 +12,7 @@ import androidx.webkit.WebViewFeature
 import app.focal.adblock.AdblockController
 import app.focal.engine.api.BrowserEngine
 import app.focal.engine.api.EngineSession
+import app.focal.engine.api.OriginOverrideLookup
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -29,6 +30,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 class WebViewBrowserEngine(
     context: Context,
     private val adblockController: AdblockController,
+    private val regularOriginOverrideLookup: OriginOverrideLookup = OriginOverrideLookup { null },
+    private val privateOriginOverrideLookup: OriginOverrideLookup = OriginOverrideLookup { null },
+    private val onClearEphemeralData: () -> Unit = {},
 ) : BrowserEngine {
 
     private val appContext = context.applicationContext
@@ -85,6 +89,7 @@ class WebViewBrowserEngine(
             assetLoader = sharedAssetLoader,
             cosmeticCssCache = sharedCosmeticCssCache,
             httpOnlyHostCache = if (isPrivate) privateHttpOnlyHostCache else regularHttpOnlyHostCache,
+            originOverrideLookup = if (isPrivate) privateOriginOverrideLookup else regularOriginOverrideLookup,
         )
 
         activeSessions[session.sessionId] = session
@@ -184,6 +189,7 @@ class WebViewBrowserEngine(
     @SuppressLint("RequiresFeature")
     override fun clearEphemeralData() {
         privateHttpOnlyHostCache.clear()
+        onClearEphemeralData()
         runOnMainSyncOrPost {
             wipeEphemeralProfilesOnMain()
         }

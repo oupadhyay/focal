@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import java.util.Locale
 
 @Entity(tableName = "spaces")
 data class SpaceEntity(
@@ -88,7 +89,8 @@ data class OriginOverrideEntity(
     @PrimaryKey
     val origin: String,
     val blockAdsAndTrackers: Boolean = true,
-    val forceDarkWebSurface: Boolean = false,
+    @ColumnInfo(defaultValue = "'AUTO'")
+    val siteThemeMode: String = "AUTO",
     val overridePublisherFonts: Boolean = false,
     val pageZoomPercent: Int = 100,
     val javascriptEnabled: Boolean = true,
@@ -102,6 +104,13 @@ data class OriginOverrideEntity(
     val updatedAtEpochMs: Long,
     val hiddenCssSelectorsJson: String? = null,
 )
+
+/**
+ * Canonical origin key normalization shared across `:core:database` DAO wrappers and
+ * `MIGRATION_6_7` without coupling `:core:database` to `:core:engine-api`.
+ */
+fun normalizeOriginKey(raw: String?): String =
+    raw.orEmpty().trim().lowercase(Locale.ROOT).removePrefix("www.")
 
 @Entity(
     tableName = "history_entries",

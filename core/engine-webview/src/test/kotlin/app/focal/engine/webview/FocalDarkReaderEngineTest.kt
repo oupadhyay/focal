@@ -1,5 +1,6 @@
 package app.focal.engine.webview
 
+import app.focal.engine.api.SiteThemeMode
 import app.focal.engine.webview.FocalDarkReaderEngine.RgbaColor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -99,21 +100,33 @@ class FocalDarkReaderEngineTest {
         assertFalse(
             "Native algorithmic darkening must stay OFF when JS is enabled so Blink never conflicts with FocalDarkReaderEngine",
             FocalDarkReaderEngine.shouldUseNativeAlgorithmicDarkening(
-                forceDarkWebSurface = true,
+                siteThemeMode = SiteThemeMode.DARK,
                 javascriptEnabled = true,
             ),
         )
         assertTrue(
             "Native algorithmic darkening acts as clean fallback when JS is explicitly disabled on a site",
             FocalDarkReaderEngine.shouldUseNativeAlgorithmicDarkening(
-                forceDarkWebSurface = true,
+                siteThemeMode = SiteThemeMode.DARK,
                 javascriptEnabled = false,
             ),
         )
         assertFalse(
             FocalDarkReaderEngine.shouldUseNativeAlgorithmicDarkening(
-                forceDarkWebSurface = false,
+                siteThemeMode = SiteThemeMode.AUTO,
                 javascriptEnabled = false,
+            ),
+        )
+        assertFalse(
+            FocalDarkReaderEngine.shouldUseNativeAlgorithmicDarkening(
+                siteThemeMode = SiteThemeMode.LIGHT,
+                javascriptEnabled = false,
+            ),
+        )
+        assertFalse(
+            FocalDarkReaderEngine.shouldUseNativeAlgorithmicDarkening(
+                siteThemeMode = SiteThemeMode.LIGHT,
+                javascriptEnabled = true,
             ),
         )
     }

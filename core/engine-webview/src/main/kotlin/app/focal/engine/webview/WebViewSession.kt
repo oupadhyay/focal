@@ -49,10 +49,13 @@ import app.focal.engine.api.EngineTelemetryState
 import app.focal.engine.api.ExternalAppNavigationRequest
 import app.focal.engine.api.FindInPageState
 import app.focal.engine.api.IndexedDomParagraph
+import app.focal.engine.api.OriginKeyNormalizer
+import app.focal.engine.api.OriginOverrideLookup
 import app.focal.engine.api.OriginOverrides
 import app.focal.engine.api.PageTranslationPhase
 import app.focal.engine.api.PageTranslationStatus
 import app.focal.engine.api.ReadableDocument
+import app.focal.engine.api.SiteThemeMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +112,7 @@ class WebViewSession internal constructor(
     private val assetLoader: WebViewAssetLoader = createRestrictedFontAssetLoader(appContext),
     private val cosmeticCssCache: LruCache<String, String> = LruCache(COSMETIC_CSS_CACHE_MAX_ENTRIES),
     private val httpOnlyHostCache: HttpOnlyHostCache = HttpOnlyHostCache(),
+    private val originOverrideLookup: OriginOverrideLookup = OriginOverrideLookup { null },
     override val sessionId: String = UUID.randomUUID().toString(),
 ) : EngineSession {
 
@@ -181,6 +185,17 @@ class WebViewSession internal constructor(
             return trimmed.startsWith("https://", ignoreCase = true) ||
                 trimmed.startsWith("http://", ignoreCase = true)
         }
+
+        /**
+         * Resolves the effective target URL for a `WebBackForwardList` item, preferring a valid
+         * HTTP(S) `url` and falling back to `originalUrl` when `url` is blank or an internal error
+         * page (such as `chrome-error://chromewebdata/`).
+         */
+        fun resolveBackForwardTargetUrl(url: String?, originalUrl: String?): String? =
+            url?.takeIf { OriginKeyNormalizer.normalizeFromUrl(it).isNotEmpty() }
+                ?: originalUrl?.takeIf { OriginKeyNormalizer.normalizeFromUrl(it).isNotEmpty() }
+                ?: url?.takeIf { it.isNotBlank() }
+                ?: originalUrl?.takeIf { it.isNotBlank() }
 
         private val BLOCKED_EXTERNAL_SCHEMES: Set<String> = setOf(
             "javascript",
@@ -309,6 +324,7 @@ class WebViewSession internal constructor(
     private val historyFrames = HistoryFrameStore()
     private val lastObservedRulesGeneration = AtomicLong(adblockController.filterRulesGeneration.value)
     private val recentDeAmpedUrls = LinkedHashMap<String, Long>()
+    private val uaRedispatchGuard = UserAgentRedispatchGuard()
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
 
     @Volatile
@@ -679,7 +695,9 @@ class WebViewSession internal constructor(
                                 val sanitized = ElementZapperScripts.sanitizeSelector(rawSelector)
                                 if (sanitized != null) {
                                     hasAppliedHiddenSelectors = true
-                                    val origin = _state.value.domain.ifBlank { originHost.removePrefix("www.") }
+                                    val origin = OriginKeyNormalizer.normalize(
+                                        _state.value.domain.ifBlank { originHost },
+                                    )
                                     _events.tryEmit(
                                         EngineSessionEvent.ElementZapped(
                                             origin = origin,
@@ -890,6 +908,8 @@ class WebViewSession internal constructor(
         }
 
         view.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+            if (disposed.get()) return@setDownloadListener
+            uaRedispatchGuard.reset()
             val trimmedUrl = url?.trim().orEmpty()
             val referer = _state.value.url.takeIf {
                 isAllowedNavigationUrl(it) && !it.equals("about:blank", ignoreCase = true)
@@ -947,6 +967,7 @@ class WebViewSession internal constructor(
                     if (request.isForMainFrame) {
                         when {
                             WebViewDownloadUrlRules.isBlobUrl(targetUrl) -> {
+                                uaRedispatchGuard.reset()
                                 startBlobDownload(
                                     blobUrl = targetUrl,
                                     mimeType = null,
@@ -956,6 +977,7 @@ class WebViewSession internal constructor(
                                 return true
                             }
                             WebViewDownloadUrlRules.isDownloadableDataUriForNavigation(targetUrl) -> {
+                                uaRedispatchGuard.reset()
                                 val hintName = dataUriFileNameHints.remove(
                                     WebViewDownloadUrlRules.dataUriHintKey(targetUrl),
                                 )
@@ -976,6 +998,7 @@ class WebViewSession internal constructor(
                                 return true
                             }
                             !isBlockedExternalScheme(targetUrl) -> {
+                                uaRedispatchGuard.reset()
                                 externalAppNavigationInterceptor?.invoke(
                                     ExternalAppNavigationRequest(
                                         url = targetUrl,
@@ -985,6 +1008,9 @@ class WebViewSession internal constructor(
                                         isRedirect = request.isRedirect,
                                     ),
                                 )
+                            }
+                            request.isRedirect -> {
+                                uaRedispatchGuard.reset()
                             }
                         }
                     }
@@ -1007,8 +1033,12 @@ class WebViewSession internal constructor(
                     ) == true
                     if (handledExternally) {
                         clearPendingHttpsUpgrade()
+                        uaRedispatchGuard.reset()
                         return true
                     }
+
+                    val targetView = view ?: webView
+                    val applied = applyPreNavigationOverridesForUrl(targetUrl, targetView = targetView)
 
                     val activePending = pendingHttpsUpgrade
                     if (activePending != null) {
@@ -1030,7 +1060,13 @@ class WebViewSession internal constructor(
                     if (currentOverrides.blockAdsAndTrackers && deAmpEnabled) {
                         val deamped = maybeDeAmpUrlLoopSafe(targetUrl)
                         if (deamped != null && !deamped.equals(targetUrl, ignoreCase = true)) {
-                            loadUrl(deamped)
+                            loadUrlInternal(
+                                rawUrl = deamped,
+                                headers = emptyMap(),
+                                allowHttpsUpgrade = true,
+                                skipHistorySnapshot = request.isRedirect,
+                                resetUaRedispatchGuard = false,
+                            )
                             return true
                         }
                     }
@@ -1047,9 +1083,39 @@ class WebViewSession internal constructor(
                                 headers = emptyMap(),
                                 allowHttpsUpgrade = true,
                                 skipHistorySnapshot = request.isRedirect,
+                                resetUaRedispatchGuard = false,
                             )
                             return true
                         }
+                    }
+
+                    if (
+                        applied != null &&
+                        uaRedispatchGuard.shouldRedispatch(
+                            isForMainFrame = request.isForMainFrame,
+                            method = request.method,
+                            userAgentChanged = applied.userAgentChanged,
+                            targetUrl = targetUrl,
+                            effectiveUserAgent = applied.effectiveUserAgent,
+                        )
+                    ) {
+                        if (
+                            !request.isRedirect &&
+                            request.hasGesture() &&
+                            Looper.myLooper() == Looper.getMainLooper() &&
+                            !targetUrl.equals(_state.value.url, ignoreCase = true)
+                        ) {
+                            captureHistorySnapshotAsyncIfNotRecent()
+                            historyFrames.clearForward()
+                        }
+                        lastRequestedUrl = targetUrl
+                        val headers = if (gpcEnabled) mapOf("Sec-GPC" to "1") else emptyMap()
+                        if (headers.isEmpty()) {
+                            targetView.loadUrl(targetUrl)
+                        } else {
+                            targetView.loadUrl(targetUrl, headers)
+                        }
+                        return true
                     }
                 }
 
@@ -1072,6 +1138,7 @@ class WebViewSession internal constructor(
                 if (!isAllowedNavigationUrl(targetUrl)) {
                     when {
                         WebViewDownloadUrlRules.isBlobUrl(targetUrl) -> {
+                            uaRedispatchGuard.reset()
                             startBlobDownload(
                                 blobUrl = targetUrl,
                                 mimeType = null,
@@ -1080,6 +1147,7 @@ class WebViewSession internal constructor(
                             )
                         }
                         WebViewDownloadUrlRules.isDownloadableDataUriForNavigation(targetUrl) -> {
+                            uaRedispatchGuard.reset()
                             val hintName = dataUriFileNameHints.remove(
                                 WebViewDownloadUrlRules.dataUriHintKey(targetUrl),
                             )
@@ -1099,6 +1167,7 @@ class WebViewSession internal constructor(
                             )
                         }
                         !isBlockedExternalScheme(targetUrl) -> {
+                            uaRedispatchGuard.reset()
                             externalAppNavigationInterceptor?.invoke(
                                 ExternalAppNavigationRequest(
                                     url = targetUrl,
@@ -1111,6 +1180,9 @@ class WebViewSession internal constructor(
                         }
                     }
                     return true
+                }
+                if (!targetUrl.equals("about:blank", ignoreCase = true)) {
+                    applyPreNavigationOverridesForUrl(targetUrl, targetView = view ?: webView)
                 }
                 return false
             }
@@ -1203,35 +1275,13 @@ class WebViewSession internal constructor(
                     }
                 }
 
-                // P0-2: Reset site overrides to clean defaults when navigating to a different origin
-                // so previous origin's desktop UA, JS disabled, zoom, dark surface, or hidden selectors
-                // never bleed into the new host before DB overrides are resolved.
-                var resetOverrides: OriginOverrides? = null
-                if (
-                    currentOverrides.origin.isNotBlank() &&
-                    nextDomain.isNotBlank() &&
-                    !currentOverrides.origin.equals(nextDomain, ignoreCase = true)
-                ) {
-                    val cleanDefaults = OriginOverrides(origin = nextDomain)
-                    currentOverrides = cleanDefaults
-                    resetOverrides = cleanDefaults
-                    view?.settings?.let { settings ->
-                        if (settings.javaScriptEnabled != cleanDefaults.javascriptEnabled) {
-                            settings.javaScriptEnabled = cleanDefaults.javascriptEnabled
-                        }
-                        if (settings.textZoom != cleanDefaults.pageZoomPercent) {
-                            settings.textZoom = cleanDefaults.pageZoomPercent
-                        }
-                        if (settings.userAgentString != defaultMobileUserAgent) {
-                            settings.userAgentString = defaultMobileUserAgent
-                        }
-                        if (pool.isFeatureSupportedCached(WebViewFeature.ALGORITHMIC_DARKENING)) {
-                            runCatching {
-                                WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, false)
-                            }
-                        }
-                    }
-                    view?.let(::syncCookieBannerScriptHandler)
+                // Resolve persisted (or Private RAM-only) overrides for the incoming origin,
+                // falling back cleanly to defaults for unconfigured origins so prior origins
+                // never bleed across navigations.
+                val syncedOverrides = if (nextDomain.isNotEmpty()) {
+                    applyPreNavigationOverridesForUrl(safeUrl, targetView = view ?: webView)?.overrides
+                } else {
+                    null
                 }
 
                 lastAppliedBottomInsetPx = -1
@@ -1260,7 +1310,7 @@ class WebViewSession internal constructor(
                         pageLanguageTag = null,
                         translationStatus = PageTranslationStatus(),
                         activeMedia = null,
-                        activeOverrides = resetOverrides ?: prev.activeOverrides,
+                        activeOverrides = syncedOverrides ?: prev.activeOverrides,
                         findInPageState = FindInPageState(),
                         isElementZapperActive = false,
                         loadError = null,
@@ -1402,6 +1452,7 @@ class WebViewSession internal constructor(
                     return
                 }
                 failedLoadGeneration.set(-1L)
+                uaRedispatchGuard.reset()
                 if (!safeUrl.equals("about:blank", ignoreCase = true)) {
                     lastCommittedNonErrorUrl = safeUrl
                     val activePending = pendingHttpsUpgrade
@@ -1503,6 +1554,7 @@ class WebViewSession internal constructor(
                 }
 
                 failedLoadGeneration.set(gen)
+                uaRedispatchGuard.reset()
                 val domain = classified.domain.ifBlank { extractHostDomain(failingUrl) }
                 _telemetry.update { it.copy(loadProgress = 100) }
                 _state.update { prev ->
@@ -1555,6 +1607,7 @@ class WebViewSession internal constructor(
                     nowEpochMs = System.currentTimeMillis(),
                 )
                 failedLoadGeneration.set(gen)
+                uaRedispatchGuard.reset()
                 val domain = classified.domain.ifBlank { extractHostDomain(failingUrl) }
                 _telemetry.update { it.copy(loadProgress = 100) }
                 _state.update { prev ->
@@ -1583,6 +1636,7 @@ class WebViewSession internal constructor(
                 if (disposed.get()) return true
                 rendererGone = true
                 clearPendingHttpsUpgrade()
+                uaRedispatchGuard.reset()
                 val didCrash = detail?.didCrash() == true
                 val lastUrl = lastCommittedNonErrorUrl
                     .ifBlank { lastRequestedUrl }
@@ -1847,6 +1901,7 @@ class WebViewSession internal constructor(
             headers = headers,
             allowHttpsUpgrade = true,
             skipHistorySnapshot = false,
+            resetUaRedispatchGuard = true,
         )
     }
 
@@ -1855,14 +1910,19 @@ class WebViewSession internal constructor(
         headers: Map<String, String>,
         allowHttpsUpgrade: Boolean,
         skipHistorySnapshot: Boolean,
+        resetUaRedispatchGuard: Boolean = true,
     ) {
         if (!isAllowedNavigationUrl(rawUrl) || disposed.get()) return
         runOnMain {
             if (disposed.get()) return@runOnMain
+            if (resetUaRedispatchGuard) {
+                uaRedispatchGuard.reset()
+            }
             clearPendingHttpsUpgrade()
             if (allowHttpsUpgrade) {
                 lastFallbackUpgradedUrl = null
             }
+            val initialApplied = applyPreNavigationOverridesForUrl(rawUrl, targetView = webView)
             val deamped = if (currentOverrides.blockAdsAndTrackers && deAmpEnabled) {
                 maybeDeAmpUrlLoopSafe(rawUrl) ?: rawUrl
             } else {
@@ -1884,6 +1944,10 @@ class WebViewSession internal constructor(
             }
             val targetUrl = upgrade?.upgradedHttpsUrl ?: cleaned
             if (!isBlankTarget) {
+                val finalOrigin = OriginKeyNormalizer.normalizeFromUrl(targetUrl)
+                if (finalOrigin.isNotEmpty() && finalOrigin != initialApplied?.overrides?.origin) {
+                    applyPreNavigationOverridesForUrl(targetUrl, targetView = webView)
+                }
                 navigationGeneration.incrementAndGet()
                 failedLoadGeneration.set(-1L)
                 lastRequestedUrl = targetUrl
@@ -1961,6 +2025,7 @@ class WebViewSession internal constructor(
                 headers = pending.headers,
                 allowHttpsUpgrade = false,
                 skipHistorySnapshot = true,
+                resetUaRedispatchGuard = false,
             )
         }
     }
@@ -1972,18 +2037,24 @@ class WebViewSession internal constructor(
             retryFailedLoad(expectedGeneration = null)
             return@runOnMain
         }
+        uaRedispatchGuard.reset()
         navigationGeneration.incrementAndGet()
         failedLoadGeneration.set(-1L)
         cancelAndResetTranslation(resetState = true)
         _state.update { it.copy(loadError = null) }
         val currentViewUrl = webView.url
         val fallbackUrl = lastRequestedUrl.ifBlank { _state.value.url }
-        if (
-            (WebViewErrorClassifier.isInternalErrorPageUrl(currentViewUrl) ||
-                currentViewUrl.equals("about:blank", ignoreCase = true)) &&
+        val useFallbackLoad = (WebViewErrorClassifier.isInternalErrorPageUrl(currentViewUrl) ||
+            currentViewUrl.equals("about:blank", ignoreCase = true)) &&
             isAllowedNavigationUrl(fallbackUrl) &&
             !fallbackUrl.equals("about:blank", ignoreCase = true)
-        ) {
+        val effectiveTargetUrl = if (useFallbackLoad) {
+            fallbackUrl
+        } else {
+            currentViewUrl?.takeIf { it.isNotBlank() } ?: fallbackUrl
+        }
+        applyPreNavigationOverridesForUrl(effectiveTargetUrl, targetView = webView)
+        if (useFallbackLoad) {
             val headers = if (gpcEnabled) mapOf("Sec-GPC" to "1") else emptyMap()
             if (headers.isEmpty()) {
                 webView.loadUrl(fallbackUrl)
@@ -2024,6 +2095,8 @@ class WebViewSession internal constructor(
 
         runOnMain {
             if (disposed.get() || navigationGeneration.get() != nextGen) return@runOnMain
+            uaRedispatchGuard.reset()
+            applyPreNavigationOverridesForUrl(targetUrl, targetView = webView)
             cancelAndResetTranslation(resetState = false)
             // Load err.url directly WITHOUT calling webView.reload() so first-load failures or
             // chrome-error:// commits reload the target URL instead of about:blank / chrome-error://,
@@ -2044,14 +2117,27 @@ class WebViewSession internal constructor(
         clearPendingHttpsUpgrade()
         lastUserCancelledGeneration.set(navigationGeneration.get())
         runOnMain {
+            uaRedispatchGuard.reset()
             if (!disposed.get()) webView.stopLoading()
         }
+    }
+
+    private fun peekBackForwardTargetUrl(step: Int): String? {
+        val list = runCatching { webView.copyBackForwardList() }.getOrNull() ?: return null
+        val targetIndex = list.currentIndex + step
+        if (targetIndex !in 0 until list.size) return null
+        val item = runCatching { list.getItemAtIndex(targetIndex) }.getOrNull() ?: return null
+        return resolveBackForwardTargetUrl(url = item.url, originalUrl = item.originalUrl)
     }
 
     override fun goBack(): Boolean {
         if (disposed.get()) return false
         return if (webView.canGoBack()) {
             clearPendingHttpsUpgrade()
+            uaRedispatchGuard.reset()
+            peekBackForwardTargetUrl(step = -1)?.let { targetUrl ->
+                applyPreNavigationOverridesForUrl(targetUrl, targetView = webView)
+            }
             navigationGeneration.incrementAndGet()
             failedLoadGeneration.set(-1L)
             _state.update { it.copy(loadError = null) }
@@ -2072,6 +2158,10 @@ class WebViewSession internal constructor(
         if (disposed.get()) return false
         return if (webView.canGoForward()) {
             clearPendingHttpsUpgrade()
+            uaRedispatchGuard.reset()
+            peekBackForwardTargetUrl(step = +1)?.let { targetUrl ->
+                applyPreNavigationOverridesForUrl(targetUrl, targetView = webView)
+            }
             navigationGeneration.incrementAndGet()
             failedLoadGeneration.set(-1L)
             _state.update { it.copy(loadError = null) }
@@ -2089,49 +2179,116 @@ class WebViewSession internal constructor(
         }
     }
 
-    override fun setSiteOverrides(overrides: OriginOverrides) {
-        currentOverrides = overrides
-        _state.update { it.copy(activeOverrides = overrides) }
+    private data class AppliedOriginOverrides(
+        val overrides: OriginOverrides,
+        val userAgentChanged: Boolean,
+        val effectiveUserAgent: String,
+    )
+
+    private fun resolveDesiredUserAgent(desktopSite: Boolean): String =
+        if (desktopSite) DESKTOP_USER_AGENT else defaultMobileUserAgent
+
+    private fun resolveOverridesForUrl(url: String?): OriginOverrides? {
+        val origin = OriginKeyNormalizer.normalizeFromUrl(url)
+        if (origin.isEmpty()) return null
+        return originOverrideLookup.getOverridesForOrigin(origin)?.copy(origin = origin)
+            ?: OriginOverrides(origin = origin)
+    }
+
+    private fun applyPreNavigationOverridesForUrl(
+        url: String?,
+        targetView: WebView = webView,
+    ): AppliedOriginOverrides? {
+        val resolved = resolveOverridesForUrl(url) ?: return null
+        return applyOriginOverrides(
+            overrides = resolved,
+            applyLiveDomScripts = false,
+            targetView = targetView,
+        )
+    }
+
+    private fun applyOriginOverrides(
+        overrides: OriginOverrides,
+        applyLiveDomScripts: Boolean,
+        targetView: WebView = webView,
+    ): AppliedOriginOverrides {
+        val normalizedOrigin = OriginKeyNormalizer.normalize(overrides.origin)
+        val normalized = if (overrides.origin == normalizedOrigin) {
+            overrides
+        } else {
+            overrides.copy(origin = normalizedOrigin)
+        }
+        currentOverrides = normalized
+        _state.update { it.copy(activeOverrides = normalized) }
+
+        val desiredUa = resolveDesiredUserAgent(normalized.desktopSite)
+        var uaChanged = false
         runOnMain {
             if (disposed.get()) return@runOnMain
-            syncCookieBannerScriptHandler(webView)
-            if (webView.settings.javaScriptEnabled != overrides.javascriptEnabled) {
-                webView.settings.javaScriptEnabled = overrides.javascriptEnabled
+            syncCookieBannerScriptHandler(targetView)
+            uaChanged = applySettingsForOverrides(targetView, normalized, desiredUa)
+            if (targetView !== webView) {
+                syncCookieBannerScriptHandler(webView)
+                applySettingsForOverrides(webView, normalized, desiredUa)
             }
-            val desiredZoom = overrides.pageZoomPercent.coerceIn(75, 200)
-            if (webView.settings.textZoom != desiredZoom) {
-                webView.settings.textZoom = desiredZoom
-            }
-            val desiredUa = if (overrides.desktopSite) {
-                DESKTOP_USER_AGENT
-            } else {
-                defaultMobileUserAgent
-            }
-            if (webView.settings.userAgentString != desiredUa) {
-                webView.settings.userAgentString = desiredUa
-            }
-            if (pool.isFeatureSupportedCached(WebViewFeature.ALGORITHMIC_DARKENING)) {
-                runCatching {
-                    WebSettingsCompat.setAlgorithmicDarkeningAllowed(
-                        webView.settings,
-                        FocalDarkReaderEngine.shouldUseNativeAlgorithmicDarkening(
-                            forceDarkWebSurface = overrides.forceDarkWebSurface,
-                            javascriptEnabled = overrides.javascriptEnabled,
-                        ),
-                    )
+            if (applyLiveDomScripts) {
+                val activeUrl = targetView.url
+                applyLiveOverridesJs(targetView, activeUrl)
+                val activeHost = extractHostDomain(activeUrl.orEmpty())
+                if (
+                    normalized.origin.isNotBlank() &&
+                    activeHost.isNotBlank() &&
+                    normalized.origin.equals(activeHost, ignoreCase = true)
+                ) {
+                    applyHiddenSelectorsJs(targetView, normalized.hiddenCssSelectors)
                 }
             }
-            val activeUrl = webView.url
-            applyLiveOverridesJs(webView, activeUrl)
-            val activeHost = extractHostDomain(activeUrl.orEmpty())
-            if (
-                overrides.origin.isNotBlank() &&
-                activeHost.isNotBlank() &&
-                overrides.origin.equals(activeHost, ignoreCase = true)
-            ) {
-                applyHiddenSelectorsJs(webView, overrides.hiddenCssSelectors)
+        }
+        return AppliedOriginOverrides(
+            overrides = normalized,
+            userAgentChanged = uaChanged,
+            effectiveUserAgent = desiredUa,
+        )
+    }
+
+    private fun applySettingsForOverrides(
+        view: WebView,
+        overrides: OriginOverrides,
+        desiredUa: String,
+    ): Boolean {
+        val settings = view.settings
+        if (settings.javaScriptEnabled != overrides.javascriptEnabled) {
+            settings.javaScriptEnabled = overrides.javascriptEnabled
+        }
+        val desiredZoom = overrides.pageZoomPercent.coerceIn(75, 200)
+        if (settings.textZoom != desiredZoom) {
+            settings.textZoom = desiredZoom
+        }
+        var uaChanged = false
+        if (settings.userAgentString != desiredUa) {
+            uaChanged = true
+            settings.userAgentString = desiredUa
+        }
+        if (pool.isFeatureSupportedCached(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            runCatching {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(
+                    settings,
+                    FocalDarkReaderEngine.shouldUseNativeAlgorithmicDarkening(
+                        siteThemeMode = overrides.siteThemeMode,
+                        javascriptEnabled = overrides.javascriptEnabled,
+                    ),
+                )
             }
         }
+        return uaChanged
+    }
+
+    override fun setSiteOverrides(overrides: OriginOverrides) {
+        applyOriginOverrides(
+            overrides = overrides,
+            applyLiveDomScripts = true,
+            targetView = webView,
+        )
     }
 
     private fun applyLiveOverridesJs(view: WebView?, pageUrl: String? = null) {
@@ -2145,7 +2302,7 @@ class WebViewSession internal constructor(
             pageDomain.isBlank() ||
             ov.origin.equals(pageDomain, ignoreCase = true)
 
-        val needsDark = matchesOrigin && ov.forceDarkWebSurface && ov.javascriptEnabled
+        val needsDark = matchesOrigin && ov.siteThemeMode == SiteThemeMode.DARK && ov.javascriptEnabled
         val needsFonts = matchesOrigin && ov.overridePublisherFonts
 
         // 1. Dynamic Dark Reader HSL engine (cleanly reversible without page reload)
@@ -2895,13 +3052,36 @@ class WebViewSession internal constructor(
         }.getOrNull()
     }
 
-    override fun restoreNavigationState(state: Bundle): Boolean {
+    override fun restoreNavigationState(state: Bundle): Boolean =
+        restoreNavigationState(state = state, expectedUrl = null)
+
+    override fun restoreNavigationState(state: Bundle, expectedUrl: String?): Boolean {
         if (disposed.get() || state.isEmpty || Looper.myLooper() != Looper.getMainLooper()) return false
         return runCatching {
+            uaRedispatchGuard.reset()
+            val validExpectedUrl = expectedUrl
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !WebViewErrorClassifier.isInternalErrorPageUrl(it) }
+            val preApplied = if (validExpectedUrl != null) {
+                applyPreNavigationOverridesForUrl(validExpectedUrl, targetView = webView)
+            } else {
+                null
+            }
             val restoredList = webView.restoreState(state)
             if (restoredList != null) {
-                val restoredUrl = restoredList.currentItem?.url ?: webView.url.orEmpty()
+                val restoredUrl = restoredList.currentItem?.url?.takeIf { it.isNotBlank() }
+                    ?: webView.url?.takeIf { it.isNotBlank() }
+                    ?: validExpectedUrl.orEmpty()
                 val restoredTitle = restoredList.currentItem?.title ?: webView.title.orEmpty()
+                val restoredOrigin = extractHostDomain(restoredUrl)
+                val finalApplied = if (
+                    restoredOrigin.isNotEmpty() &&
+                    restoredOrigin != preApplied?.overrides?.origin
+                ) {
+                    applyPreNavigationOverridesForUrl(restoredUrl, targetView = webView)
+                } else {
+                    preApplied
+                }
                 if (restoredUrl.isNotBlank() && !WebViewErrorClassifier.isInternalErrorPageUrl(restoredUrl)) {
                     lastCommittedNonErrorUrl = restoredUrl
                     lastRequestedUrl = restoredUrl
@@ -2909,11 +3089,12 @@ class WebViewSession internal constructor(
                     _state.update { prev ->
                         prev.copy(
                             url = restoredUrl,
-                            domain = extractHostDomain(restoredUrl),
+                            domain = restoredOrigin,
                             title = restoredTitle.ifBlank { prev.title },
                             isLoading = true,
                             loadProgress = 8,
                             isHttps = restoredUrl.startsWith("https://", ignoreCase = true),
+                            activeOverrides = finalApplied?.overrides ?: prev.activeOverrides,
                             loadError = null,
                             canGoBack = webView.canGoBack(),
                             canGoForward = webView.canGoForward(),
@@ -3242,5 +3423,49 @@ class WebViewSession internal constructor(
         } else {
             mainHandler.post(block)
         }
+    }
+}
+
+/**
+ * Pure-Kotlin per-navigation loop guard bounding User-Agent re-dispatch in
+ * `WebViewClient.shouldOverrideUrlLoading()` to at most one `GET` main-frame re-dispatch
+ * per navigation chain so mobile<->desktop redirect loops can never ping-pong.
+ */
+internal class UserAgentRedispatchGuard {
+    private var redispatchCountInChain: Int = 0
+    private var lastRedispatchedUrl: String? = null
+    private var lastRedispatchedUa: String? = null
+
+    fun shouldRedispatch(
+        isForMainFrame: Boolean,
+        method: String?,
+        userAgentChanged: Boolean,
+        targetUrl: String,
+        effectiveUserAgent: String,
+    ): Boolean {
+        if (!isForMainFrame) return false
+        if (!method.equals("GET", ignoreCase = true)) return false
+        if (!userAgentChanged) return false
+        if (redispatchCountInChain >= MAX_REDISPATCHES_PER_CHAIN) return false
+        if (
+            lastRedispatchedUrl.equals(targetUrl, ignoreCase = true) &&
+            lastRedispatchedUa == effectiveUserAgent
+        ) {
+            return false
+        }
+        redispatchCountInChain += 1
+        lastRedispatchedUrl = targetUrl
+        lastRedispatchedUa = effectiveUserAgent
+        return true
+    }
+
+    fun reset() {
+        redispatchCountInChain = 0
+        lastRedispatchedUrl = null
+        lastRedispatchedUa = null
+    }
+
+    companion object {
+        const val MAX_REDISPATCHES_PER_CHAIN: Int = 1
     }
 }

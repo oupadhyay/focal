@@ -102,7 +102,7 @@ internal fun FocalOverlaySheetRouter(
     databaseProvider: () -> FocalDatabase,
     overlaySheet: ActiveOverlaySheet,
     isPrivateAperture: Boolean,
-    effectiveIsPrivateSession: Boolean,
+    activeSessionIsPrivate: Boolean,
     activeSpaceId: String,
     selectedTabId: String?,
     activeSession: EngineSession?,
@@ -150,7 +150,7 @@ internal fun FocalOverlaySheetRouter(
     onUpdateBrowserSettings: (FocalBrowserSettings) -> Unit,
     onUpdateAppTheme: (AppChromeTheme) -> Unit,
     onRequestPrivateAperture: (Boolean, () -> Unit) -> Unit,
-    onPersistSiteOverrides: (OriginOverrides) -> Unit,
+    onMutateSiteOverrides: ((OriginOverrides) -> OriginOverrides) -> OriginOverrides?,
     onUpdateReaderPreferences: (ReaderPreferences) -> Unit,
     onDismissAutoReaderForUrl: (String) -> Unit,
     onClearAutoReaderDismissalForUrl: (String) -> Unit,
@@ -621,7 +621,7 @@ internal fun FocalOverlaySheetRouter(
                             domain = activeSessionState?.domain.orEmpty(),
                             fullUrl = rawUrl,
                             favicon = activeSessionState?.favicon,
-                            isPrivateAperture = isPrivateAperture,
+                            isPrivateAperture = isPrivateAperture || activeSessionIsPrivate,
                             canGoBack = activeSessionState?.canGoBack == true,
                             canGoForward = activeSessionState?.canGoForward == true,
                             blockedCountInTab = sessionTelemetry?.blockedTrackersInSession ?: 0L,
@@ -745,15 +745,21 @@ internal fun FocalOverlaySheetRouter(
                                 currentPageExternalApp?.let(onOpenResolvedAppFromUserAction)
                             },
                             onResetHiddenElements = {
-                                onPersistSiteOverrides(
-                                    effectiveOverrides.copy(hiddenCssSelectors = emptyList()),
-                                )
+                                onMutateSiteOverrides { cur ->
+                                    cur.copy(hiddenCssSelectors = emptyList())
+                                }
                             },
                             onUpdateSiteOverrides = { updated ->
                                 if (updated.autoReaderMode && rawUrl.isNotBlank()) {
                                     onClearAutoReaderDismissalForUrl(rawUrl)
                                 }
-                                onPersistSiteOverrides(updated)
+                                onMutateSiteOverrides { updated }
+                            },
+                            onMutateSiteOverrides = { transform ->
+                                val updated = onMutateSiteOverrides(transform)
+                                if (updated?.autoReaderMode == true && rawUrl.isNotBlank()) {
+                                    onClearAutoReaderDismissalForUrl(rawUrl)
+                                }
                             },
                             onUpdateAppTheme = onUpdateAppTheme,
                             onDismiss = {
@@ -999,25 +1005,25 @@ internal fun FocalOverlaySheetRouter(
                             siteDomain = currentOrigin,
                             initialPreferences = effectiveReaderPrefs,
                             autoReaderEnabled = effectiveOverrides.autoReaderMode,
-                            canPersistForDomain = !effectiveIsPrivateSession && currentOrigin.isNotBlank(),
+                            canPersistForDomain = !activeSessionIsPrivate && currentOrigin.isNotBlank(),
                             onPreferencesChanged = { updatedPrefs ->
                                 onUpdateReaderPreferences(updatedPrefs)
-                                if (!effectiveIsPrivateSession) {
-                                    onPersistSiteOverrides(
+                                if (!activeSessionIsPrivate) {
+                                    onMutateSiteOverrides { cur ->
                                         ReaderSitePreferencesResolver.applyToOverrides(
-                                            baseOverrides = effectiveOverrides,
+                                            baseOverrides = cur,
                                             preferences = updatedPrefs,
-                                        ),
-                                    )
+                                        )
+                                    }
                                 }
                             },
                             onToggleAutoReader = { enabled ->
                                 if (enabled && readerPageUrl.isNotBlank()) {
                                     onClearAutoReaderDismissalForUrl(readerPageUrl)
                                 }
-                                onPersistSiteOverrides(
-                                    effectiveOverrides.copy(autoReaderMode = enabled),
-                                )
+                                onMutateSiteOverrides { cur ->
+                                    cur.copy(autoReaderMode = enabled)
+                                }
                             },
                             onCloseReader = {
                                 if (readerPageUrl.isNotBlank()) {
@@ -1289,7 +1295,7 @@ internal fun FocalOverlaySheetRouter(
                         fallbackIntent = promptResolution.launchIntent,
                     ),
                     isPrivateAperture = isPrivateAperture,
-                    canRememberAlways = !isPrivateAperture &&
+                    canRememberAlways = !isPrivateAperture && activeSession?.isPrivate != true &&
                         browserSettings.externalAppLinksMode != ExternalAppLinksMode.ALWAYS,
                     onOpenApp = onConfirmExternalAppPrompt,
                     onStayInBrowser = onStayInBrowserExternalAppPrompt,

@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import app.focal.engine.api.EngineSession
+import app.focal.engine.api.OriginKeyNormalizer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -99,14 +100,8 @@ internal fun jsonArrayToStringList(arr: JSONArray?, limit: Int): List<String> {
     }
 }
 
-internal fun extractHostDomain(url: String): String {
-    if (url.isBlank()) return ""
-    return try {
-        Uri.parse(url).host?.removePrefix("www.").orEmpty()
-    } catch (_: Exception) {
-        ""
-    }
-}
+internal fun extractHostDomain(url: String): String =
+    OriginKeyNormalizer.normalizeFromUrl(url)
 
 internal fun inferAdblockResourceType(request: WebResourceRequest): String {
     if (request.isForMainFrame) return "main_frame"

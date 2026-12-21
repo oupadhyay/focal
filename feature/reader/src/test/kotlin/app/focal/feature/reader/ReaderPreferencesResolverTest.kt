@@ -2,6 +2,7 @@ package app.focal.feature.reader
 
 import app.focal.design.ReaderPaperPalette
 import app.focal.engine.api.OriginOverrides
+import app.focal.engine.api.SiteThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -69,7 +70,7 @@ class ReaderPreferencesResolverTest {
         val base = OriginOverrides(
             origin = "stratechery.com",
             blockAdsAndTrackers = true,
-            forceDarkWebSurface = true,
+            siteThemeMode = SiteThemeMode.DARK,
             pageZoomPercent = 110,
             autoReaderMode = true,
         )
@@ -81,7 +82,7 @@ class ReaderPreferencesResolverTest {
         )
         val updated = ReaderSitePreferencesResolver.applyToOverrides(base, prefs)
         assertEquals("stratechery.com", updated.origin)
-        assertTrue(updated.forceDarkWebSurface)
+        assertEquals(SiteThemeMode.DARK, updated.siteThemeMode)
         assertEquals(110, updated.pageZoomPercent)
         assertTrue(updated.autoReaderMode)
         assertEquals(ReaderPaperPalette.Alabaster.id, updated.readerThemeId)

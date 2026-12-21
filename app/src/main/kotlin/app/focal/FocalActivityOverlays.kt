@@ -44,7 +44,9 @@ import app.focal.design.FocalGlyphs
 import app.focal.design.FocalTheme
 import app.focal.design.consumeClicks
 import app.focal.design.shaders.SmokedGlassBox
+import app.focal.engine.api.OriginKeyNormalizer
 import app.focal.engine.api.OriginOverrides
+import app.focal.engine.api.SiteThemeMode
 import app.focal.feature.reader.UpdateBannerState
 import java.util.Locale
 
@@ -248,9 +250,9 @@ internal fun inferImageMimeType(url: String): String? {
 }
 
 internal fun OriginOverrideEntity.toEngineOverrides(): OriginOverrides = OriginOverrides(
-    origin = origin,
+    origin = OriginKeyNormalizer.normalize(origin),
     blockAdsAndTrackers = blockAdsAndTrackers,
-    forceDarkWebSurface = forceDarkWebSurface,
+    siteThemeMode = SiteThemeMode.fromStorage(siteThemeMode),
     overridePublisherFonts = overridePublisherFonts,
     pageZoomPercent = pageZoomPercent,
     javascriptEnabled = javascriptEnabled,
@@ -264,9 +266,9 @@ internal fun OriginOverrideEntity.toEngineOverrides(): OriginOverrides = OriginO
 )
 
 internal fun OriginOverrides.toEntity(updatedAtEpochMs: Long): OriginOverrideEntity = OriginOverrideEntity(
-    origin = origin,
+    origin = OriginKeyNormalizer.normalize(origin),
     blockAdsAndTrackers = blockAdsAndTrackers,
-    forceDarkWebSurface = forceDarkWebSurface,
+    siteThemeMode = siteThemeMode.name,
     overridePublisherFonts = overridePublisherFonts,
     pageZoomPercent = pageZoomPercent,
     javascriptEnabled = javascriptEnabled,

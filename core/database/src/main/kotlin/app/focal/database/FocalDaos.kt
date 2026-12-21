@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import java.util.UUID
 
 @Dao
@@ -273,18 +274,53 @@ interface TabMetadataDao {
 }
 
 @Dao
-interface OriginOverrideDao {
-    @Query("SELECT * FROM origin_overrides WHERE origin = :origin LIMIT 1")
-    fun observeOverrideForOrigin(origin: String): Flow<OriginOverrideEntity?>
+abstract class OriginOverrideDao {
+    @Query("SELECT * FROM origin_overrides ORDER BY origin ASC")
+    abstract fun observeAllOverrides(): Flow<List<OriginOverrideEntity>>
+
+    @Query("SELECT * FROM origin_overrides ORDER BY origin ASC")
+    abstract suspend fun getAllOverridesOnce(): List<OriginOverrideEntity>
 
     @Query("SELECT * FROM origin_overrides WHERE origin = :origin LIMIT 1")
-    suspend fun getOverrideForOrigin(origin: String): OriginOverrideEntity?
+    protected abstract fun observeOverrideForOriginRaw(origin: String): Flow<OriginOverrideEntity?>
+
+    @Query("SELECT * FROM origin_overrides WHERE origin = :origin LIMIT 1")
+    protected abstract suspend fun getOverrideForOriginRaw(origin: String): OriginOverrideEntity?
 
     @Upsert
-    suspend fun upsertOverride(overrideEntity: OriginOverrideEntity)
+    protected abstract suspend fun upsertOverrideRaw(overrideEntity: OriginOverrideEntity)
 
     @Query("DELETE FROM origin_overrides WHERE origin = :origin")
-    suspend fun deleteOverride(origin: String)
+    protected abstract suspend fun deleteOverrideRaw(origin: String)
+
+    fun observeOverrideForOrigin(origin: String): Flow<OriginOverrideEntity?> {
+        val normalized = normalizeOriginKey(origin)
+        if (normalized.isEmpty()) return flowOf(null)
+        return observeOverrideForOriginRaw(normalized)
+    }
+
+    suspend fun getOverrideForOrigin(origin: String): OriginOverrideEntity? {
+        val normalized = normalizeOriginKey(origin)
+        if (normalized.isEmpty()) return null
+        return getOverrideForOriginRaw(normalized)
+    }
+
+    suspend fun upsertOverride(overrideEntity: OriginOverrideEntity) {
+        val normalized = normalizeOriginKey(overrideEntity.origin)
+        if (normalized.isEmpty()) return
+        val normalizedEntity = if (overrideEntity.origin == normalized) {
+            overrideEntity
+        } else {
+            overrideEntity.copy(origin = normalized)
+        }
+        upsertOverrideRaw(normalizedEntity)
+    }
+
+    suspend fun deleteOverride(origin: String) {
+        val normalized = normalizeOriginKey(origin)
+        if (normalized.isEmpty()) return
+        deleteOverrideRaw(normalized)
+    }
 }
 
 @Dao

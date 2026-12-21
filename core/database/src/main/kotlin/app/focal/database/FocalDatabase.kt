@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         HistoryEntryEntity::class,
         DownloadRecordEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class FocalDatabase : RoomDatabase() {
@@ -158,6 +158,145 @@ abstract class FocalDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * SQLite 3.28-safe (`minSdk = 29`, no `ALTER TABLE DROP COLUMN`) table-rebuild migration
+         * upgrading `origin_overrides` from `forceDarkWebSurface` (`INTEGER`) to tri-state
+         * `siteThemeMode` (`TEXT NOT NULL DEFAULT 'AUTO'`) while normalizing legacy mixed-case /
+         * `www.` origin keys and merging duplicate rows deterministically.
+         */
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val startedTransaction = !db.inTransaction()
+                if (startedTransaction) {
+                    db.beginTransaction()
+                }
+                try {
+                    val legacyRows = mutableListOf<LegacyV6OriginOverrideRow>()
+                    db.query(
+                        """
+                        SELECT
+                            origin,
+                            blockAdsAndTrackers,
+                            forceDarkWebSurface,
+                            overridePublisherFonts,
+                            pageZoomPercent,
+                            javascriptEnabled,
+                            desktopSite,
+                            autoReaderMode,
+                            readerThemeId,
+                            readerUseSerif,
+                            readerFontSizeSp,
+                            readerLineHeight,
+                            updatedAtEpochMs,
+                            hiddenCssSelectorsJson
+                        FROM origin_overrides
+                        """.trimIndent(),
+                    ).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            legacyRows += LegacyV6OriginOverrideRow(
+                                rawOrigin = cursor.getString(0),
+                                blockAdsAndTrackers = cursor.getInt(1),
+                                forceDarkWebSurface = cursor.getInt(2),
+                                overridePublisherFonts = cursor.getInt(3),
+                                pageZoomPercent = cursor.getInt(4),
+                                javascriptEnabled = cursor.getInt(5),
+                                desktopSite = cursor.getInt(6),
+                                autoReaderMode = cursor.getInt(7),
+                                readerThemeId = if (cursor.isNull(8)) null else cursor.getString(8),
+                                readerUseSerif = if (cursor.isNull(9)) null else cursor.getInt(9),
+                                readerFontSizeSp = if (cursor.isNull(10)) null else cursor.getInt(10),
+                                readerLineHeight = if (cursor.isNull(11)) null else cursor.getFloat(11),
+                                updatedAtEpochMs = cursor.getLong(12),
+                                hiddenCssSelectorsJson = if (cursor.isNull(13)) null else cursor.getString(13),
+                            )
+                        }
+                    }
+
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `origin_overrides_new` (
+                            `origin` TEXT NOT NULL,
+                            `blockAdsAndTrackers` INTEGER NOT NULL,
+                            `siteThemeMode` TEXT NOT NULL DEFAULT 'AUTO',
+                            `overridePublisherFonts` INTEGER NOT NULL,
+                            `pageZoomPercent` INTEGER NOT NULL,
+                            `javascriptEnabled` INTEGER NOT NULL,
+                            `desktopSite` INTEGER NOT NULL,
+                            `autoReaderMode` INTEGER NOT NULL DEFAULT 0,
+                            `readerThemeId` TEXT,
+                            `readerUseSerif` INTEGER,
+                            `readerFontSizeSp` INTEGER,
+                            `readerLineHeight` REAL,
+                            `updatedAtEpochMs` INTEGER NOT NULL,
+                            `hiddenCssSelectorsJson` TEXT,
+                            PRIMARY KEY(`origin`)
+                        )
+                        """.trimIndent(),
+                    )
+
+                    val migratedRows = mergeLegacyV6OriginOverrideRows(legacyRows)
+                    for (row in migratedRows) {
+                        db.execSQL(
+                            """
+                            INSERT INTO `origin_overrides_new` (
+                                `origin`,
+                                `blockAdsAndTrackers`,
+                                `siteThemeMode`,
+                                `overridePublisherFonts`,
+                                `pageZoomPercent`,
+                                `javascriptEnabled`,
+                                `desktopSite`,
+                                `autoReaderMode`,
+                                `readerThemeId`,
+                                `readerUseSerif`,
+                                `readerFontSizeSp`,
+                                `readerLineHeight`,
+                                `updatedAtEpochMs`,
+                                `hiddenCssSelectorsJson`
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """.trimIndent(),
+                            arrayOf<Any?>(
+                                row.origin,
+                                row.blockAdsAndTrackers,
+                                row.siteThemeMode,
+                                row.overridePublisherFonts,
+                                row.pageZoomPercent,
+                                row.javascriptEnabled,
+                                row.desktopSite,
+                                row.autoReaderMode,
+                                row.readerThemeId,
+                                row.readerUseSerif,
+                                row.readerFontSizeSp,
+                                row.readerLineHeight,
+                                row.updatedAtEpochMs,
+                                row.hiddenCssSelectorsJson,
+                            ),
+                        )
+                    }
+
+                    db.execSQL("DROP TABLE `origin_overrides`")
+                    db.execSQL("ALTER TABLE `origin_overrides_new` RENAME TO `origin_overrides`")
+
+                    if (startedTransaction) {
+                        db.setTransactionSuccessful()
+                    }
+                } finally {
+                    if (startedTransaction) {
+                        db.endTransaction()
+                    }
+                }
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+        )
+
         @Volatile
         private var instance: FocalDatabase? = null
 
@@ -168,18 +307,86 @@ abstract class FocalDatabase : RoomDatabase() {
                     FocalDatabase::class.java,
                     DB_NAME,
                 )
-                    .addMigrations(
-                        MIGRATION_1_2,
-                        MIGRATION_2_3,
-                        MIGRATION_3_4,
-                        MIGRATION_4_5,
-                        MIGRATION_5_6,
-                    )
+                    .addMigrations(*ALL_MIGRATIONS)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }
             }
         }
+    }
+}
+
+internal data class LegacyV6OriginOverrideRow(
+    val rawOrigin: String,
+    val blockAdsAndTrackers: Int,
+    val forceDarkWebSurface: Int,
+    val overridePublisherFonts: Int,
+    val pageZoomPercent: Int,
+    val javascriptEnabled: Int,
+    val desktopSite: Int,
+    val autoReaderMode: Int,
+    val readerThemeId: String?,
+    val readerUseSerif: Int?,
+    val readerFontSizeSp: Int?,
+    val readerLineHeight: Float?,
+    val updatedAtEpochMs: Long,
+    val hiddenCssSelectorsJson: String?,
+)
+
+internal data class MigratedV7OriginOverrideRow(
+    val origin: String,
+    val blockAdsAndTrackers: Int,
+    val siteThemeMode: String,
+    val overridePublisherFonts: Int,
+    val pageZoomPercent: Int,
+    val javascriptEnabled: Int,
+    val desktopSite: Int,
+    val autoReaderMode: Int,
+    val readerThemeId: String?,
+    val readerUseSerif: Int?,
+    val readerFontSizeSp: Int?,
+    val readerLineHeight: Float?,
+    val updatedAtEpochMs: Long,
+    val hiddenCssSelectorsJson: String?,
+)
+
+internal fun mergeLegacyV6OriginOverrideRows(
+    rows: List<LegacyV6OriginOverrideRow>,
+): List<MigratedV7OriginOverrideRow> {
+    val grouped = LinkedHashMap<String, MutableList<LegacyV6OriginOverrideRow>>()
+    for (row in rows) {
+        val normalized = normalizeOriginKey(row.rawOrigin)
+        if (normalized.isEmpty()) continue
+        grouped.getOrPut(normalized) { mutableListOf() }.add(row)
+    }
+
+    val comparator = compareByDescending<LegacyV6OriginOverrideRow> { it.updatedAtEpochMs }
+        .thenByDescending { it.rawOrigin == normalizeOriginKey(it.rawOrigin) }
+        .thenBy { it.rawOrigin }
+
+    return grouped.map { (normalizedOrigin, groupRows) ->
+        val sorted = groupRows.sortedWith(comparator)
+        val winner = sorted[0]
+        val mergedSelectors = LinkedHashSet<String>()
+        for (row in sorted) {
+            mergedSelectors.addAll(OriginHiddenSelectorsCodec.decode(row.hiddenCssSelectorsJson))
+        }
+        MigratedV7OriginOverrideRow(
+            origin = normalizedOrigin,
+            blockAdsAndTrackers = if (winner.blockAdsAndTrackers != 0) 1 else 0,
+            siteThemeMode = if (winner.forceDarkWebSurface != 0) "DARK" else "AUTO",
+            overridePublisherFonts = if (winner.overridePublisherFonts != 0) 1 else 0,
+            pageZoomPercent = winner.pageZoomPercent,
+            javascriptEnabled = if (winner.javascriptEnabled != 0) 1 else 0,
+            desktopSite = if (winner.desktopSite != 0) 1 else 0,
+            autoReaderMode = if (winner.autoReaderMode != 0) 1 else 0,
+            readerThemeId = winner.readerThemeId,
+            readerUseSerif = winner.readerUseSerif?.let { if (it != 0) 1 else 0 },
+            readerFontSizeSp = winner.readerFontSizeSp,
+            readerLineHeight = winner.readerLineHeight,
+            updatedAtEpochMs = winner.updatedAtEpochMs,
+            hiddenCssSelectorsJson = OriginHiddenSelectorsCodec.encode(mergedSelectors.toList()),
+        )
     }
 }
 

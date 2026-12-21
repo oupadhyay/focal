@@ -5,11 +5,28 @@ import android.net.Uri
 import android.os.Bundle
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.net.URI
+import java.util.Locale
+
+enum class SiteThemeMode {
+    AUTO,
+    LIGHT,
+    DARK,
+    ;
+
+    companion object {
+        fun fromStorage(raw: String?): SiteThemeMode = when (raw?.trim()?.uppercase(Locale.ROOT)) {
+            "LIGHT" -> LIGHT
+            "DARK" -> DARK
+            else -> AUTO
+        }
+    }
+}
 
 data class OriginOverrides(
     val origin: String,
     val blockAdsAndTrackers: Boolean = true,
-    val forceDarkWebSurface: Boolean = false,
+    val siteThemeMode: SiteThemeMode = SiteThemeMode.AUTO,
     val overridePublisherFonts: Boolean = false,
     val pageZoomPercent: Int = 100,
     val javascriptEnabled: Boolean = true,
@@ -21,6 +38,151 @@ data class OriginOverrides(
     val readerLineHeight: Float? = null,
     val hiddenCssSelectors: List<String> = emptyList(),
 )
+
+/**
+ * Pure-JVM canonical origin key normalizer shared across engine, UI, and repository layers.
+ */
+object OriginKeyNormalizer {
+    private const val HTTP_PREFIX = "http://"
+    private const val HTTPS_PREFIX = "https://"
+
+    fun normalize(raw: String?): String =
+        raw.orEmpty().trim().lowercase(Locale.ROOT).removePrefix("www.")
+
+    fun normalizeFromUrl(url: String?): String {
+        val trimmed = url?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        val prefixLen = when {
+            trimmed.startsWith(HTTPS_PREFIX, ignoreCase = true) -> HTTPS_PREFIX.length
+            trimmed.startsWith(HTTP_PREFIX, ignoreCase = true) -> HTTP_PREFIX.length
+            else -> return ""
+        }
+        if (trimmed.length <= prefixLen) return ""
+
+        val uriHost = try {
+            val parsed = URI(trimmed)
+            if (parsed.port > 65535) return ""
+            val host = parsed.host?.takeIf { it.isNotBlank() }
+            if (host != null && host.startsWith('[') && !isValidBracketedIpv6Host(host)) {
+                return ""
+            }
+            host
+        } catch (_: Exception) {
+            null
+        }
+        val rawHost = uriHost ?: extractAuthorityHostFallback(trimmed.substring(prefixLen)) ?: return ""
+        return normalize(rawHost)
+    }
+
+    private fun extractAuthorityHostFallback(afterScheme: String): String? {
+        val authorityEnd = findAuthorityEnd(afterScheme)
+        val authority = afterScheme.substring(0, authorityEnd)
+        if (authority.isEmpty()) return null
+        val atIdx = authority.lastIndexOf('@')
+        val hostPort = if (atIdx >= 0) authority.substring(atIdx + 1) else authority
+        if (hostPort.isEmpty()) return null
+
+        for (ch in hostPort) {
+            if (ch <= ' ' || ch == '\u007F' || ch.isWhitespace() || Character.isSpaceChar(ch)) return null
+        }
+
+        val (rawHost, rawPort) = splitHostAndPort(hostPort) ?: return null
+        if (rawHost.isEmpty()) return null
+        if (rawPort != null && !isValidOptionalPort(rawPort)) return null
+
+        if (rawHost.startsWith('[')) {
+            if (!isValidBracketedIpv6Host(rawHost)) return null
+        } else {
+            for (ch in rawHost) {
+                if (!isValidRegularHostChar(ch)) return null
+            }
+        }
+        return rawHost
+    }
+
+    private fun isValidBracketedIpv6Host(host: String): Boolean =
+        host.startsWith('[') &&
+            host.endsWith(']') &&
+            host.length > 2 &&
+            isValidIpv6Literal(host.substring(1, host.length - 1))
+
+    private fun isValidIpv6Literal(inner: String): Boolean {
+        if (inner.isEmpty() || !inner.contains(':')) return false
+        val pctIdx = inner.indexOf('%')
+        val addrPart = if (pctIdx >= 0) inner.substring(0, pctIdx) else inner
+        val zonePart = if (pctIdx >= 0) inner.substring(pctIdx) else null
+        if (addrPart.isEmpty() || !addrPart.contains(':')) return false
+        for (ch in addrPart) {
+            val ok = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' || ch == ':' || ch == '.'
+            if (!ok) return false
+        }
+        if (zonePart != null) {
+            if (!zonePart.startsWith("%25") || zonePart.length <= 3) return false
+            for (i in 3 until zonePart.length) {
+                val ch = zonePart[i]
+                val ok = ch in '0'..'9' || ch in 'a'..'z' || ch in 'A'..'Z' ||
+                    ch == '-' || ch == '.' || ch == '_' || ch == '~'
+                if (!ok) return false
+            }
+        }
+        return true
+    }
+
+    private fun isValidRegularHostChar(ch: Char): Boolean =
+        ch in 'a'..'z' ||
+            ch in 'A'..'Z' ||
+            ch in '0'..'9' ||
+            ch == '-' ||
+            ch == '.' ||
+            ch == '_' ||
+            (ch.code >= 0x80 && !ch.isWhitespace() && !Character.isSpaceChar(ch) && !ch.isISOControl())
+
+    private fun findAuthorityEnd(afterScheme: String): Int {
+        for (i in afterScheme.indices) {
+            when (afterScheme[i]) {
+                '/', '?', '#', '\\' -> return i
+            }
+        }
+        return afterScheme.length
+    }
+
+    private fun splitHostAndPort(hostPort: String): Pair<String, String?>? {
+        if (hostPort.startsWith('[')) {
+            val closeIdx = hostPort.indexOf(']')
+            if (closeIdx <= 1) return null
+            val host = hostPort.substring(0, closeIdx + 1)
+            val rest = hostPort.substring(closeIdx + 1)
+            return when {
+                rest.isEmpty() -> host to null
+                rest.startsWith(':') -> host to rest.substring(1)
+                else -> null
+            }
+        }
+        val colonIdx = hostPort.indexOf(':')
+        if (colonIdx < 0) return hostPort to null
+        if (hostPort.indexOf(':', colonIdx + 1) >= 0) return null
+        return hostPort.substring(0, colonIdx) to hostPort.substring(colonIdx + 1)
+    }
+
+    private fun isValidOptionalPort(port: String): Boolean {
+        if (port.isEmpty()) return true
+        for (ch in port) {
+            if (ch !in '0'..'9') return false
+        }
+        val stripped = port.trimStart('0').ifEmpty { "0" }
+        if (stripped.length > 5) return false
+        val value = stripped.toIntOrNull() ?: return false
+        return value in 0..65535
+    }
+}
+
+/**
+ * Synchronous, non-blocking, thread-safe lookup of persisted (or ephemeral Private Aperture)
+ * per-origin overrides, used by browser engines before navigation without coupling to Room.
+ */
+fun interface OriginOverrideLookup {
+    fun getOverridesForOrigin(rawOrigin: String): OriginOverrides?
+}
 
 data class ReadableDocument(
     val url: String,
@@ -351,6 +513,8 @@ interface EngineSession {
     fun setForegroundActive(active: Boolean) {}
     fun saveNavigationState(): Bundle? = null
     fun restoreNavigationState(state: Bundle): Boolean = false
+    fun restoreNavigationState(state: Bundle, expectedUrl: String?): Boolean =
+        restoreNavigationState(state)
     fun trimMemory() {}
 
     fun dispose()

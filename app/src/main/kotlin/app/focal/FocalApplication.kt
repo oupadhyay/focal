@@ -16,6 +16,7 @@ import app.focal.database.FocalDatabase
 import app.focal.database.FocalDatabaseDefaults
 import app.focal.design.FocalSettingsStore
 import app.focal.engine.api.BrowserEngine
+import app.focal.engine.api.OriginOverrideLookup
 import app.focal.engine.webview.WebViewBrowserEngine
 import app.focal.feature.tabs.AutoArchiveTabsWorker
 import app.focal.sync.SyncRelaySessionManager
@@ -95,10 +96,44 @@ class FocalApplication : Application(), Configuration.Provider {
         FocalDatabase.getInstance(this)
     }
 
+    private val privateOriginOverrideStoreLazy = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        PrivateOriginOverrideStore()
+    }
+    val privateOriginOverrideStore: PrivateOriginOverrideStore
+        get() = privateOriginOverrideStoreLazy.value
+
+    private val originOverrideRepositoryLazy = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        OriginOverrideRepository(
+            dao = database.originOverrideDao(),
+            scope = applicationScope,
+        )
+    }
+    val originOverrideRepository: OriginOverrideRepository
+        get() = originOverrideRepositoryLazy.value
+
     val browserEngine: BrowserEngine by lazy(LazyThreadSafetyMode.PUBLICATION) {
         WebViewBrowserEngine(
             context = this,
             adblockController = adblockController,
+            regularOriginOverrideLookup = OriginOverrideLookup { rawOrigin ->
+                if (originOverrideRepositoryLazy.isInitialized()) {
+                    originOverrideRepositoryLazy.value.getOverridesForOrigin(rawOrigin)
+                } else {
+                    null
+                }
+            },
+            privateOriginOverrideLookup = OriginOverrideLookup { rawOrigin ->
+                if (privateOriginOverrideStoreLazy.isInitialized()) {
+                    privateOriginOverrideStoreLazy.value.getOverridesForOrigin(rawOrigin)
+                } else {
+                    null
+                }
+            },
+            onClearEphemeralData = {
+                if (privateOriginOverrideStoreLazy.isInitialized()) {
+                    privateOriginOverrideStoreLazy.value.clear()
+                }
+            },
         )
     }
 
@@ -161,6 +196,7 @@ class FocalApplication : Application(), Configuration.Provider {
         if (!interactiveServicesStarted.compareAndSet(false, true)) return
 
         browserEngine.warmup()
+        originOverrideRepository.startHydration()
         applicationScope.launch(Dispatchers.IO) {
             launch {
                 if (!immediateAdblock) {

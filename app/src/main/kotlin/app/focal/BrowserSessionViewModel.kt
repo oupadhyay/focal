@@ -26,6 +26,7 @@ import app.focal.design.TabThumbnailDiskCache
 import app.focal.engine.api.BrowserEngine
 import app.focal.engine.api.EngineSession
 import app.focal.engine.api.EngineSessionEvent
+import app.focal.engine.api.OriginKeyNormalizer
 import app.focal.engine.api.PageLoadErrorKind
 import app.focal.engine.api.ReadableDocument
 import app.focal.feature.media.FocalMediaBridge
@@ -59,6 +60,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -131,6 +133,8 @@ class BrowserSessionViewModel private constructor(
     private val maxLiveWebViewSessionsProvider: () -> Int = { DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS },
     private val onHasPrivateTabsChanged: (Boolean) -> Unit = {},
     private val hasOtherForegroundHost: () -> Boolean = { false },
+    private val originOverrideRepositoryProvider: () -> OriginOverrideRepository? = { null },
+    private val initialOverrideHydrationTimeoutMs: Long = OriginOverrideRepository.DEFAULT_HYDRATION_TIMEOUT_MS,
 ) : ViewModel() {
 
     constructor(
@@ -144,6 +148,8 @@ class BrowserSessionViewModel private constructor(
         maxLiveWebViewSessions: Int = DEFAULT_MAX_LIVE_WEBVIEW_SESSIONS,
         onHasPrivateTabsChanged: (Boolean) -> Unit = {},
         hasOtherForegroundHost: () -> Boolean = { false },
+        originOverrideRepository: OriginOverrideRepository? = null,
+        initialOverrideHydrationTimeoutMs: Long = OriginOverrideRepository.DEFAULT_HYDRATION_TIMEOUT_MS,
     ) : this(
         browserEngineProvider = { browserEngine },
         databaseProvider = { database },
@@ -157,6 +163,8 @@ class BrowserSessionViewModel private constructor(
         maxLiveWebViewSessionsProvider = { maxLiveWebViewSessions },
         onHasPrivateTabsChanged = onHasPrivateTabsChanged,
         hasOtherForegroundHost = hasOtherForegroundHost,
+        originOverrideRepositoryProvider = { originOverrideRepository },
+        initialOverrideHydrationTimeoutMs = initialOverrideHydrationTimeoutMs,
     )
 
     private val browserEngine: BrowserEngine
@@ -204,6 +212,7 @@ class BrowserSessionViewModel private constructor(
     // Network auto-reload & renderer crash recovery state
     private val autoReloadPolicy = NetworkAutoReloadPolicy()
     private val autoReloadJobs = ConcurrentHashMap<String, Job>()
+    private val pendingHydratedLoadJobs = ConcurrentHashMap<String, Job>()
     private val lastRendererCrashAtMs = ConcurrentHashMap<String, Long>()
     private val fallbackNetworkSnapshot = MutableStateFlow(NetworkSnapshot())
     val networkSnapshot: StateFlow<NetworkSnapshot>
@@ -922,6 +931,7 @@ class BrowserSessionViewModel private constructor(
                 removeHibernatedState(tabId)
             }
             autoReloadJobs.remove(tabId)?.cancel()
+            pendingHydratedLoadJobs.remove(tabId)?.cancel()
             sessionJobs.remove(tabId)?.cancel()
             FocalMediaBridge.clearIfOwnedBy(tabId)
             disposeSessionDeferred(session)
@@ -1422,27 +1432,91 @@ class BrowserSessionViewModel private constructor(
                     if (isBurstSchemeUpgrade) {
                         autoReloadJobs.remove(recentTabId)?.cancel()
                         autoReloadPolicy.onLoadSucceeded(recentTabId)
-                        recentSession.loadUrl(trimmedUrl)
+                        pendingHydratedLoadJobs.remove(recentTabId)?.cancel()
                         lastExternalOpenUrl = trimmedUrl
                         lastExternalOpenAtMs = nowMono
+                        val repo = originOverrideRepositoryProvider()
+                        if (repo == null || repo.isHydrated) {
+                            recentSession.loadUrl(trimmedUrl)
+                        } else {
+                            scheduleHydratedLoad(
+                                tabId = recentTabId,
+                                session = recentSession,
+                                targetUrl = trimmedUrl,
+                                repo = repo,
+                                allowOverwriteLiveUrl = true,
+                            )
+                        }
                     }
                     return
                 }
             }
         }
 
-        openUrlInTab(
+        val repo = originOverrideRepositoryProvider()
+        val deferLoadUntilHydrated = repo != null && !repo.isHydrated
+        val createdTabId = openUrlInTabInternal(
             url = trimmedUrl,
             privateMode = false,
             openInBackground = false,
             forceNewTab = true,
             skipOutgoingPreviewCapture = true,
+            deferInitialLoad = deferLoadUntilHydrated,
         )
-        val createdTabId = _selectedTabId.value
         if (createdTabId != null) {
             lastExternalOpenTabId = createdTabId
             lastExternalOpenUrl = trimmedUrl
             lastExternalOpenAtMs = nowMono
+            if (deferLoadUntilHydrated) {
+                getSession(createdTabId)?.let { createdSession ->
+                    scheduleHydratedLoad(
+                        tabId = createdTabId,
+                        session = createdSession,
+                        targetUrl = trimmedUrl,
+                        repo = repo!!,
+                        allowOverwriteLiveUrl = false,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun scheduleHydratedLoad(
+        tabId: String,
+        session: EngineSession,
+        targetUrl: String,
+        repo: OriginOverrideRepository,
+        allowOverwriteLiveUrl: Boolean,
+    ) {
+        pendingHydratedLoadJobs.remove(tabId)?.cancel()
+        val job = viewModelScope.launch {
+            val hydrated = repo.awaitInitialHydration(timeoutMs = initialOverrideHydrationTimeoutMs)
+            if (closedTabIdSet.contains(tabId) || getSession(tabId) !== session) {
+                return@launch
+            }
+            val liveUrl = session.state.value.url
+            if (!allowOverwriteLiveUrl && liveUrl.isNotBlank() && !liveUrl.equals("about:blank", ignoreCase = true)) {
+                return@launch
+            }
+            session.loadUrl(targetUrl)
+
+            if (!hydrated) {
+                val lateHydrated = repo.awaitInitialHydration(timeoutMs = LATE_HYDRATION_FOLLOWUP_TIMEOUT_MS)
+                if (!lateHydrated || closedTabIdSet.contains(tabId) || getSession(tabId) !== session) {
+                    return@launch
+                }
+                val currentUrl = session.state.value.url
+                    .takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+                    ?: targetUrl
+                val currentOrigin = OriginKeyNormalizer.normalizeFromUrl(currentUrl)
+                if (currentOrigin.isNotEmpty()) {
+                    repo.getOverridesForOrigin(currentOrigin)?.let(session::setSiteOverrides)
+                }
+            }
+        }
+        pendingHydratedLoadJobs[tabId] = job
+        job.invokeOnCompletion {
+            pendingHydratedLoadJobs.remove(tabId, job)
         }
     }
 
@@ -1469,11 +1543,29 @@ class BrowserSessionViewModel private constructor(
         forceNewTab: Boolean = _pendingNewTabInSearch.value,
         skipOutgoingPreviewCapture: Boolean = false,
     ) {
+        openUrlInTabInternal(
+            url = url,
+            privateMode = privateMode,
+            openInBackground = openInBackground,
+            forceNewTab = forceNewTab,
+            skipOutgoingPreviewCapture = skipOutgoingPreviewCapture,
+            deferInitialLoad = false,
+        )
+    }
+
+    private fun openUrlInTabInternal(
+        url: String,
+        privateMode: Boolean,
+        openInBackground: Boolean,
+        forceNewTab: Boolean,
+        skipOutgoingPreviewCapture: Boolean,
+        deferInitialLoad: Boolean,
+    ): String? {
         _pendingNewTabInSearch.value = false
         val trimmedUrl = url.trim()
         if (trimmedUrl.startsWith("focal-pair://", ignoreCase = true)) {
             stageIncomingPairingUri(trimmedUrl)
-            return
+            return null
         }
 
         val now = System.currentTimeMillis()
@@ -1507,6 +1599,7 @@ class BrowserSessionViewModel private constructor(
 
         autoReloadJobs.remove(tabId)?.cancel()
         autoReloadPolicy.onLoadSucceeded(tabId)
+        pendingHydratedLoadJobs.remove(tabId)?.cancel()
 
         val session = getOrCreateRegisteredSession(
             tabId = tabId,
@@ -1523,12 +1616,16 @@ class BrowserSessionViewModel private constructor(
             FocalMediaBridge.onSelectedTabChanged(tabId)
             // Promote renderer priority to IMPORTANT before initiating navigation for faster first paint
             syncForegroundSession(tabId)
-            session.loadUrl(trimmedUrl)
+            if (!deferInitialLoad) {
+                session.loadUrl(trimmedUrl)
+            }
             hibernateExcessBackgroundSessions(keepTabId = tabId)
             refreshActiveAutoReloadUiState()
         } else {
             session.setForegroundActive(false)
-            session.loadUrl(trimmedUrl)
+            if (!deferInitialLoad) {
+                session.loadUrl(trimmedUrl)
+            }
             hibernateExcessBackgroundSessions(keepTabId = _selectedTabId.value)
         }
 
@@ -1561,6 +1658,7 @@ class BrowserSessionViewModel private constructor(
                 }
             }
         }
+        return tabId
     }
 
     fun selectTab(
@@ -1626,7 +1724,8 @@ class BrowserSessionViewModel private constructor(
             )
             if (!alreadyLive) {
                 val savedBundle = removeHibernatedState(tabId)
-                val restored = savedBundle != null && session.restoreNavigationState(savedBundle)
+                val restored = savedBundle != null &&
+                    session.restoreNavigationState(savedBundle, expectedUrl = privateMeta.url)
                 if (!restored && (session.state.value.url.isBlank() || session.state.value.url == "about:blank")) {
                     session.loadUrl(privateMeta.url)
                 }
@@ -1668,7 +1767,8 @@ class BrowserSessionViewModel private constructor(
             )
             if (!alreadyLive) {
                 val savedBundle = removeHibernatedState(meta.id)
-                val restored = savedBundle != null && session.restoreNavigationState(savedBundle)
+                val restored = savedBundle != null &&
+                    session.restoreNavigationState(savedBundle, expectedUrl = meta.url)
                 if (!restored) {
                     session.loadUrl(meta.url)
                 }
@@ -1801,6 +1901,7 @@ class BrowserSessionViewModel private constructor(
         }
         autoReloadJobs.remove(tabId)?.cancel()
         autoReloadPolicy.onTabClosed(tabId)
+        pendingHydratedLoadJobs.remove(tabId)?.cancel()
         lastRendererCrashAtMs.remove(tabId)
         sessionJobs.remove(tabId)?.cancel()
         tabSpaceIds.remove(tabId)
@@ -1908,7 +2009,9 @@ class BrowserSessionViewModel private constructor(
             initialBlockedTrackersCount = restoredMeta.blockedTrackersCount,
         )
         val restoredHistory = record.savedNavigationState?.let { savedBundle ->
-            runCatching { session.restoreNavigationState(savedBundle) }.getOrDefault(false)
+            runCatching {
+                session.restoreNavigationState(savedBundle, expectedUrl = restoredMeta.url)
+            }.getOrDefault(false)
         } ?: false
         if (!restoredHistory) {
             session.loadUrl(restoredMeta.url)
@@ -2105,6 +2208,7 @@ class BrowserSessionViewModel private constructor(
         for (id in allPrivateIds) {
             autoReloadJobs.remove(id)?.cancel()
             autoReloadPolicy.onTabClosed(id)
+            pendingHydratedLoadJobs.remove(id)?.cancel()
             lastRendererCrashAtMs.remove(id)
             sessionJobs.remove(id)?.cancel()
             tabSpaceIds.remove(id)
@@ -2213,6 +2317,7 @@ class BrowserSessionViewModel private constructor(
         val isPrivate = deadSession.isPrivate
         autoReloadJobs.remove(tabId)?.cancel()
         autoReloadPolicy.onTabClosed(tabId)
+        pendingHydratedLoadJobs.remove(tabId)?.cancel()
         sessionJobs.remove(tabId)?.cancel()
         FocalMediaBridge.clearIfOwnedBy(tabId)
         val removed = synchronized(sessionLock) {
@@ -2470,7 +2575,7 @@ class BrowserSessionViewModel private constructor(
         if (trimmed.isBlank()) return ""
         return runCatching {
             val uri = Uri.parse(trimmed)
-            val host = uri.host?.lowercase()?.removePrefix("www.").orEmpty()
+            val host = OriginKeyNormalizer.normalize(uri.host)
             val path = uri.encodedPath.orEmpty().trimEnd('/')
             val query = uri.encodedQuery?.let { "?$it" }.orEmpty()
             if (host.isNotBlank()) "$host$path$query" else trimmed.trimEnd('/')
@@ -2480,15 +2585,16 @@ class BrowserSessionViewModel private constructor(
     private fun isGenericDomainTitle(candidate: String, domain: String, url: String): Boolean {
         val clean = candidate.trim()
         if (clean.isBlank()) return true
-        val normDomain = domain.trim().removePrefix("www.")
+        val normDomain = OriginKeyNormalizer.normalize(domain)
         val stripped = clean
+            .lowercase(Locale.ROOT)
             .removePrefix("https://")
             .removePrefix("http://")
             .removePrefix("www.")
             .trimEnd('/')
         return clean.equals(domain, ignoreCase = true) ||
             clean.equals(url, ignoreCase = true) ||
-            (normDomain.isNotBlank() && stripped.equals(normDomain, ignoreCase = true))
+            (normDomain.isNotBlank() && stripped == normDomain)
     }
 
     private fun resolvePreservedTitle(
@@ -2581,17 +2687,18 @@ class BrowserSessionViewModel private constructor(
         }
     }
 
-    private fun extractCleanDomain(url: String): String {
-        return runCatching {
-            Uri.parse(url).host?.removePrefix("www.").orEmpty()
-        }.getOrDefault("")
-    }
+    private fun extractCleanDomain(url: String): String =
+        OriginKeyNormalizer.normalizeFromUrl(url)
 
     override fun onCleared() {
         if (connectivityObserverLazy.isInitialized()) {
             connectivityObserver?.stopObserving()
         }
         cancelAllAutoReloadJobs()
+        for ((_, job) in pendingHydratedLoadJobs) {
+            job.cancel()
+        }
+        pendingHydratedLoadJobs.clear()
         lastClosedTabDismissJob?.cancel()
         lastClosedTabExpiresAtMs = 0L
         _lastClosedTab.value = null
@@ -2654,6 +2761,7 @@ class BrowserSessionViewModel private constructor(
         private const val MAX_HIBERNATED_STATES = 10
         private const val UNDO_CLOSE_TAB_TIMEOUT_MS = 4_500L
         internal const val EXTERNAL_INTENT_DEDUP_WINDOW_MS = 2_000L
+        private const val LATE_HYDRATION_FOLLOWUP_TIMEOUT_MS = 5_000L
         private const val RENDERER_CRASH_LOOP_WINDOW_MS = 60_000L
         const val PAGE_LOADED_PREVIEW_THROTTLE_MS = 15_000L
         // Numeric equivalents of legacy pre-API 34 trim constants so API 29–33 devices still
@@ -2731,6 +2839,7 @@ class BrowserSessionViewModel private constructor(
                         maxLiveWebViewSessionsProvider = { resolveDeviceMaxLiveWebViewSessions(app) },
                         onHasPrivateTabsChanged = app::setHasPrivateTabs,
                         hasOtherForegroundHost = { app.hasForegroundCustomTab },
+                        originOverrideRepositoryProvider = { app.originOverrideRepository },
                     ) as T
                 }
             }

@@ -54,6 +54,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import app.focal.design.ExternalAppLinksMode
 import app.focal.design.FocalAppearanceStore
 import app.focal.design.FocalBrowserSettings
@@ -63,10 +64,12 @@ import app.focal.design.FocalTheme
 import app.focal.engine.api.BrowserEngine
 import app.focal.engine.api.EngineSession
 import app.focal.engine.api.ExternalAppNavigationRequest
+import app.focal.engine.api.OriginKeyNormalizer
 import app.focal.engine.webview.WebEngineSurface
 import app.focal.feature.browser.NetworkErrorRecoveryUi
 import app.focal.feature.browser.PageLoadErrorRecoveryCanvas
-import java.net.URI
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * Holds a single ephemeral (non-Room) regular [EngineSession] for [FocalCustomTabActivity] so
@@ -74,17 +77,46 @@ import java.net.URI
  */
 internal open class FocalCustomTabViewModel(
     private val browserEngine: BrowserEngine,
+    private val originOverrideRepository: OriginOverrideRepository? = null,
+    private val initialHydrationTimeoutMs: Long = OriginOverrideRepository.DEFAULT_HYDRATION_TIMEOUT_MS,
 ) : ViewModel() {
 
     var session: EngineSession? = null
         private set
 
+    private var pendingInitialLoadJob: Job? = null
+
     fun ensureSession(initialUrl: String, settings: FocalBrowserSettings): EngineSession {
         session?.let { return it }
         val created = browserEngine.createSession(isPrivate = false, spaceId = null)
         applySettings(created, settings)
-        created.loadUrl(initialUrl)
         session = created
+        val repo = originOverrideRepository
+        if (repo == null || repo.isHydrated) {
+            created.loadUrl(initialUrl)
+        } else {
+            pendingInitialLoadJob?.cancel()
+            pendingInitialLoadJob = viewModelScope.launch {
+                val hydrated = repo.awaitInitialHydration(timeoutMs = initialHydrationTimeoutMs)
+                if (session !== created) return@launch
+                val liveUrl = created.state.value.url
+                if (liveUrl.isNotBlank() && !liveUrl.equals("about:blank", ignoreCase = true)) {
+                    return@launch
+                }
+                created.loadUrl(initialUrl)
+                if (!hydrated) {
+                    val lateHydrated = repo.awaitInitialHydration(timeoutMs = LATE_HYDRATION_FOLLOWUP_TIMEOUT_MS)
+                    if (!lateHydrated || session !== created) return@launch
+                    val currentUrl = created.state.value.url
+                        .takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+                        ?: initialUrl
+                    val currentOrigin = OriginKeyNormalizer.normalizeFromUrl(currentUrl)
+                    if (currentOrigin.isNotEmpty()) {
+                        repo.getOverridesForOrigin(currentOrigin)?.let(created::setSiteOverrides)
+                    }
+                }
+            }
+        }
         return created
     }
 
@@ -97,17 +129,24 @@ internal open class FocalCustomTabViewModel(
     }
 
     override fun onCleared() {
+        pendingInitialLoadJob?.cancel()
+        pendingInitialLoadJob = null
         session?.dispose()
         session = null
         super.onCleared()
     }
 
     companion object {
+        private const val LATE_HYDRATION_FOLLOWUP_TIMEOUT_MS = 5_000L
+
         fun factory(app: FocalApplication): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return FocalCustomTabViewModel(app.browserEngine) as T
+                    return FocalCustomTabViewModel(
+                        browserEngine = app.browserEngine,
+                        originOverrideRepository = app.originOverrideRepository,
+                    ) as T
                 }
             }
     }
@@ -367,9 +406,8 @@ internal fun FocalCustomTabScreen(
         .takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
         ?: fallbackUrl
     val displayDomain = remember(sessionState.domain, activeUrl) {
-        sessionState.domain.ifBlank {
-            runCatching { URI(activeUrl).host?.removePrefix("www.") }.getOrNull().orEmpty()
-                .ifBlank { activeUrl }
+        OriginKeyNormalizer.normalize(sessionState.domain).ifBlank {
+            OriginKeyNormalizer.normalizeFromUrl(activeUrl).ifBlank { activeUrl }
         }
     }
     val displayTitle = sessionState.title

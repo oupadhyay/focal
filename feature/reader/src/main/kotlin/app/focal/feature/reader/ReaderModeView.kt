@@ -81,6 +81,7 @@ import app.focal.engine.api.OriginOverrides
 import app.focal.engine.api.PageTranslationPhase
 import app.focal.engine.api.PageTranslationStatus
 import app.focal.engine.api.ReadableDocument
+import app.focal.engine.api.SiteThemeMode
 
 enum class PageMenuTab {
     MENU,
@@ -436,6 +437,7 @@ fun PageMenuAndSiteOverridesSheet(
     onOpenInApp: () -> Unit = {},
     onResetHiddenElements: () -> Unit = {},
     onUpdateSiteOverrides: (OriginOverrides) -> Unit,
+    onMutateSiteOverrides: (((OriginOverrides) -> OriginOverrides) -> Unit)? = null,
     onUpdateAppTheme: (AppChromeTheme) -> Unit = {},
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -448,6 +450,13 @@ fun PageMenuAndSiteOverridesSheet(
     val selectTab: (PageMenuTab) -> Unit = { next ->
         internalActiveTab = next
         onTabChange?.invoke(next)
+    }
+    val mutateOverrides: ((OriginOverrides) -> OriginOverrides) -> Unit = { transform ->
+        if (onMutateSiteOverrides != null) {
+            onMutateSiteOverrides(transform)
+        } else {
+            onUpdateSiteOverrides(transform(overrides))
+        }
     }
 
     val cleanUrl = fullUrl.takeIf { it.isNotBlank() && it != "about:blank" }.orEmpty()
@@ -737,7 +746,7 @@ fun PageMenuAndSiteOverridesSheet(
                                     icon = FocalGlyphs.Desktop,
                                     checked = overrides.desktopSite,
                                     onCheckedChange = {
-                                        onUpdateSiteOverrides(overrides.copy(desktopSite = it))
+                                        mutateOverrides { cur -> cur.copy(desktopSite = it) }
                                     },
                                 )
                                 FocalHairlineDivider()
@@ -837,16 +846,20 @@ fun PageMenuAndSiteOverridesSheet(
                                     icon = FocalGlyphs.Shield,
                                     checked = overrides.blockAdsAndTrackers,
                                     onCheckedChange = {
-                                        onUpdateSiteOverrides(overrides.copy(blockAdsAndTrackers = it))
+                                        mutateOverrides { cur -> cur.copy(blockAdsAndTrackers = it) }
                                     },
                                 )
                                 FocalHairlineDivider()
                                 FocalToggleRow(
                                     title = "Dark Web Pages",
                                     icon = FocalGlyphs.Moon,
-                                    checked = overrides.forceDarkWebSurface,
+                                    checked = overrides.siteThemeMode == SiteThemeMode.DARK,
                                     onCheckedChange = {
-                                        onUpdateSiteOverrides(overrides.copy(forceDarkWebSurface = it))
+                                        mutateOverrides { cur ->
+                                            cur.copy(
+                                                siteThemeMode = if (it) SiteThemeMode.DARK else SiteThemeMode.AUTO,
+                                            )
+                                        }
                                     },
                                 )
                                 FocalHairlineDivider()
@@ -855,7 +868,7 @@ fun PageMenuAndSiteOverridesSheet(
                                     icon = FocalGlyphs.Typography,
                                     checked = overrides.overridePublisherFonts,
                                     onCheckedChange = {
-                                        onUpdateSiteOverrides(overrides.copy(overridePublisherFonts = it))
+                                        mutateOverrides { cur -> cur.copy(overridePublisherFonts = it) }
                                     },
                                 )
                                 FocalHairlineDivider()
@@ -864,7 +877,7 @@ fun PageMenuAndSiteOverridesSheet(
                                     icon = FocalGlyphs.Reader,
                                     checked = overrides.autoReaderMode,
                                     onCheckedChange = {
-                                        onUpdateSiteOverrides(overrides.copy(autoReaderMode = it))
+                                        mutateOverrides { cur -> cur.copy(autoReaderMode = it) }
                                     },
                                 )
                                 FocalHairlineDivider()
@@ -873,7 +886,7 @@ fun PageMenuAndSiteOverridesSheet(
                                     icon = FocalGlyphs.Code,
                                     checked = overrides.javascriptEnabled,
                                     onCheckedChange = {
-                                        onUpdateSiteOverrides(overrides.copy(javascriptEnabled = it))
+                                        mutateOverrides { cur -> cur.copy(javascriptEnabled = it) }
                                     },
                                 )
                                 FocalHairlineDivider()
@@ -895,9 +908,11 @@ fun PageMenuAndSiteOverridesSheet(
                                                     .size(40.dp)
                                                     .clip(CircleShape)
                                                     .clickable(role = Role.Button) {
-                                                        val prev = zoomPresets.lastOrNull { it < overrides.pageZoomPercent }
-                                                            ?: zoomPresets.first()
-                                                        onUpdateSiteOverrides(overrides.copy(pageZoomPercent = prev))
+                                                        mutateOverrides { cur ->
+                                                            val prev = zoomPresets.lastOrNull { it < cur.pageZoomPercent }
+                                                                ?: zoomPresets.first()
+                                                            cur.copy(pageZoomPercent = prev)
+                                                        }
                                                     },
                                                 contentAlignment = Alignment.Center,
                                             ) {
@@ -915,7 +930,7 @@ fun PageMenuAndSiteOverridesSheet(
                                                         role = Role.Button,
                                                         onClickLabel = "Reset zoom to 100%",
                                                     ) {
-                                                        onUpdateSiteOverrides(overrides.copy(pageZoomPercent = 100))
+                                                        mutateOverrides { cur -> cur.copy(pageZoomPercent = 100) }
                                                     }
                                                     .padding(horizontal = 6.dp, vertical = 8.dp),
                                                 contentAlignment = Alignment.Center,
@@ -931,9 +946,11 @@ fun PageMenuAndSiteOverridesSheet(
                                                     .size(40.dp)
                                                     .clip(CircleShape)
                                                     .clickable(role = Role.Button) {
-                                                        val next = zoomPresets.firstOrNull { it > overrides.pageZoomPercent }
-                                                            ?: zoomPresets.last()
-                                                        onUpdateSiteOverrides(overrides.copy(pageZoomPercent = next))
+                                                        mutateOverrides { cur ->
+                                                            val next = zoomPresets.firstOrNull { it > cur.pageZoomPercent }
+                                                                ?: zoomPresets.last()
+                                                            cur.copy(pageZoomPercent = next)
+                                                        }
                                                     },
                                                 contentAlignment = Alignment.Center,
                                             ) {
