@@ -2,6 +2,7 @@ package app.focal.engine.webview
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Configuration
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -29,6 +30,9 @@ open class FocalWebView(context: Context) : WebView(context) {
         }
 
     var onPullToRefreshGesture: ((rawPullDp: Float, isActive: Boolean, released: Boolean) -> Unit)? = null
+
+    internal var isDispatchingSiteThemeConfig: Boolean = false
+    internal var onHostConfigurationChanged: ((Configuration) -> Unit)? = null
 
     private val touchSlopPx: Float = ViewConfiguration.get(context).scaledTouchSlop.toFloat().coerceAtLeast(12f)
     private val density: Float = resources.displayMetrics.density.coerceAtLeast(1f)
@@ -213,6 +217,22 @@ open class FocalWebView(context: Context) : WebView(context) {
 
             else -> return super.onTouchEvent(event)
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        if (!isDispatchingSiteThemeConfig) {
+            onHostConfigurationChanged?.invoke(newConfig)
+        }
+        val sanitizedUiMode = WebViewSiteThemeContext.sanitizeIncomingUiMode(
+            incomingUiMode = newConfig.uiMode,
+            contextUiMode = context.resources.configuration.uiMode,
+        )
+        val effectiveConfig = if (sanitizedUiMode != newConfig.uiMode) {
+            Configuration(newConfig).apply { uiMode = sanitizedUiMode }
+        } else {
+            newConfig
+        }
+        super.onConfigurationChanged(effectiveConfig)
     }
 
     override fun onDetachedFromWindow() {

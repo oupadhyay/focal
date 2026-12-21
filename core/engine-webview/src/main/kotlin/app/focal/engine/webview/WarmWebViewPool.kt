@@ -17,6 +17,7 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.webkit.WebViewStartUpConfig
+import app.focal.engine.api.SiteThemeMode
 import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
@@ -200,8 +201,13 @@ class WarmWebViewPool(
                     var standby: WebView? = null
                     try {
                         WebViewCompat.getCurrentWebViewPackage(appContext)
+                        val themedBase = WebViewSiteThemeContext.wrap(
+                            baseHost = appContext,
+                            siteThemeMode = SiteThemeMode.AUTO,
+                            systemUiMode = appContext.resources.configuration.uiMode,
+                        )
                         standby = createConfiguredWebView(
-                            wrapper = MutableContextWrapper(appContext),
+                            wrapper = MutableContextWrapper(themedBase),
                             isPrivate = false,
                         )
                         // Re-check generation and replenish eligibility after inflation so an in-flight
@@ -264,12 +270,17 @@ class WarmWebViewPool(
      * and queues an asynchronous idle replenishment for the next tab.
      */
     fun acquire(hostContext: Context): WebView {
-        val unwrappedHost = (hostContext as? MutableContextWrapper)?.baseContext ?: hostContext
+        val unwrappedHost = WebViewSiteThemeContext.unwrapHostContext(hostContext)
+        val themedBase = WebViewSiteThemeContext.wrap(
+            baseHost = unwrappedHost,
+            siteThemeMode = SiteThemeMode.AUTO,
+            systemUiMode = appContext.resources.configuration.uiMode,
+        )
         val warm = pool.pollFirst()
         if (warm != null) {
             (warm.context as? MutableContextWrapper)?.let { wrapper ->
                 if (wrapper !== unwrappedHost) {
-                    wrapper.baseContext = unwrappedHost
+                    wrapper.baseContext = themedBase
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -285,7 +296,7 @@ class WarmWebViewPool(
         }
         providerWarmed.set(true)
         val fresh = createConfiguredWebView(
-            wrapper = MutableContextWrapper(unwrappedHost),
+            wrapper = MutableContextWrapper(themedBase),
             isPrivate = false,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -304,10 +315,15 @@ class WarmWebViewPool(
      * ensuring private profile assignment happens before any navigation or shared state.
      */
     fun createIsolatedWebView(hostContext: Context): WebView {
-        val unwrappedHost = (hostContext as? MutableContextWrapper)?.baseContext ?: hostContext
+        val unwrappedHost = WebViewSiteThemeContext.unwrapHostContext(hostContext)
+        val themedBase = WebViewSiteThemeContext.wrap(
+            baseHost = unwrappedHost,
+            siteThemeMode = SiteThemeMode.AUTO,
+            systemUiMode = appContext.resources.configuration.uiMode,
+        )
         providerWarmed.set(true)
         return createConfiguredWebView(
-            wrapper = MutableContextWrapper(unwrappedHost),
+            wrapper = MutableContextWrapper(themedBase),
             isPrivate = true,
         )
     }

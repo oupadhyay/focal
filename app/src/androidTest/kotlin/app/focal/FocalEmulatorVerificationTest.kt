@@ -3,14 +3,20 @@ package app.focal
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.os.SystemClock
 import android.security.NetworkSecurityPolicy
+import android.util.TypedValue
 import android.view.MotionEvent
+import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.browser.customtabs.CustomTabsService
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
@@ -26,11 +32,18 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import app.focal.adblock.NativeAdblockController
 import app.focal.design.AppChromeTheme
 import app.focal.design.FocalAppearanceStore
 import app.focal.engine.api.EngineSessionEvent
+import app.focal.engine.api.OriginKeyNormalizer
+import app.focal.engine.api.OriginOverrideLookup
+import app.focal.engine.api.OriginOverrides
+import app.focal.engine.api.SiteThemeMode
 import app.focal.engine.webview.FocalDarkReaderEngine
+import app.focal.engine.webview.WebViewBrowserEngine
 import app.focal.engine.webview.WebViewSession
 import app.focal.feature.search.LaunchKeyboardStore
 import kotlinx.coroutines.CoroutineScope
@@ -44,14 +57,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.FixMethodOrder
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
 import java.io.File
 import java.io.FileOutputStream
-import org.junit.FixMethodOrder
-import org.junit.runners.MethodSorters
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -377,13 +391,20 @@ class FocalEmulatorVerificationTest {
         composeRule.waitUntil(timeoutMillis = 8_000L) {
             composeRule.onAllNodesWithText("Block Ads & Trackers").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Dark Web Pages").assertIsDisplayed()
+        composeRule.onNodeWithText("Dark Web Pages").assertDoesNotExist()
+        composeRule.onNodeWithText("Site Theme").assertIsDisplayed()
+        composeRule.onNodeWithTag("site_theme_segmented_pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("site_theme_option_auto").assertIsDisplayed()
+        composeRule.onNodeWithTag("site_theme_option_light").assertIsDisplayed()
+        composeRule.onNodeWithTag("site_theme_option_dark").assertIsDisplayed()
+        composeRule.onNodeWithTag("site_theme_js_required_note").assertDoesNotExist()
         composeRule.onNodeWithText("Editorial Fonts").assertIsDisplayed()
         composeRule.onNodeWithText("Auto Reader Mode").assertIsDisplayed()
         composeRule.onNodeWithText("App Theme").assertIsDisplayed()
-        composeRule.onNodeWithText("Dark").assertIsDisplayed()
-        composeRule.onNodeWithText("Light").assertIsDisplayed()
-        composeRule.onNodeWithText("System").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_theme_segmented_pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_theme_option_dark").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_theme_option_light").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_theme_option_system").assertIsDisplayed()
         assertEquals(
             AppChromeTheme.DARK,
             FocalAppearanceStore(composeRule.activity).readTheme(),
@@ -913,6 +934,606 @@ class FocalEmulatorVerificationTest {
         }
         SystemClock.sleep(350L)
         captureEmulatorScreenshot("07i_emulator_network_error_recovery.png")
+    }
+
+    @Test
+    fun z1_v030_siteTheme_prefersColorSchemeAndHslLightReversible() {
+        val app = composeRule.activity.application as FocalApplication
+        val activity = composeRule.activity
+        val rootGroup = activity.window.decorView as android.view.ViewGroup
+
+        fun resolveActivityWindowBgColor(): Int {
+            val tv = TypedValue()
+            assertTrue(
+                "MainActivity Theme.Focal must resolve windowBackground",
+                activity.theme.resolveAttribute(android.R.attr.windowBackground, tv, true),
+            )
+            return if (tv.type in TypedValue.TYPE_FIRST_COLOR_INT..TypedValue.TYPE_LAST_COLOR_INT) {
+                tv.data
+            } else {
+                activity.resources.getColor(tv.resourceId, activity.theme)
+            }
+        }
+
+        val initialActivityNightMask =
+            activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        assertEquals(
+            "MainActivity Theme.Focal launch background must start black",
+            Color.BLACK,
+            resolveActivityWindowBgColor(),
+        )
+        val systemIsDark =
+            (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+
+        val testOverrides = ConcurrentHashMap<String, OriginOverrides>()
+        val testEngine = WebViewBrowserEngine(
+            context = app,
+            adblockController = app.adblockController,
+            regularOriginOverrideLookup = OriginOverrideLookup { raw ->
+                testOverrides[OriginKeyNormalizer.normalize(raw)]
+            },
+        )
+        val sessionRef = AtomicReference<WebViewSession?>(null)
+        val pageLoadedQueue = LinkedBlockingQueue<String>()
+        val eventScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val created = testEngine.createSession(isPrivate = false, spaceId = "personal") as WebViewSession
+                sessionRef.set(created)
+                created.attachHostContext(activity)
+                rootGroup.addView(
+                    created.webView,
+                    android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            }
+            val session = sessionRef.get()!!
+            val wv = session.webView
+            eventScope.launch {
+                session.events.collect { event ->
+                    if (event is EngineSessionEvent.PageLoaded) {
+                        pageLoadedQueue.offer(event.url)
+                    }
+                }
+            }
+
+            fun loadFixtureAndAwait(originHost: String, html: String, initialOverride: OriginOverrides?) {
+                val norm = OriginKeyNormalizer.normalize(originHost)
+                if (initialOverride != null) {
+                    testOverrides[norm] = initialOverride
+                } else {
+                    testOverrides.remove(norm)
+                }
+                pageLoadedQueue.clear()
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    if (initialOverride != null) {
+                        session.setSiteOverrides(initialOverride)
+                    } else {
+                        session.setSiteOverrides(OriginOverrides(origin = norm))
+                    }
+                    wv.loadDataWithBaseURL("https://$originHost/", html, "text/html", "UTF-8", null)
+                }
+                val deadline = SystemClock.uptimeMillis() + 15_000L
+                var matched = false
+                while (SystemClock.uptimeMillis() < deadline) {
+                    val remaining = (deadline - SystemClock.uptimeMillis()).coerceAtLeast(1L)
+                    val loadedUrl = pageLoadedQueue.poll(remaining, TimeUnit.MILLISECONDS) ?: break
+                    if (loadedUrl.contains(originHost, ignoreCase = true)) {
+                        matched = true
+                        break
+                    }
+                }
+                assertTrue("Timed out awaiting PageLoaded for $originHost", matched)
+            }
+
+            fun evalJson(script: String): JSONObject {
+                val resLatch = CountDownLatch(1)
+                val rawRef = AtomicReference<String>("")
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    wv.evaluateJavascript(script) { raw ->
+                        rawRef.set(raw ?: "")
+                        resLatch.countDown()
+                    }
+                }
+                assertTrue("evaluateJavascript timed out", resLatch.await(10, TimeUnit.SECONDS))
+                val unquoted = org.json.JSONTokener(rawRef.get()).nextValue().toString()
+                return JSONObject(unquoted)
+            }
+
+            fun parseRgb(css: String): Triple<Int, Int, Int> {
+                val m = Regex("""rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)""").find(css)
+                    ?: throw AssertionError("Unexpected CSS color: $css")
+                return Triple(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
+            }
+
+            fun lumaOf(css: String): Double {
+                val (r, g, b) = parseRgb(css)
+                return FocalDarkReaderEngine.relativeLuminance(r, g, b)
+            }
+
+            fun <T> pollUntil(timeoutMs: Long = 4_000L, probe: () -> T, predicate: (T) -> Boolean): T {
+                val deadline = SystemClock.uptimeMillis() + timeoutMs
+                var latest = probe()
+                while (!predicate(latest) && SystemClock.uptimeMillis() < deadline) {
+                    SystemClock.sleep(50L)
+                    latest = probe()
+                }
+                return latest
+            }
+
+            // =========================================================================
+            // Subtest 1: Responsive @media (prefers-color-scheme) live LIGHT -> AUTO -> DARK -> LIGHT
+            // =========================================================================
+            val responsiveHost = "responsive-theme.focal.test"
+            val responsiveHtml = """
+                <!doctype html><html><head><meta charset="utf-8" /><style>
+                  body { margin: 0; padding: 16px; background-color: #ffffff; color: #111111; }
+                  @media (prefers-color-scheme: dark) {
+                    body { background-color: #101010; color: #eeeeee; }
+                  }
+                  @media (prefers-color-scheme: light) {
+                    body { background-color: #ffffff; color: #111111; }
+                  }
+                </style></head><body><p id="copy">Responsive scheme fixture</p></body></html>
+            """.trimIndent()
+
+            fun probeResponsive(): JSONObject = evalJson(
+                """
+                (function() {
+                  return JSON.stringify({
+                    prefersLight: window.matchMedia('(prefers-color-scheme: light)').matches,
+                    prefersDark: window.matchMedia('(prefers-color-scheme: dark)').matches,
+                    bodyBg: getComputedStyle(document.body).backgroundColor
+                  });
+                })();
+                """.trimIndent(),
+            )
+
+            loadFixtureAndAwait(
+                originHost = responsiveHost,
+                html = responsiveHtml,
+                initialOverride = OriginOverrides(origin = responsiveHost, siteThemeMode = SiteThemeMode.LIGHT),
+            )
+            val step1a = pollUntil(probe = ::probeResponsive) {
+                it.getBoolean("prefersLight") && !it.getBoolean("prefersDark") && lumaOf(it.getString("bodyBg")) > 0.90
+            }
+            assertTrue("Step 1a LIGHT must match prefers-color-scheme: light, got $step1a", step1a.getBoolean("prefersLight"))
+            assertFalse("Step 1a LIGHT must not match dark, got $step1a", step1a.getBoolean("prefersDark"))
+            assertTrue("Step 1a LIGHT bodyBg luma must be > 0.90, got $step1a", lumaOf(step1a.getString("bodyBg")) > 0.90)
+
+            // Step 1b: Live LIGHT -> AUTO (tracks emulator systemIsDark dynamically)
+            val autoOverride = OriginOverrides(origin = responsiveHost, siteThemeMode = SiteThemeMode.AUTO)
+            testOverrides[responsiveHost] = autoOverride
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { session.setSiteOverrides(autoOverride) }
+            val step1b = pollUntil(probe = ::probeResponsive) {
+                it.getBoolean("prefersDark") == systemIsDark &&
+                    it.getBoolean("prefersLight") == !systemIsDark &&
+                    (if (systemIsDark) lumaOf(it.getString("bodyBg")) < 0.15 else lumaOf(it.getString("bodyBg")) > 0.90)
+            }
+            assertEquals("Step 1b AUTO prefersDark must match systemIsDark=$systemIsDark, got $step1b", systemIsDark, step1b.getBoolean("prefersDark"))
+            assertEquals("Step 1b AUTO prefersLight must match !systemIsDark, got $step1b", !systemIsDark, step1b.getBoolean("prefersLight"))
+
+            // Step 1c: Live AUTO -> DARK
+            val darkOverride = OriginOverrides(origin = responsiveHost, siteThemeMode = SiteThemeMode.DARK)
+            testOverrides[responsiveHost] = darkOverride
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { session.setSiteOverrides(darkOverride) }
+            val step1c = pollUntil(probe = ::probeResponsive) {
+                it.getBoolean("prefersDark") && !it.getBoolean("prefersLight") && lumaOf(it.getString("bodyBg")) < 0.15
+            }
+            assertTrue("Step 1c DARK must match prefers-color-scheme: dark, got $step1c", step1c.getBoolean("prefersDark"))
+            assertFalse("Step 1c DARK must not match light, got $step1c", step1c.getBoolean("prefersLight"))
+            assertTrue("Step 1c DARK bodyBg luma must be < 0.15, got $step1c", lumaOf(step1c.getString("bodyBg")) < 0.15)
+
+            // Step 1d: Live DARK -> LIGHT
+            val lightOverride = OriginOverrides(origin = responsiveHost, siteThemeMode = SiteThemeMode.LIGHT)
+            testOverrides[responsiveHost] = lightOverride
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { session.setSiteOverrides(lightOverride) }
+            val step1d = pollUntil(probe = ::probeResponsive) {
+                it.getBoolean("prefersLight") && !it.getBoolean("prefersDark") && lumaOf(it.getString("bodyBg")) > 0.90
+            }
+            assertTrue("Step 1d DARK->LIGHT must restore prefers-color-scheme: light, got $step1d", step1d.getBoolean("prefersLight"))
+            assertFalse("Step 1d DARK->LIGHT must not match dark, got $step1d", step1d.getBoolean("prefersDark"))
+            assertTrue("Step 1d DARK->LIGHT bodyBg luma must be > 0.90, got $step1d", lumaOf(step1d.getString("bodyBg")) > 0.90)
+
+            assertEquals("MainActivity Theme.Focal windowBackground must remain black", Color.BLACK, resolveActivityWindowBgColor())
+            assertEquals(
+                "MainActivity night mask must remain unchanged",
+                initialActivityNightMask,
+                activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK,
+            )
+
+            // =========================================================================
+            // Subtest 2: Inherently Dark Fixture — HSL LIGHT, Media/Gradients/SVG, SPA MutationObserver,
+            //            Direct DARK <-> LIGHT <-> AUTO, Idempotence & Zero-Reload Restore
+            // =========================================================================
+            val darkHost = "dark-fixture.focal.test"
+            val darkHtml = """
+                <!doctype html><html><head><meta charset="utf-8" /><style>
+                  body { background-color: #0d1117; color: #e6edf3; margin: 0; padding: 16px; font-family: sans-serif; }
+                  #card { background-color: #161b22; border: 1px solid #30363d; padding: 12px; border-radius: 10px; }
+                  #grad-title {
+                    background-color: #0d1117;
+                    background-image: linear-gradient(90deg, #38bdf8, #a855f7);
+                    -webkit-background-clip: text;
+                    background-clip: text;
+                    color: transparent;
+                    margin: 0 0 12px 0;
+                  }
+                </style></head><body>
+                  <h1 id="grad-title">Gradient Headline</h1>
+                  <svg width="24" height="24"><path id="logo" d="M0 0h24v24H0z" fill="#ffffff" /></svg>
+                  <div id="hero" style="background-image: url('data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'); padding: 8px; margin: 8px 0;">
+                    <span id="hero-caption" style="color: #ffffff;">Photo Overlay</span>
+                  </div>
+                  <div id="card">
+                    <p id="copy">Inherently dark article body</p>
+                    <a id="link" href="https://example.com" style="color: #79c0ff;">Read more</a>
+                    <img id="photo" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="24" height="24" />
+                    <video id="clip" width="24" height="24"></video>
+                    <canvas id="chart" width="24" height="24"></canvas>
+                  </div>
+                </body></html>
+            """.trimIndent()
+
+            loadFixtureAndAwait(
+                originHost = darkHost,
+                html = darkHtml,
+                initialOverride = OriginOverrides(origin = darkHost, siteThemeMode = SiteThemeMode.AUTO),
+            )
+
+            // Idempotent disable() on untouched page (F8-T2-04)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                wv.evaluateJavascript(FocalDarkReaderEngine.buildDisableScript(), null)
+            }
+            SystemClock.sleep(100L)
+            val untouchedProbe = evalJson(
+                """
+                (function() {
+                  return JSON.stringify({
+                    bodyBg: getComputedStyle(document.body).backgroundColor,
+                    hasBaseStyle: !!document.getElementById('${FocalDarkReaderEngine.BASE_STYLE_ID}')
+                  });
+                })();
+                """.trimIndent(),
+            )
+            assertEquals("rgb(13, 17, 23)", untouchedProbe.getString("bodyBg"))
+            assertFalse(untouchedProbe.getBoolean("hasBaseStyle"))
+
+            // Enable LIGHT + double-enable idempotence (F8-T2-04)
+            val darkHostLight = OriginOverrides(origin = darkHost, siteThemeMode = SiteThemeMode.LIGHT)
+            testOverrides[darkHost] = darkHostLight
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                session.setSiteOverrides(darkHostLight)
+                wv.evaluateJavascript(FocalDarkReaderEngine.buildEnableLightScript(), null)
+            }
+
+            // Append dynamic SPA node #late to verify MutationObserver lightening (F8-T1-06)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                wv.evaluateJavascript(
+                    "var d=document.createElement('div');d.id='late';d.style.backgroundColor='#111827';d.style.color='#f9fafb';d.style.padding='8px';d.textContent='Dynamic SPA Node';document.body.appendChild(d);",
+                    null,
+                )
+            }
+
+            fun probeDarkFixture(): JSONObject = evalJson(
+                """
+                (function() {
+                  var late = document.getElementById('late');
+                  var grad = getComputedStyle(document.getElementById('grad-title'));
+                  return JSON.stringify({
+                    bodyBg: getComputedStyle(document.body).backgroundColor,
+                    cardBg: getComputedStyle(document.getElementById('card')).backgroundColor,
+                    copyColor: getComputedStyle(document.getElementById('copy')).color,
+                    linkColor: getComputedStyle(document.getElementById('link')).color,
+                    imgFilter: getComputedStyle(document.getElementById('photo')).filter,
+                    videoFilter: getComputedStyle(document.getElementById('clip')).filter,
+                    canvasFilter: getComputedStyle(document.getElementById('chart')).filter,
+                    heroBgImg: getComputedStyle(document.getElementById('hero')).backgroundImage,
+                    heroCaptionColor: getComputedStyle(document.getElementById('hero-caption')).color,
+                    gradBgClip: grad.backgroundClip || grad.webkitBackgroundClip || '',
+                    gradBgImg: grad.backgroundImage,
+                    gradColor: grad.color,
+                    logoFill: getComputedStyle(document.getElementById('logo')).fill,
+                    lateBg: late ? getComputedStyle(late).backgroundColor : '',
+                    lateColor: late ? getComputedStyle(late).color : '',
+                    hasBaseStyle: !!document.getElementById('${FocalDarkReaderEngine.BASE_STYLE_ID}')
+                  });
+                })();
+                """.trimIndent(),
+            )
+
+            val lightenedProbe = pollUntil(probe = ::probeDarkFixture) { p ->
+                val (br, bg, bb) = parseRgb(p.getString("bodyBg"))
+                val lateBg = p.getString("lateBg")
+                br > 210 && bg > 210 && bb > 210 &&
+                    lateBg.isNotEmpty() && parseRgb(lateBg).let { (lr, lg, lb) -> lr > 210 && lg > 210 && lb > 210 }
+            }
+
+            val (br, bg, bb) = parseRgb(lightenedProbe.getString("bodyBg"))
+            assertTrue("LIGHT bodyBg must lift > 210, got ${lightenedProbe.getString("bodyBg")}", br > 210 && bg > 210 && bb > 210)
+            val (cr, cg, cb) = parseRgb(lightenedProbe.getString("cardBg"))
+            assertTrue("LIGHT cardBg must lift > 210, got ${lightenedProbe.getString("cardBg")}", cr > 210 && cg > 210 && cb > 210)
+            val (tr, tg, tb) = parseRgb(lightenedProbe.getString("copyColor"))
+            assertTrue("LIGHT copyColor must darken < 65, got ${lightenedProbe.getString("copyColor")}", tr < 65 && tg < 65 && tb < 65)
+            val cardRgba = FocalDarkReaderEngine.RgbaColor(cr, cg, cb)
+            val copyRgba = FocalDarkReaderEngine.RgbaColor(tr, tg, tb)
+            assertTrue(
+                "LIGHT body text contrast on card must be >= 7.0",
+                FocalDarkReaderEngine.wcagContrastRatio(cardRgba, copyRgba) >= 7.0,
+            )
+            val (lr, lg, lb) = parseRgb(lightenedProbe.getString("linkColor"))
+            assertTrue("LIGHT blue link must preserve blue channel > red + 40, got ${lightenedProbe.getString("linkColor")}", lb > lr + 40)
+            assertTrue(
+                "LIGHT blue link contrast on card must be >= 4.5",
+                FocalDarkReaderEngine.wcagContrastRatio(cardRgba, FocalDarkReaderEngine.RgbaColor(lr, lg, lb)) >= 4.5,
+            )
+            assertEquals("none", lightenedProbe.getString("imgFilter"))
+            assertEquals("none", lightenedProbe.getString("videoFilter"))
+            assertEquals("none", lightenedProbe.getString("canvasFilter"))
+            assertTrue("Photo hero url() must remain intact", lightenedProbe.getString("heroBgImg").contains("url("))
+            val (hr, hg, hb) = parseRgb(lightenedProbe.getString("heroCaptionColor"))
+            assertTrue("Photo overlay caption must stay light, got ${lightenedProbe.getString("heroCaptionColor")}", hr > 200 && hg > 200 && hb > 200)
+            assertEquals("text", lightenedProbe.getString("gradBgClip"))
+            assertTrue("Gradient headline must preserve gradient()", lightenedProbe.getString("gradBgImg").contains("gradient("))
+            assertEquals("rgba(0, 0, 0, 0)", lightenedProbe.getString("gradColor"))
+            val (sr, sg, sb) = parseRgb(lightenedProbe.getString("logoFill"))
+            assertTrue("Monochrome white SVG must darken < 80, got ${lightenedProbe.getString("logoFill")}", sr < 80 && sg < 80 && sb < 80)
+            val (lateR, lateG, lateB) = parseRgb(lightenedProbe.getString("lateBg"))
+            assertTrue("Dynamic SPA #late bg must lift > 210, got ${lightenedProbe.getString("lateBg")}", lateR > 210 && lateG > 210 && lateB > 210)
+            val (lateCr, lateCg, lateCb) = parseRgb(lightenedProbe.getString("lateColor"))
+            assertTrue("Dynamic SPA #late text must darken < 65, got ${lightenedProbe.getString("lateColor")}", lateCr < 65 && lateCg < 65 && lateCb < 65)
+
+            SystemClock.sleep(200L)
+            captureEmulatorScreenshot("10_emulator_v030_site_theme_light.png")
+
+            // Direct mode switches without reload: LIGHT -> DARK -> LIGHT -> DARK -> AUTO (F8-T2-03 & F8-T2-04)
+            val darkHostDark = OriginOverrides(origin = darkHost, siteThemeMode = SiteThemeMode.DARK)
+            val darkHostAuto = OriginOverrides(origin = darkHost, siteThemeMode = SiteThemeMode.AUTO)
+
+            testOverrides[darkHost] = darkHostDark
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { session.setSiteOverrides(darkHostDark) }
+            val backDark1 = pollUntil(probe = ::probeDarkFixture) { p ->
+                parseRgb(p.getString("bodyBg")).let { (r, g, b) -> r < 40 && g < 40 && b < 40 } &&
+                    parseRgb(p.getString("copyColor")).let { (r, g, b) -> r > 180 && g > 180 && b > 180 }
+            }
+            assertTrue("Direct LIGHT->DARK must darken bodyBg, got $backDark1", parseRgb(backDark1.getString("bodyBg")).let { (r, g, b) -> r < 40 && g < 40 && b < 40 })
+
+            testOverrides[darkHost] = darkHostLight
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { session.setSiteOverrides(darkHostLight) }
+            val backLight = pollUntil(probe = ::probeDarkFixture) { p ->
+                parseRgb(p.getString("bodyBg")).let { (r, g, b) -> r > 210 && g > 210 && b > 210 } &&
+                    parseRgb(p.getString("copyColor")).let { (r, g, b) -> r < 65 && g < 65 && b < 65 }
+            }
+            assertTrue("Direct DARK->LIGHT must lift bodyBg, got $backLight", parseRgb(backLight.getString("bodyBg")).let { (r, g, b) -> r > 210 && g > 210 && b > 210 })
+
+            testOverrides[darkHost] = darkHostDark
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { session.setSiteOverrides(darkHostDark) }
+            val backDark2 = pollUntil(probe = ::probeDarkFixture) { p ->
+                parseRgb(p.getString("bodyBg")).let { (r, g, b) -> r < 40 && g < 40 && b < 40 }
+            }
+            assertTrue("Direct LIGHT->DARK must darken bodyBg again, got $backDark2", parseRgb(backDark2.getString("bodyBg")).let { (r, g, b) -> r < 40 && g < 40 && b < 40 })
+
+            testOverrides[darkHost] = darkHostAuto
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                session.setSiteOverrides(darkHostAuto)
+                wv.evaluateJavascript(FocalDarkReaderEngine.buildDisableScript(), null)
+            }
+            val restored = pollUntil(probe = ::probeDarkFixture) { p ->
+                !p.getBoolean("hasBaseStyle") && p.getString("bodyBg") == "rgb(13, 17, 23)"
+            }
+            assertEquals("rgb(13, 17, 23)", restored.getString("bodyBg"))
+            assertEquals("rgb(22, 27, 34)", restored.getString("cardBg"))
+            assertEquals("rgb(230, 237, 243)", restored.getString("copyColor"))
+            assertEquals("rgb(255, 255, 255)", restored.getString("logoFill"))
+            assertEquals("rgb(17, 24, 39)", restored.getString("lateBg"))
+            assertFalse("Residual base style must be removed on AUTO", restored.getBoolean("hasBaseStyle"))
+
+            // =========================================================================
+            // Subtest 3: Already-Light Fixture Guard (#ffffff + transparent body, F8-T2-01)
+            // =========================================================================
+            val alreadyLightHost = "already-light.focal.test"
+            val alreadyLightHtml = """
+                <!doctype html><html><head><meta charset="utf-8" /><style>
+                  body { background-color: #ffffff; color: #111827; margin: 0; padding: 16px; }
+                </style></head><body>
+                  <nav id="navbar" style="background-color: #111827; color: #ffffff; padding: 8px;">Nav</nav>
+                  <button id="cta" style="background-color: #0f172a; color: #f8fafc;">Action</button>
+                  <span id="badge" style="background-color: #1e293b; color: #ffffff;">PRO</span>
+                </body></html>
+            """.trimIndent()
+            loadFixtureAndAwait(
+                originHost = alreadyLightHost,
+                html = alreadyLightHtml,
+                initialOverride = OriginOverrides(origin = alreadyLightHost, siteThemeMode = SiteThemeMode.LIGHT),
+            )
+            SystemClock.sleep(300L)
+            val alreadyLightProbe = evalJson(
+                """
+                (function() {
+                  return JSON.stringify({
+                    bodyBg: getComputedStyle(document.body).backgroundColor,
+                    navbarBg: getComputedStyle(document.getElementById('navbar')).backgroundColor,
+                    navbarColor: getComputedStyle(document.getElementById('navbar')).color,
+                    ctaBg: getComputedStyle(document.getElementById('cta')).backgroundColor,
+                    badgeBg: getComputedStyle(document.getElementById('badge')).backgroundColor
+                  });
+                })();
+                """.trimIndent(),
+            )
+            assertEquals("rgb(255, 255, 255)", alreadyLightProbe.getString("bodyBg"))
+            assertEquals("rgb(17, 24, 39)", alreadyLightProbe.getString("navbarBg"))
+            assertEquals("rgb(255, 255, 255)", alreadyLightProbe.getString("navbarColor"))
+            assertEquals("rgb(15, 23, 42)", alreadyLightProbe.getString("ctaBg"))
+            assertEquals("rgb(30, 41, 59)", alreadyLightProbe.getString("badgeBg"))
+
+            val transparentLightHost = "already-light-transparent.focal.test"
+            val transparentLightHtml = """
+                <!doctype html><html><head><meta charset="utf-8" /><style>
+                  body { color: #111827; margin: 0; padding: 16px; }
+                </style></head><body>
+                  <span id="badge" style="background-color: #1e293b; color: #ffffff;">PRO</span>
+                </body></html>
+            """.trimIndent()
+            loadFixtureAndAwait(
+                originHost = transparentLightHost,
+                html = transparentLightHtml,
+                initialOverride = OriginOverrides(origin = transparentLightHost, siteThemeMode = SiteThemeMode.LIGHT),
+            )
+            SystemClock.sleep(300L)
+            val transparentProbe = evalJson(
+                """
+                (function() {
+                  return JSON.stringify({
+                    bodyBg: getComputedStyle(document.body).backgroundColor,
+                    badgeBg: getComputedStyle(document.getElementById('badge')).backgroundColor
+                  });
+                })();
+                """.trimIndent(),
+            )
+            assertEquals("rgba(0, 0, 0, 0)", transparentProbe.getString("bodyBg"))
+            assertEquals("rgb(30, 41, 59)", transparentProbe.getString("badgeBg"))
+
+            // =========================================================================
+            // Subtest 4: JS-Off LIGHT Rendered Pixel Verification (F9-T1-05 — ZERO evaluateJavascript!)
+            // =========================================================================
+            assertFalse(
+                FocalDarkReaderEngine.shouldUseNativeAlgorithmicDarkening(
+                    siteThemeMode = SiteThemeMode.LIGHT,
+                    javascriptEnabled = false,
+                ),
+            )
+            val jsOffHost = "js-off-light.focal.test"
+            val jsOffHtml = """
+                <!doctype html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><style>
+                  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background-color: #101010; color: #eeeeee; }
+                  @media (prefers-color-scheme: light) {
+                    html, body { background-color: #f0f5ff; color: #111111; }
+                  }
+                  #sentinel { display: none; position: fixed; inset: 0; background-color: #cc0000; }
+                </style></head><body>
+                  <div id="sentinel">JS RAN</div>
+                  <script>
+                    document.documentElement.style.backgroundColor = '#cc0000';
+                    document.body.style.backgroundColor = '#cc0000';
+                    var s = document.getElementById('sentinel');
+                    if (s) s.style.display = 'block';
+                  </script>
+                </body></html>
+            """.trimIndent()
+            loadFixtureAndAwait(
+                originHost = jsOffHost,
+                html = jsOffHtml,
+                initialOverride = OriginOverrides(
+                    origin = jsOffHost,
+                    siteThemeMode = SiteThemeMode.LIGHT,
+                    javascriptEnabled = false,
+                ),
+            )
+
+            val visualLatch = CountDownLatch(1)
+            val loc = IntArray(2)
+            var viewW = 0
+            var viewH = 0
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                // Hide SearchSheet's cold-launch soft IME so screenshot samples pure rendered WebView pixels.
+                runCatching {
+                    WindowCompat.getInsetsController(activity.window, rootGroup).hide(WindowInsetsCompat.Type.ime())
+                    val imm = activity.getSystemService(InputMethodManager::class.java)
+                    imm?.hideSoftInputFromWindow(rootGroup.windowToken, 0)
+                }
+                assertFalse("WebSettings.javaScriptEnabled must be false in Subtest 4", wv.settings.javaScriptEnabled)
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+                    assertFalse(
+                        "Native ALGORITHMIC_DARKENING must be OFF for (LIGHT, js=false)",
+                        WebSettingsCompat.isAlgorithmicDarkeningAllowed(wv.settings),
+                    )
+                }
+                wv.getLocationOnScreen(loc)
+                viewW = wv.width
+                viewH = wv.height
+                wv.postVisualStateCallback(1L, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        visualLatch.countDown()
+                    }
+                })
+            }
+            assertTrue("WebView visual state callback timed out", visualLatch.await(5, TimeUnit.SECONDS))
+            assertTrue("Expected positive WebView dimensions, got ${viewW}x$viewH", viewW > 100 && viewH > 100)
+
+            val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation
+            val deadline = SystemClock.uptimeMillis() + 5_000L
+            var matchedLightBlueCount = 0
+            var redSentinelCount = 0
+            var darkFallbackCount = 0
+            var sampleSummary = ""
+
+            while (SystemClock.uptimeMillis() < deadline) {
+                val screenshot = uiAutomation.takeScreenshot()
+                if (screenshot != null) {
+                    try {
+                        matchedLightBlueCount = 0
+                        redSentinelCount = 0
+                        darkFallbackCount = 0
+                        var firstPx = 0
+                        for (row in 0 until 5) {
+                            for (col in 0 until 5) {
+                                val xFrac = 0.20f + (col * 0.60f / 4f)
+                                val yFrac = 0.18f + (row * 0.40f / 4f)
+                                val sx = (loc[0] + (viewW * xFrac).toInt()).coerceIn(0, screenshot.width - 1)
+                                val sy = (loc[1] + (viewH * yFrac).toInt()).coerceIn(0, screenshot.height - 1)
+                                val px = screenshot.getPixel(sx, sy)
+                                if (row == 0 && col == 0) firstPx = px
+                                val r = Color.red(px)
+                                val g = Color.green(px)
+                                val b = Color.blue(px)
+                                if (r > 220 && g > 220 && b > 220 && b >= r + 4) {
+                                    matchedLightBlueCount++
+                                }
+                                if (r > 150 && g < 60 && b < 60) {
+                                    redSentinelCount++
+                                }
+                                if (r < 80 && g < 80 && b < 80) {
+                                    darkFallbackCount++
+                                }
+                            }
+                        }
+                        sampleSummary = "firstRgb=(${Color.red(firstPx)},${Color.green(firstPx)},${Color.blue(firstPx)}), " +
+                            "lightBlue=$matchedLightBlueCount/25, red=$redSentinelCount, dark=$darkFallbackCount"
+                    } finally {
+                        screenshot.recycle()
+                    }
+                    if (matchedLightBlueCount == 25 && redSentinelCount == 0 && darkFallbackCount == 0) {
+                        break
+                    }
+                }
+                SystemClock.sleep(150L)
+            }
+            assertEquals("All 25 interior pixels must render @media (prefers-color-scheme: light) #f0f5ff: $sampleSummary", 25, matchedLightBlueCount)
+            assertEquals("Inline <script> sentinel must NOT execute with JS disabled: $sampleSummary", 0, redSentinelCount)
+            assertEquals("Dark fallback must NOT paint under JS-off LIGHT: $sampleSummary", 0, darkFallbackCount)
+
+            // Final Theme.Focal invariant check
+            assertEquals("MainActivity Theme.Focal windowBackground must remain black after all 4 subtests", Color.BLACK, resolveActivityWindowBgColor())
+            assertEquals(
+                "MainActivity night mask must remain unchanged after all 4 subtests",
+                initialActivityNightMask,
+                activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK,
+            )
+        } finally {
+            eventScope.cancel()
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                sessionRef.get()?.let { s ->
+                    runCatching { s.detachHostContext() }
+                    runCatching { rootGroup.removeView(s.webView) }
+                    s.dispose()
+                }
+            }
+            runCatching { testEngine.shutdown() }
+        }
     }
 
     @Test

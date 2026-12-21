@@ -89,6 +89,10 @@ class ReaderPreferencesResolverTest {
         assertEquals(true, updated.readerUseSerif)
         assertEquals(18, updated.readerFontSizeSp)
         assertEquals(1.60f, updated.readerLineHeight ?: 0f, 0.001f)
+
+        val lightBase = base.copy(siteThemeMode = SiteThemeMode.LIGHT)
+        val lightUpdated = ReaderSitePreferencesResolver.applyToOverrides(lightBase, prefs)
+        assertEquals(SiteThemeMode.LIGHT, lightUpdated.siteThemeMode)
     }
 
     @Test

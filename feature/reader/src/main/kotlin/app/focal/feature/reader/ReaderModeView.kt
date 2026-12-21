@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -468,18 +470,27 @@ fun PageMenuAndSiteOverridesSheet(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.52f))
-            .clickable(onClick = onDismiss)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+        modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.BottomCenter,
     ) {
+        // Keep backdrop dismiss scrim as a sibling behind the sheet so clickable mergeDescendants
+        // never swallows non-clickable descendant testTags (e.g., segmented pills & notes).
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.52f))
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
         SmokedGlassBox(
             shape = FocalGeometry.SheetOuterShape,
             glassTintState = sheetGlassTint,
             borderSpecular = colors.borderSpecular,
             modifier = Modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
                 .widthIn(max = 580.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 10.dp)
@@ -850,18 +861,112 @@ fun PageMenuAndSiteOverridesSheet(
                                     },
                                 )
                                 FocalHairlineDivider()
-                                FocalToggleRow(
-                                    title = "Dark Web Pages",
-                                    icon = FocalGlyphs.Moon,
-                                    checked = overrides.siteThemeMode == SiteThemeMode.DARK,
-                                    onCheckedChange = {
-                                        mutateOverrides { cur ->
-                                            cur.copy(
-                                                siteThemeMode = if (it) SiteThemeMode.DARK else SiteThemeMode.AUTO,
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.size(20.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = FocalGlyphs.Moon,
+                                                contentDescription = null,
+                                                tint = colors.inkSecondary,
+                                                modifier = Modifier.size(19.dp),
                                             )
                                         }
-                                    },
-                                )
+                                        Spacer(Modifier.width(14.dp))
+                                        Text(
+                                            text = "Site Theme",
+                                            style = typography.bodyCompact.copy(
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 15.sp,
+                                                lineHeight = 20.sp,
+                                            ),
+                                            color = colors.inkPrimary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = "This site",
+                                            style = typography.captionMetadata,
+                                            color = colors.inkSecondary,
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(CircleShape)
+                                            .background(colors.surfacePillSubtle)
+                                            .padding(3.dp)
+                                            .selectableGroup()
+                                            .testTag("site_theme_segmented_pill"),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        val siteThemeOptions = remember {
+                                            listOf(
+                                                Triple(SiteThemeMode.AUTO, "Auto", "site_theme_option_auto"),
+                                                Triple(SiteThemeMode.LIGHT, "Light", "site_theme_option_light"),
+                                                Triple(SiteThemeMode.DARK, "Dark", "site_theme_option_dark"),
+                                            )
+                                        }
+                                        siteThemeOptions.forEach { (mode, label, tag) ->
+                                            val selected = overrides.siteThemeMode == mode
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (selected) colors.surfacePillActive else Color.Transparent,
+                                                    )
+                                                    .selectable(
+                                                        selected = selected,
+                                                        role = Role.RadioButton,
+                                                        onClick = {
+                                                            mutateOverrides { cur ->
+                                                                if (cur.siteThemeMode == mode) {
+                                                                    cur
+                                                                } else {
+                                                                    cur.copy(siteThemeMode = mode)
+                                                                }
+                                                            }
+                                                        },
+                                                    )
+                                                    .testTag(tag)
+                                                    .padding(vertical = 7.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    style = typography.controlPillLabel,
+                                                    color = if (selected) {
+                                                        colors.inkOnPillActive
+                                                    } else {
+                                                        colors.inkSecondary
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (overrides.siteThemeMode == SiteThemeMode.LIGHT && !overrides.javascriptEnabled) {
+                                        Text(
+                                            text = "Full page lightening requires JavaScript. Native light mode is still requested.",
+                                            style = typography.captionMetadata,
+                                            color = colors.inkSecondary,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("site_theme_js_required_note"),
+                                        )
+                                    }
+                                }
                                 FocalHairlineDivider()
                                 FocalToggleRow(
                                     title = "Editorial Fonts",
@@ -1035,7 +1140,9 @@ fun PageMenuAndSiteOverridesSheet(
                                             .fillMaxWidth()
                                             .clip(CircleShape)
                                             .background(colors.surfacePillSubtle)
-                                            .padding(3.dp),
+                                            .padding(3.dp)
+                                            .selectableGroup()
+                                            .testTag("app_theme_segmented_pill"),
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         AppChromeTheme.entries.forEach { option ->
@@ -1047,7 +1154,12 @@ fun PageMenuAndSiteOverridesSheet(
                                                     .background(
                                                         if (selected) colors.surfacePillActive else Color.Transparent,
                                                     )
-                                                    .clickable { onUpdateAppTheme(option) }
+                                                    .selectable(
+                                                        selected = selected,
+                                                        role = Role.RadioButton,
+                                                        onClick = { onUpdateAppTheme(option) },
+                                                    )
+                                                    .testTag("app_theme_option_${option.id}")
                                                     .padding(vertical = 7.dp),
                                                 contentAlignment = Alignment.Center,
                                             ) {

@@ -1450,10 +1450,83 @@ internal fun FocalRootCoordinator(
         }
     }
 
-    val tabGlassCache = remember { LinkedHashMap<String, GlassLuminanceState>(16, 0.75f, true) }
-    val domainGlassCache = remember { LinkedHashMap<String, GlassLuminanceState>(24, 0.75f, true) }
+    val glassCache = remember { GlassLuminanceCache() }
+    val appliedGlassContextHolder = remember {
+        object {
+            var value: GlassSampleContext? = null
+        }
+    }
+    LaunchedEffect(privateTabs.isEmpty()) {
+        if (privateTabs.isEmpty()) {
+            glassCache.clearPrivate()
+        }
+    }
 
-    // Record settled live PixelCopy samples per tabId (and per non-private domain for Undo/revisit)
+    // Apply cached/preview-sampled glass polarity FIRST on tab switch, Undo restore, site theme
+    // change, or modal overlay dismissal (zero outgoing-tab/mode color bleed or 300-800ms theme lag),
+    // then confirm with a fast settled PixelCopy readback.
+    LaunchedEffect(
+        selectedTabId,
+        currentOrigin,
+        activeSessionIsPrivate,
+        hasLoadedWebUrl,
+        hasActiveLoadError,
+        overlaySheet == ActiveOverlaySheet.None,
+        effectiveOverrides.siteThemeMode,
+        isInPictureInPictureMode,
+    ) {
+        if (!hasLoadedWebUrl || hasActiveLoadError) {
+            settleSampleJob?.cancel()
+            appliedGlassContextHolder.value = null
+            adaptiveGlass.resetToDarkOled()
+        } else if (
+            activeSession.isPrivate == activeSessionIsPrivate &&
+            overlaySheet == ActiveOverlaySheet.None &&
+            !isInPictureInPictureMode
+        ) {
+            val tabId = selectedTabId
+            val themeMode = effectiveOverrides.siteThemeMode
+            val normalizedOrigin = OriginKeyNormalizer.normalize(currentOrigin)
+            val previewBitmap = if (themeMode == SiteThemeMode.AUTO) {
+                sessionVm.getCachedPreviewBitmap(tabId)
+            } else {
+                null
+            }
+            val cached = glassCache.resolve(
+                tabId = tabId,
+                rawOrigin = normalizedOrigin,
+                isPrivate = activeSessionIsPrivate,
+                siteThemeMode = themeMode,
+                previewBitmap = previewBitmap,
+            )
+            if (cached != null) {
+                adaptiveGlass.applyCachedState(cached)
+            } else {
+                adaptiveGlass.resetSurfaceForPendingSample(
+                    defaultDarkGlass = GlassLuminanceCache.defaultPendingDarkGlass(
+                        siteThemeMode = themeMode,
+                        appDarkUi = appDarkUi,
+                        activeSessionIsPrivate = activeSessionIsPrivate,
+                    ),
+                )
+            }
+            appliedGlassContextHolder.value = tabId?.let {
+                GlassSampleContext(
+                    tabId = it,
+                    normalizedOrigin = normalizedOrigin,
+                    isPrivate = activeSessionIsPrivate,
+                    siteThemeMode = themeMode,
+                )
+            }
+            if (activeSessionState?.isLoading != true) {
+                scheduleSettledGlassSample(90L)
+            }
+        }
+    }
+
+    // Record settled live PixelCopy samples AFTER restore/reset, verifying glassState matches the
+    // currently applied (tab, origin, aperture, siteThemeMode) context so stale outgoing samples
+    // can never poison incoming LIGHT or tab cache entries.
     LaunchedEffect(
         glassState,
         selectedTabId,
@@ -1466,6 +1539,14 @@ internal fun FocalRootCoordinator(
         activeSessionState?.isLoading,
     ) {
         val tabId = selectedTabId ?: return@LaunchedEffect
+        val themeMode = effectiveOverrides.siteThemeMode
+        val normalizedOrigin = OriginKeyNormalizer.normalize(currentOrigin)
+        val currentContext = GlassSampleContext(
+            tabId = tabId,
+            normalizedOrigin = normalizedOrigin,
+            isPrivate = activeSessionIsPrivate,
+            siteThemeMode = themeMode,
+        )
         if (
             activeSession != null &&
             activeSession.isPrivate == activeSessionIsPrivate &&
@@ -1473,69 +1554,17 @@ internal fun FocalRootCoordinator(
             hasLoadedWebUrl &&
             !hasActiveLoadError &&
             activeSessionState?.isLoading != true &&
-            glassState.sampledSurfaceArgb != null
+            appliedGlassContextHolder.value == currentContext &&
+            adaptiveGlass.state.value == glassState &&
+            adaptiveGlass.state.value.sampledSurfaceArgb != null
         ) {
-            val themeMode = effectiveOverrides.siteThemeMode
-            val tabKey = "$tabId:${themeMode.name}"
-            tabGlassCache[tabKey] = glassState
-            while (tabGlassCache.size > 24) {
-                val eldest = tabGlassCache.entries.firstOrNull()?.key ?: break
-                tabGlassCache.remove(eldest)
-            }
-            if (!activeSessionIsPrivate && currentOrigin.isNotBlank()) {
-                val domainKey = "$currentOrigin:${themeMode.name}"
-                domainGlassCache[domainKey] = glassState
-                while (domainGlassCache.size > 32) {
-                    val eldest = domainGlassCache.entries.firstOrNull()?.key ?: break
-                    domainGlassCache.remove(eldest)
-                }
-            }
-        }
-    }
-
-    // Apply cached/preview-sampled glass polarity immediately on tab switch, Undo restore, or
-    // modal overlay dismissal (zero outgoing-tab color bleed or 300-800ms theme lag), then confirm
-    // with a fast settled PixelCopy readback.
-    LaunchedEffect(
-        selectedTabId,
-        currentOrigin,
-        activeSessionIsPrivate,
-        hasLoadedWebUrl,
-        hasActiveLoadError,
-        overlaySheet == ActiveOverlaySheet.None,
-        effectiveOverrides.siteThemeMode,
-    ) {
-        if (!hasLoadedWebUrl || hasActiveLoadError) {
-            settleSampleJob?.cancel()
-            adaptiveGlass.resetToDarkOled()
-        } else if (
-            activeSession.isPrivate == activeSessionIsPrivate &&
-            overlaySheet == ActiveOverlaySheet.None &&
-            !isInPictureInPictureMode
-        ) {
-            val tabId = selectedTabId
-            val themeMode = effectiveOverrides.siteThemeMode
-            val cached = tabId?.let { tabGlassCache["$it:${themeMode.name}"] }
-                ?: if (themeMode == SiteThemeMode.AUTO) {
-                    sessionVm.getCachedPreviewBitmap(tabId)?.let { bmp ->
-                        AdaptiveGlassController.sampleFromPreviewBitmap(bmp)
-                    }
-                } else {
-                    null
-                }
-                ?: if (!activeSessionIsPrivate && currentOrigin.isNotBlank()) {
-                    domainGlassCache["$currentOrigin:${themeMode.name}"]
-                } else {
-                    null
-                }
-            if (cached != null) {
-                adaptiveGlass.applyCachedState(cached)
-            } else {
-                adaptiveGlass.resetSurfaceForPendingSample(defaultDarkGlass = appDarkUi || activeSessionIsPrivate)
-            }
-            if (activeSessionState?.isLoading != true) {
-                scheduleSettledGlassSample(90L)
-            }
+            glassCache.record(
+                tabId = tabId,
+                rawOrigin = normalizedOrigin,
+                isPrivate = activeSessionIsPrivate,
+                siteThemeMode = themeMode,
+                state = glassState,
+            )
         }
     }
 
@@ -3051,5 +3080,13 @@ internal fun FocalRootCoordinator(
         }
     }
 }
+
+private data class GlassSampleContext(
+    val tabId: String,
+    val normalizedOrigin: String,
+    val isPrivate: Boolean,
+    val siteThemeMode: SiteThemeMode,
+)
+
 
 

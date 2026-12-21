@@ -526,30 +526,37 @@ class FocalComposeUiHarnessTest {
         val actionsSnap = composeRule.captureSnapshotPng("04a_page_menu_actions.png")
         assertTrue(actionsSnap.length() > 1_000L)
 
-        // Switch to Site Settings subtab and verify per-site toggles + configurable App Theme (Dark default)
+        // Switch to Site Settings subtab and verify per-site Site Theme pill + independent App Theme (Rule C1)
         composeRule.onAllNodesWithText("Site Settings")[0].performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Block Ads & Trackers").assertIsDisplayed()
-        composeRule.onNodeWithText("Dark Web Pages").assertIsDisplayed()
+        composeRule.onNodeWithText("Dark Web Pages").assertDoesNotExist()
+        composeRule.onNodeWithText("Site Theme").assertIsDisplayed()
+        composeRule.onNodeWithTag("site_theme_segmented_pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("site_theme_option_auto").assertIsDisplayed()
+        composeRule.onNodeWithTag("site_theme_option_light").assertIsDisplayed()
+        composeRule.onNodeWithTag("site_theme_option_dark").assertIsDisplayed()
+        composeRule.onNodeWithTag("site_theme_js_required_note").assertDoesNotExist()
         composeRule.onNodeWithText("Editorial Fonts").assertIsDisplayed()
         composeRule.onNodeWithText("App Theme").assertIsDisplayed()
-        composeRule.onNodeWithText("Dark").assertIsDisplayed()
-        composeRule.onNodeWithText("Light").assertIsDisplayed()
-        composeRule.onNodeWithText("System").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_theme_segmented_pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_theme_option_dark").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_theme_option_light").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_theme_option_system").assertIsDisplayed()
 
         val settingsSnap = composeRule.captureSnapshotPng("04b_page_menu_site_settings.png")
         assertTrue(settingsSnap.length() > 1_000L)
 
-        // Switching App Theme updates callback cleanly across Light -> System -> Dark
-        composeRule.onNodeWithText("Light").performClick()
+        // Switching App Theme updates callback cleanly across Light -> System -> Dark without colliding with Site Theme
+        composeRule.onNodeWithTag("app_theme_option_light").performClick()
         composeRule.waitForIdle()
         assertEquals(AppChromeTheme.LIGHT, latestAppTheme)
 
-        composeRule.onNodeWithText("System").performClick()
+        composeRule.onNodeWithTag("app_theme_option_system").performClick()
         composeRule.waitForIdle()
         assertEquals(AppChromeTheme.SYSTEM, latestAppTheme)
 
-        composeRule.onNodeWithText("Dark").performClick()
+        composeRule.onNodeWithTag("app_theme_option_dark").performClick()
         composeRule.waitForIdle()
         assertEquals(AppChromeTheme.DARK, latestAppTheme)
     }
