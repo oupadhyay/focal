@@ -403,6 +403,23 @@ class FocalDarkReaderEngineTest {
         assertTrue("Expected 0 light-mode foreground colors below 4.5:1 on #F8F9FA, got: $failures", failures.isEmpty())
     }
 
+    @Test
+    fun documentStartScript_isGatedToTopLevelPagesOfTheSavedOrigin() {
+        assertNull(FocalDarkReaderEngine.buildDocumentStartScript("example.com", SiteThemeMode.AUTO))
+        assertNull(FocalDarkReaderEngine.buildDocumentStartScript("", SiteThemeMode.DARK))
+        assertNull(FocalDarkReaderEngine.buildDocumentStartScript("a'||alert(1)||'", SiteThemeMode.DARK))
+
+        val dark = FocalDarkReaderEngine.buildDocumentStartScript("Example.com", SiteThemeMode.DARK)!!
+        assertTrue(dark.contains("if (window.top !== window) return;"))
+        assertTrue(dark.contains("if (host !== 'example.com') return;"))
+        assertTrue(dark.contains("window.__focalDarkReader.enable();"))
+        assertBalancedJsDelimiters(dark)
+
+        val light = FocalDarkReaderEngine.buildDocumentStartScript("example.com", SiteThemeMode.LIGHT)!!
+        assertTrue(light.contains("window.__focalDarkReader.enable('light');"))
+        assertBalancedJsDelimiters(light)
+    }
+
     private fun assertBalancedJsDelimiters(script: String) {
         val stack = ArrayDeque<Char>()
         var inSingleQuote = false

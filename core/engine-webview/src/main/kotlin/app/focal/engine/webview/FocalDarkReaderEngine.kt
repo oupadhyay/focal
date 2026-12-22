@@ -299,6 +299,38 @@ object FocalDarkReaderEngine {
     }
 
     /**
+     * Returns a `DOCUMENT_START` script that themes the page before its first paint, or `null`
+     * when [mode] is [SiteThemeMode.AUTO] or [origin] is blank.
+     *
+     * The script stays registered on the WebView across navigations and redirects, so it checks
+     * that the live document is a top-level page of [origin] before doing anything. It waits for
+     * `<head>` to be parsed (still before first paint) so the base stylesheet lands in the same
+     * place as the later `onPageCommitVisible` injection.
+     */
+    fun buildDocumentStartScript(origin: String, mode: SiteThemeMode): String? {
+        if (mode == SiteThemeMode.AUTO) return null
+        val safeOrigin = origin.trim().lowercase()
+        if (safeOrigin.isEmpty() || safeOrigin.any { it in "'\\\n\r\u2028\u2029" }) return null
+        return """
+            (function() {
+              if (window.top !== window) return;
+              const host = (location.hostname || '').toLowerCase().replace(/^www\./, '');
+              if (host !== '$safeOrigin') return;
+              function start() {
+                ${buildEnableScript(mode)}
+              }
+              if (document.head) { start(); return; }
+              const headObserver = new MutationObserver(function() {
+                if (!document.head) return;
+                headObserver.disconnect();
+                start();
+              });
+              headObserver.observe(document, { childList: true, subtree: true });
+            })();
+        """.trimIndent()
+    }
+
+    /**
      * Returns JavaScript that cleanly disables Focal's Dynamic Dark Reader engine, disconnects its
      * MutationObserver, removes injected stylesheets, and restores every original inline style.
      */
@@ -371,6 +403,7 @@ object FocalDarkReaderEngine {
               canvasCtx: null,
               domReadyHandler: null,
               loadHandler: null,
+              sheetLoadHandler: null,
               colorSchemeMql: null,
               colorSchemeHandler: null
             };
@@ -937,8 +970,32 @@ object FocalDarkReaderEngine {
               return updates.length > 0 ? { el: el, updates: updates } : null;
             }
 
+            // While the page loads, sites with `transition: background-color` would otherwise
+            // animate from their original color to the themed one. Suspend transitions only for
+            // the duration of one themed write; settled pages keep all of their animations.
             function processElements(elements) {
               if (!state.enabled || elements.length === 0) return;
+              const base = document.getElementById(BASE_STYLE_ID);
+              const sheet = (document.readyState !== 'complete' && base) ? base.sheet : null;
+              let ruleIndex = -1;
+              if (sheet) {
+                try {
+                  ruleIndex = sheet.insertRule(
+                    '*, *::before, *::after { transition: none !important; }', sheet.cssRules.length);
+                } catch (_) {}
+              }
+              try {
+                applyThemeToElements(elements);
+              } finally {
+                if (ruleIndex >= 0) {
+                  // Commit the new colors before transitions come back.
+                  if (document.body) void document.body.offsetWidth;
+                  try { sheet.deleteRule(ruleIndex); } catch (_) {}
+                }
+              }
+            }
+
+            function applyThemeToElements(elements) {
 
               // Perform any deferred class/theme restore and style-diff pruning inline inside the
               // rAF batch right before reading computed styles to eliminate white flashes.
@@ -1038,7 +1095,10 @@ object FocalDarkReaderEngine {
                   reevaluateRootDarkness();
                 }
                 if (state.pendingHead < state.pendingQueue.length) {
-                  const end = Math.min(state.pendingHead + 350, state.pendingQueue.length);
+                  // While the page is still loading, clear the backlog in one frame so unthemed
+                  // elements are never painted; afterwards keep the smaller jank-free chunks.
+                  const chunkSize = document.readyState === 'complete' ? 350 : 4000;
+                  const end = Math.min(state.pendingHead + chunkSize, state.pendingQueue.length);
                   const chunk = state.pendingQueue.slice(state.pendingHead, end);
                   state.pendingHead = end;
                   if (state.pendingHead >= state.pendingQueue.length) {
@@ -1070,7 +1130,12 @@ object FocalDarkReaderEngine {
                 if (state.mode === 'light' && !state.rootNeedsLight) {
                   for (let i = 0; i < mutations.length; i++) {
                     const m = mutations[i];
-                    if (
+                    if (m.type === 'childList') {
+                      // Decide as soon as <body> streams in rather than at DOMContentLoaded.
+                      if (document.readyState === 'loading' && document.body && m.target.id !== BASE_STYLE_ID) {
+                        state.needsRootReeval = true;
+                      }
+                    } else if (
                       m.type === 'attributes' &&
                       (m.target === document.documentElement || m.target === document.body) &&
                       (m.attributeName === 'data-theme' || m.attributeName === 'data-color-mode' || m.attributeName === 'class')
@@ -1290,6 +1355,17 @@ object FocalDarkReaderEngine {
                   };
                   window.addEventListener('load', state.loadHandler, { once: true });
                 }
+                if (!state.sheetLoadHandler && document.readyState !== 'complete') {
+                  // Late stylesheets can repaint already-visited elements; re-check them in the
+                  // same frame instead of waiting for window 'load'.
+                  state.sheetLoadHandler = function(e) {
+                    const t = e.target;
+                    if (!state.enabled || !t || t.tagName !== 'LINK' || !t.sheet) return;
+                    state.needsRootReeval = true;
+                    scheduleFlush();
+                  };
+                  document.addEventListener('load', state.sheetLoadHandler, true);
+                }
                 if (!state.colorSchemeHandler && typeof window.matchMedia === 'function') {
                   try {
                     const mql = window.matchMedia('(prefers-color-scheme: dark)');
@@ -1334,6 +1410,10 @@ object FocalDarkReaderEngine {
                 if (state.loadHandler) {
                   window.removeEventListener('load', state.loadHandler);
                   state.loadHandler = null;
+                }
+                if (state.sheetLoadHandler) {
+                  document.removeEventListener('load', state.sheetLoadHandler, true);
+                  state.sheetLoadHandler = null;
                 }
                 if (state.colorSchemeMql && state.colorSchemeHandler) {
                   try {

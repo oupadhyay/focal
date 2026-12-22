@@ -322,6 +322,8 @@ class WebViewSession internal constructor(
     private val documentScriptHandlers = mutableListOf<ScriptHandler>()
     private var gpcScriptHandler: ScriptHandler? = null
     private var cookieBannerScriptHandler: ScriptHandler? = null
+    private var siteThemeScriptHandler: ScriptHandler? = null
+    private var siteThemeScriptKey: Pair<String, SiteThemeMode>? = null
     private val historyFrames = HistoryFrameStore()
     private val lastObservedRulesGeneration = AtomicLong(adblockController.filterRulesGeneration.value)
     private val recentDeAmpedUrls = LinkedHashMap<String, Long>()
@@ -755,6 +757,34 @@ class WebViewSession internal constructor(
         } else {
             runCatching { cookieBannerScriptHandler?.remove() }
             cookieBannerScriptHandler = null
+        }
+    }
+
+    /**
+     * Registers the saved Site Theme as a document-start script so reloads and navigations paint
+     * themed from the first frame. `onPageCommitVisible` stays as the fallback for redirects and
+     * older WebViews.
+     */
+    private fun syncSiteThemeScriptHandler(overrides: OriginOverrides) {
+        if (!pool.isFeatureSupportedCached(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        val key = (overrides.origin to overrides.siteThemeMode).takeIf {
+            overrides.javascriptEnabled &&
+                overrides.origin.isNotBlank() &&
+                overrides.siteThemeMode != SiteThemeMode.AUTO
+        }
+        if (key == siteThemeScriptKey) return
+        runCatching { siteThemeScriptHandler?.remove() }
+        siteThemeScriptHandler = null
+        siteThemeScriptKey = key
+        val script = key?.let { (origin, mode) ->
+            FocalDarkReaderEngine.buildDocumentStartScript(origin, mode)
+        } ?: return
+        runCatching {
+            siteThemeScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                webView,
+                script,
+                ALLOWED_BRIDGE_ORIGIN_RULES,
+            )
         }
     }
 
@@ -2372,7 +2402,8 @@ class WebViewSession internal constructor(
                 appliedDynamicThemeMode = null
                 targetView.evaluateJavascript(FocalDarkReaderEngine.buildDisableScript(), null)
             }
-            // 3. Sync cookie-banner handler & WebSettings (including ALGORITHMIC_DARKENING gate)
+            // 3. Sync document-start handlers & WebSettings (including ALGORITHMIC_DARKENING gate)
+            syncSiteThemeScriptHandler(normalized)
             syncCookieBannerScriptHandler(targetView)
             uaChanged = applySettingsForOverrides(targetView, normalized, desiredUa)
             if (targetView !== webView) {
@@ -3517,6 +3548,9 @@ class WebViewSession internal constructor(
             gpcScriptHandler = null
             runCatching { cookieBannerScriptHandler?.remove() }
             cookieBannerScriptHandler = null
+            runCatching { siteThemeScriptHandler?.remove() }
+            siteThemeScriptHandler = null
+            siteThemeScriptKey = null
             documentScriptHandlers.forEach { handler -> runCatching { handler.remove() } }
             documentScriptHandlers.clear()
             layoutChangeListener?.let { listener ->
