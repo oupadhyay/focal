@@ -1211,20 +1211,27 @@ class FocalComposeUiHarnessTest {
         composeRule.waitForIdle()
         assertEquals(SearchEnginePreset.KAGI, latestSettings.searchEngine)
 
-        // Back to Root hub -> Navigate into Appearance & verify per-category Tab Tidying
+        // Back to Root hub -> Navigate into Appearance & verify Tab View + per-category Tab Tidying
         composeRule.onNodeWithTag("settings_subpage_back").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_row_appearance").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("App Theme").assertIsDisplayed()
-        composeRule.onNodeWithText("Hide Bar on Scroll").assertIsDisplayed()
-        composeRule.onNodeWithText("Open Links in Apps").assertIsDisplayed()
-        composeRule.onNodeWithText("Auto-Tidy by Category").assertIsDisplayed()
-        composeRule.onNodeWithText("24h · Kept 30d").assertIsDisplayed()
-        composeRule.onNodeWithTag("auto_tidy_space_row_reading").performClick()
+        composeRule.onNodeWithTag("settings_tab_view_selector").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_tab_view_grid").performClick()
+        composeRule.waitForIdle()
+        assertEquals(app.focal.design.TabSwitcherViewMode.GRID, latestSettings.tabSwitcherViewMode)
+        composeRule.onNodeWithTag("settings_tab_view_stack").performClick()
+        composeRule.waitForIdle()
+        assertEquals(app.focal.design.TabSwitcherViewMode.STACK, latestSettings.tabSwitcherViewMode)
+        composeRule.onNodeWithText("Hide Bar on Scroll").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Open Links in Apps").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Auto-Tidy by Category").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("24h · Kept 30d").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auto_tidy_space_row_reading").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("reading" to false), toggledSpaces)
-        composeRule.onNodeWithText("Kept open").assertIsDisplayed()
+        composeRule.onNodeWithText("Kept open").performScrollTo().assertIsDisplayed()
         val appearanceSnap = composeRule.captureSnapshotPng("20_settings_appearance_tab_tidying.png")
         assertTrue(appearanceSnap.length() > 1_000L)
 
@@ -1478,13 +1485,19 @@ class FocalComposeUiHarnessTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Auto-tidy · 24h").assertIsDisplayed()
+        composeRule.onNodeWithTag("tab_switcher_auto_tidy_toggle").assertIsDisplayed()
+        composeRule.onNodeWithText("Auto-tidy on").assertDoesNotExist()
         composeRule.onNodeWithTag("tab_switcher_auto_tidy_toggle").performClick()
         composeRule.waitForIdle()
 
         assertEquals(listOf("reading" to false), toggled)
         composeRule.onNodeWithText("Auto-tidy off").assertIsDisplayed()
         composeRule.onNodeWithText("Kept").assertIsDisplayed()
+
+        // Flashed label auto-collapses smoothly back to compact icon-only pill
+        composeRule.mainClock.advanceTimeBy(2_000L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Auto-tidy off").assertDoesNotExist()
 
         composeRule.onNodeWithText("Tidied (1)").performClick()
         composeRule.waitForIdle()

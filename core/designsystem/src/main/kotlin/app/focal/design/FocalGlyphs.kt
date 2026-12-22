@@ -742,4 +742,83 @@ object FocalGlyphs {
             lineTo(10.8f, 13.2f)
         }
     }
+
+    val Stack: ImageVector by lazy {
+        strokeIcon("FocalTabStack", strokeWidth = 1.85f) {
+            // Centered rounded card (6, 4)..(18, 20), rx = 2.5
+            moveTo(8.5f, 4.0f)
+            lineTo(15.5f, 4.0f)
+            arcTo(2.5f, 2.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 18.0f, 6.5f)
+            lineTo(18.0f, 17.5f)
+            arcTo(2.5f, 2.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 15.5f, 20.0f)
+            lineTo(8.5f, 20.0f)
+            arcTo(2.5f, 2.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 6.0f, 17.5f)
+            lineTo(6.0f, 6.5f)
+            arcTo(2.5f, 2.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 8.5f, 4.0f)
+            close()
+            // Left peeking card rim at x = 3
+            moveTo(3.0f, 7.0f)
+            lineTo(3.0f, 17.0f)
+            // Right peeking card rim at x = 21
+            moveTo(21.0f, 7.0f)
+            lineTo(21.0f, 17.0f)
+        }
+    }
+
+    val Grid: ImageVector by lazy {
+        strokeIcon("FocalTabGrid", strokeWidth = 1.85f) {
+            fun roundedSquare(x: Float, y: Float, size: Float, r: Float) {
+                moveTo(x + r, y)
+                lineTo(x + size - r, y)
+                arcTo(r, r, 0f, isMoreThanHalf = false, isPositiveArc = true, x + size, y + r)
+                lineTo(x + size, y + size - r)
+                arcTo(r, r, 0f, isMoreThanHalf = false, isPositiveArc = true, x + size - r, y + size)
+                lineTo(x + r, y + size)
+                arcTo(r, r, 0f, isMoreThanHalf = false, isPositiveArc = true, x, y + size - r)
+                lineTo(x, y + r)
+                arcTo(r, r, 0f, isMoreThanHalf = false, isPositiveArc = true, x + r, y)
+                close()
+            }
+            roundedSquare(3.5f, 3.5f, 7.0f, 1.5f)
+            roundedSquare(13.5f, 3.5f, 7.0f, 1.5f)
+            roundedSquare(3.5f, 13.5f, 7.0f, 1.5f)
+            roundedSquare(13.5f, 13.5f, 7.0f, 1.5f)
+        }
+    }
+
+    val List: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "FocalTabList",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                fill = null,
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.85f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(8.0f, 6.0f)
+                lineTo(20.0f, 6.0f)
+                moveTo(8.0f, 12.0f)
+                lineTo(20.0f, 12.0f)
+                moveTo(8.0f, 18.0f)
+                lineTo(20.0f, 18.0f)
+            }
+            path(fill = SolidColor(Color.White)) {
+                fun dot(cx: Float, cy: Float, r: Float) {
+                    moveTo(cx + r, cy)
+                    arcTo(r, r, 0f, isMoreThanHalf = true, isPositiveArc = true, cx - r, cy)
+                    arcTo(r, r, 0f, isMoreThanHalf = true, isPositiveArc = true, cx + r, cy)
+                    close()
+                }
+                dot(4.0f, 6.0f, 1.2f)
+                dot(4.0f, 12.0f, 1.2f)
+                dot(4.0f, 18.0f, 1.2f)
+            }
+        }.build()
+    }
 }

@@ -764,19 +764,40 @@ internal fun TopTabGroupsStrip(
     isDraggingTab: Boolean = false,
     hoveredDropSpaceId: String? = null,
     onSpacePillBoundsChanged: (spaceId: String, rectInRoot: Rect) -> Unit = { _, _ -> },
+    onStripViewportBoundsChanged: (Rect) -> Unit = {},
     onSelectSpace: (String) -> Unit,
     onSelectPrivate: () -> Unit,
     onManageSpaces: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
+    val scrollState = rememberScrollState()
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .onGloballyPositioned { coords ->
+                onStripViewportBoundsChanged(coords.boundsInRoot())
+            }
+            .graphicsLayer {
+                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+            }
+            .drawWithContent {
+                drawContent()
+                if (scrollState.canScrollForward && size.width > 0f) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0.0f to Color.Black,
+                            0.88f to Color.Black,
+                            1.0f to Color.Transparent,
+                        ),
+                        blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                    )
+                }
+            }
+            .horizontalScroll(scrollState)
+            .padding(end = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         spaces.forEach { space ->
@@ -809,6 +830,7 @@ internal fun TopTabGroupsStrip(
 
             Row(
                 modifier = Modifier
+                    .height(32.dp)
                     .onGloballyPositioned { coords ->
                         onSpacePillBoundsChanged(space.id, coords.boundsInRoot())
                     }
@@ -827,13 +849,13 @@ internal fun TopTabGroupsStrip(
                         },
                     )
                     .clickable(enabled = !isDraggingTab) { onSelectSpace(space.id) }
-                    .padding(horizontal = 13.dp, vertical = 8.dp),
+                    .padding(horizontal = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.dp)
                         .clip(CircleShape)
                         .background(dotColor),
                 )
@@ -856,21 +878,22 @@ internal fun TopTabGroupsStrip(
         // Private Aperture ◎ group chip (dimmed & non-droppable while moving a normal tab)
         Row(
             modifier = Modifier
+                .height(32.dp)
                 .graphicsLayer {
                     alpha = if (isDraggingTab) 0.35f else 1f
                 }
                 .clip(CircleShape)
                 .background(if (isPrivateAperture) colors.surfacePillActive else colors.surfacePillSubtle)
                 .clickable(enabled = !isDraggingTab, onClick = onSelectPrivate)
-                .padding(horizontal = 13.dp, vertical = 8.dp),
+                .padding(horizontal = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Icon(
                 imageVector = FocalGlyphs.Aperture,
                 contentDescription = null,
                 tint = if (isPrivateAperture) colors.inkOnPillActive else colors.inkSecondary,
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(13.dp),
             )
             Text(
                 text = "Private",

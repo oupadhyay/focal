@@ -80,6 +80,8 @@ Lapp/focal/feature/browser/FocalBottomBarKt$*;
 HSPLapp/focal/feature/browser/FocalBottomBarKt$*;->**(**)**
 Lapp/focal/feature/tabs/TabSwitcherSheetKt;
 HSPLapp/focal/feature/tabs/TabSwitcherSheetKt;->**(**)**
+Lapp/focal/feature/tabs/TabSwitcherViewsKt;
+HSPLapp/focal/feature/tabs/TabSwitcherViewsKt;->**(**)**
 Lapp/focal/feature/tabs/TabDeckPhysics;
 HSPLapp/focal/feature/tabs/TabDeckPhysics;->**(**)**
 

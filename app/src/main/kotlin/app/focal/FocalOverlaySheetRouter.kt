@@ -585,6 +585,10 @@ internal fun FocalOverlaySheetRouter(
                             onManageSpaces = {
                                 onOpenGlobalSettings(SettingsSubPage.SpacesManager)
                             },
+                            viewMode = browserSettings.tabSwitcherViewMode,
+                            onChangeViewMode = { nextMode ->
+                                onUpdateBrowserSettings(browserSettings.copy(tabSwitcherViewMode = nextMode))
+                            },
                         )
                     }
 

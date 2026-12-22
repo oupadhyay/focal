@@ -74,8 +74,16 @@ class BatteryAndResourceLifecycleTest {
 
     @After
     fun tearDown() {
-        createdViewModels.forEach { it.viewModelScope.cancel() }
+        val jobs = createdViewModels.mapNotNull { vm ->
+            vm.viewModelScope.cancel()
+            vm.viewModelScope.coroutineContext[kotlinx.coroutines.Job]
+        }
         createdViewModels.clear()
+        val deadlineNs = System.nanoTime() + 2_000_000_000L
+        while (System.nanoTime() < deadlineNs && jobs.any { !it.isCompleted }) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            Thread.sleep(10L)
+        }
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
         Thread.sleep(50L)
         FocalMediaBridge.clearAll()

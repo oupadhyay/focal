@@ -244,22 +244,27 @@ fun GlobalSettingsSheet(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.52f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            )
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+        modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.BottomCenter,
     ) {
+        // Keep backdrop dismiss scrim as a sibling behind the sheet so clickable mergeDescendants
+        // never swallows non-clickable descendant testTags (e.g., segmented pills & section controls).
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.52f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
         SmokedGlassBox(
             shape = FocalGeometry.SheetOuterShape,
             glassTintState = sheetGlassTint,
             borderSpecular = colors.borderSpecular,
             modifier = Modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
                 .widthIn(max = 580.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 10.dp)

@@ -1,6 +1,7 @@
 package app.focal.feature.tabs
 
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -12,6 +13,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -42,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +75,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -87,6 +91,8 @@ import app.focal.design.FocalGlyphs
 import app.focal.design.FocalMotion
 import app.focal.design.FocalTheme
 import app.focal.design.SpaceAmbientPalette
+import app.focal.design.TabSwitcherViewMode
+import app.focal.design.TabTidyPillPalette
 import app.focal.design.shaders.SmokedGlassBox
 import app.focal.sync.PeerDevicePresence
 import kotlinx.collections.immutable.ImmutableList
@@ -105,16 +111,15 @@ import kotlin.math.roundToInt
 import kotlin.math.sign
 
 /**
- * Screen 06 · YAB-Style Stacked Card-Deck Tab Switcher with Top Space Groups.
+ * Screen 06 · YAB-Style Tab Switcher with Top Space Groups and Switchable Stack / Grid / List Views.
  *
  * Layout:
- * - **Top Group Strip**: Horizontal capsule switcher for Space groups (`Personal`, `Work`,
- *   `Reading`, custom spaces) + `Private ◎` directly above the tab deck. Acts as magnetic
- *   drop targets when pressing and holding a tab card to move it between groups.
- * - **Center Stacked Deck**: Full-height portrait live preview cards driven by a continuous-`focus`
- *   120Hz GPU-only physics card deck ([TabDeckPhysics]) with multi-tab momentum flings, floating
- *   favicon + title header above each card's top edge, `×` close button, swipe-up-to-close, and
- *   press-and-hold drag-to-group.
+ * - **Concept 2 Single-Row Header**: Horizontally scrollable Space groups (`Personal`, `Work`,
+ *   `Reading`, custom spaces) + `Private ◎` with right-edge fade mask, paired with compact `32.dp`
+ *   pinned `[View]` and `[Auto-tidy]` (or Private `[Close All]`) expandable pills on the right.
+ * - **Center View (`Stack` / `Grid` / `List`)**: Switchable 120Hz stacked card deck
+ *   ([TabDeckPhysics]), 2-column live-preview Grid, or compact List rows — all sharing full close,
+ *   swipe-to-close, Undo, and press-and-hold drag-to-Space parity.
  * - **Bottom 3-Button YAB Dock**: Circular **Bookmarks** button (left), wide **`+`** New Tab
  *   capsule (center), and circular **`✓`** Done button (right).
  */
@@ -150,6 +155,8 @@ fun TabSwitcherSheet(
     onUndoCloseTab: (() -> Unit)? = null,
     onDismissUndoCloseTab: () -> Unit = {},
     onManageSpaces: (() -> Unit)? = null,
+    viewMode: TabSwitcherViewMode = TabSwitcherViewMode.STACK,
+    onChangeViewMode: ((TabSwitcherViewMode) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
@@ -162,8 +169,8 @@ fun TabSwitcherSheet(
     }
 
     // Instant local optimistic close tombstones (monotonically unique because undoCloseTab mints a
-    // fresh UUID) so swiping up or tapping × removes the card and decrements Space badges on
-    // frame 0 with zero waiting on upstream Room/Router propagation.
+    // fresh UUID) so swiping up/horizontally or tapping × removes the card and decrements Space
+    // badges on frame 0 with zero waiting on upstream Room/Router propagation.
     var locallyClosedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var locallyClosedSpaceByTabId by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val effectiveActiveTabs = remember(activeTabs, locallyClosedIds) {
@@ -206,6 +213,8 @@ fun TabSwitcherSheet(
     val canDragBetweenGroups = !isPrivateAperture && spaces.any { it.id != activeSpaceId }
 
     var sheetRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val rawSpacePillBounds = remember { mutableMapOf<String, Rect>() }
+    var stripViewportBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
     val spaceDropTargets = remember { mutableStateMapOf<String, Rect>() }
     val dragPointerInRootState = remember { mutableStateOf(Offset.Zero) }
     var activeTabDrag by remember { mutableStateOf<ActiveTabDragState?>(null) }
@@ -217,6 +226,35 @@ fun TabSwitcherSheet(
 
     val dropSlopHorizontalPx = with(density) { 8.dp.toPx() }
     val dropSlopVerticalPx = with(density) { 22.dp.toPx() }
+    val minDropVisibleWidthPx = with(density) { 12.dp.toPx() }
+
+    fun recomputeClippedDropTargets() {
+        val viewport = stripViewportBoundsInRoot
+        val currentIds = spaces.mapTo(HashSet()) { it.id }
+        val staleKeys = spaceDropTargets.keys.filter { it !in currentIds }
+        for (stale in staleKeys) {
+            spaceDropTargets.remove(stale)
+        }
+        for ((spaceId, rawRect) in rawSpacePillBounds) {
+            if (spaceId !in currentIds) continue
+            val clipped = if (viewport != null && viewport.width > 0f && viewport.height > 0f) {
+                clipDropTargetToViewport(
+                    pillBoundsInRoot = rawRect,
+                    viewportBoundsInRoot = viewport,
+                    minVisibleWidthPx = minDropVisibleWidthPx,
+                )
+            } else {
+                rawRect.takeIf { it.width >= minDropVisibleWidthPx && it.height > 0f }
+            }
+            if (clipped != null) {
+                spaceDropTargets[spaceId] = clipped
+            } else {
+                // Never store Rect.Zero (resolveHoveredDropSpaceId's top<=0 clamp would turn it into a phantom hit box)
+                spaceDropTargets.remove(spaceId)
+            }
+        }
+    }
+
     val validDropTargetIds = remember(spaces, activeSpaceId, isPrivateAperture) {
         if (isPrivateAperture) {
             emptySet()
@@ -242,7 +280,86 @@ fun TabSwitcherSheet(
     val latestCommitCloseTab = rememberUpdatedState(commitCloseTab)
     val latestIsDraggingTab = rememberUpdatedState(activeTabDrag != null)
 
+    var expandedHeaderPill by remember { mutableStateOf(ExpandedHeaderPill.NONE) }
+    var pillFlashGeneration by remember { mutableIntStateOf(0) }
+    var flashedViewModeLabel by remember { mutableStateOf(viewMode.label) }
+    var flashedTidyLabel by remember { mutableStateOf("Auto-tidy on") }
+
+    LaunchedEffect(expandedHeaderPill, pillFlashGeneration) {
+        when (expandedHeaderPill) {
+            ExpandedHeaderPill.NONE -> Unit
+            ExpandedHeaderPill.VIEW, ExpandedHeaderPill.AUTO_TIDY -> {
+                delay(1_800L)
+                expandedHeaderPill = ExpandedHeaderPill.NONE
+            }
+            ExpandedHeaderPill.CLOSE_ALL_PRIVATE -> {
+                delay(3_000L)
+                expandedHeaderPill = ExpandedHeaderPill.NONE
+            }
+        }
+    }
+
     LaunchedEffect(activeSpaceId, isPrivateAperture) {
+        activeTabDrag = null
+        expandedHeaderPill = ExpandedHeaderPill.NONE
+    }
+    LaunchedEffect(activeTabDrag != null) {
+        if (activeTabDrag != null) {
+            expandedHeaderPill = ExpandedHeaderPill.NONE
+        }
+    }
+
+    fun resolveDropSpace(rootPos: Offset): String? = resolveHoveredDropSpaceId(
+        pointerInRoot = rootPos,
+        dropTargets = spaceDropTargets,
+        validTargetIds = latestValidDropTargetIds.value,
+        slopHorizontalPx = dropSlopHorizontalPx,
+        slopVerticalPx = dropSlopVerticalPx,
+        maxRightPx = stripViewportBoundsInRoot?.right ?: Float.POSITIVE_INFINITY,
+    )
+
+    fun handleTabDragStart(tab: TabMetadataEntity, rootPos: Offset) {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        expandedHeaderPill = ExpandedHeaderPill.NONE
+        movedBanner = null
+        dragPointerInRootState.value = rootPos
+        activeTabDrag = ActiveTabDragState(
+            tab = tab,
+            hoveredSpaceId = resolveDropSpace(rootPos),
+        )
+    }
+
+    fun handleTabDragMove(rootPos: Offset) {
+        dragPointerInRootState.value = rootPos
+        val current = activeTabDrag ?: return
+        val nextHover = resolveDropSpace(rootPos)
+        if (nextHover != current.hoveredSpaceId) {
+            if (nextHover != null) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            activeTabDrag = current.copy(hoveredSpaceId = nextHover)
+        }
+    }
+
+    fun handleTabDragEnd(tab: TabMetadataEntity, rootPos: Offset?) {
+        val finalPos = rootPos ?: dragPointerInRootState.value
+        val targetSpaceId = resolveDropSpace(finalPos) ?: activeTabDrag?.hoveredSpaceId
+        activeTabDrag = null
+        if (targetSpaceId != null) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            latestOnMoveTabToSpace.value(tab.id, targetSpaceId)
+            val destSpace = latestSpaces.value.firstOrNull { it.id == targetSpaceId }
+            if (destSpace != null) {
+                movedBanner = TabMovedBanner(
+                    spaceId = destSpace.id,
+                    spaceName = destSpace.name,
+                    ambientHex = destSpace.ambientHex,
+                )
+            }
+        }
+    }
+
+    fun handleTabDragCancel() {
         activeTabDrag = null
     }
 
@@ -306,234 +423,269 @@ fun TabSwitcherSheet(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // 1. Top Space / Tab Group Selector Strip (also acts as drop targets while dragging)
+            // 1. Concept 2 Single-Row Header: Scrollable Space Strip + Pinned Animated Action Pills
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 10.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                TopTabGroupsStrip(
-                    spaces = spaces,
-                    activeSpaceId = activeSpaceId,
-                    tabCountBySpace = effectiveTabCountBySpace,
-                    isPrivateAperture = isPrivateAperture,
-                    privateTabCount = effectivePrivateTabs.size,
-                    isDraggingTab = activeTabDrag != null,
-                    hoveredDropSpaceId = activeTabDrag?.hoveredSpaceId,
-                    onSpacePillBoundsChanged = { spaceId, rectInRoot ->
-                        spaceDropTargets[spaceId] = rectInRoot
-                    },
-                    onSelectSpace = { spaceId ->
-                        movedBanner = null
-                        onTogglePrivateMode(false)
-                        onSelectSpace(spaceId)
-                    },
-                    onSelectPrivate = {
-                        movedBanner = null
-                        onTogglePrivateMode(true)
-                    },
-                    onManageSpaces = onManageSpaces,
-                )
-
-                // Contextual sub-strip for Tidied archive, Other Devices live tabs, Private Close All, and auto-tidy toggle.
-                // Uses alpha instead of removing from layout during card drag so the deck never shifts under the finger.
+                val isDraggingNow = activeTabDrag != null
                 val canToggleActiveSpaceTidy = !isPrivateAperture && activeSpace != null && onToggleSpaceAutoTidy != null
+                val canCloseAllPrivate = isPrivateAperture && effectivePrivateTabs.isNotEmpty()
                 val hasOtherDeviceTabs = !isPrivateAperture && totalPeerTabsCount > 0 && onOpenPeerTab != null
-                val showSubStrip = (isPrivateAperture && effectivePrivateTabs.isNotEmpty()) ||
-                    (!isPrivateAperture && (archivedTabs.isNotEmpty() || hasOtherDeviceTabs || canToggleActiveSpaceTidy))
-                if (showSubStrip) {
-                    val isDraggingNow = activeTabDrag != null
+                val showContextualSubRow = !isPrivateAperture && (archivedTabs.isNotEmpty() || hasOtherDeviceTabs)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TopTabGroupsStrip(
+                        spaces = spaces,
+                        activeSpaceId = activeSpaceId,
+                        tabCountBySpace = effectiveTabCountBySpace,
+                        isPrivateAperture = isPrivateAperture,
+                        privateTabCount = effectivePrivateTabs.size,
+                        isDraggingTab = isDraggingNow,
+                        hoveredDropSpaceId = activeTabDrag?.hoveredSpaceId,
+                        onSpacePillBoundsChanged = { spaceId, rectInRoot ->
+                            rawSpacePillBounds[spaceId] = rectInRoot
+                            recomputeClippedDropTargets()
+                        },
+                        onStripViewportBoundsChanged = { viewportRect ->
+                            stripViewportBoundsInRoot = viewportRect
+                            recomputeClippedDropTargets()
+                        },
+                        onSelectSpace = { spaceId ->
+                            movedBanner = null
+                            onTogglePrivateMode(false)
+                            onSelectSpace(spaceId)
+                        },
+                        onSelectPrivate = {
+                            movedBanner = null
+                            onTogglePrivateMode(true)
+                        },
+                        onManageSpaces = onManageSpaces,
+                        modifier = Modifier.weight(1f),
+                    )
+
+                    if (onChangeViewMode != null || canToggleActiveSpaceTidy || canCloseAllPrivate) {
+                        Row(
+                            modifier = Modifier.graphicsLayer {
+                                alpha = if (isDraggingNow) 0.35f else 1f
+                            },
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (onChangeViewMode != null) {
+                                val viewExpanded = expandedHeaderPill == ExpandedHeaderPill.VIEW
+                                val viewIcon = when (viewMode) {
+                                    TabSwitcherViewMode.STACK -> FocalGlyphs.Stack
+                                    TabSwitcherViewMode.GRID -> FocalGlyphs.Grid
+                                    TabSwitcherViewMode.LIST -> FocalGlyphs.List
+                                }
+                                ExpandableHeaderPill(
+                                    icon = viewIcon,
+                                    iconKey = viewMode,
+                                    expanded = viewExpanded,
+                                    expandedLabel = flashedViewModeLabel,
+                                    backgroundColor = colors.surfacePillSubtle,
+                                    borderColor = if (viewExpanded) colors.borderSpecular else Color.Transparent,
+                                    contentColor = colors.inkPrimary,
+                                    contentDescriptionText = "Tab view: ${viewMode.label}",
+                                    role = Role.Button,
+                                    enabled = !isDraggingNow,
+                                    onClick = {
+                                        val nextMode = viewMode.next()
+                                        flashedViewModeLabel = nextMode.label
+                                        expandedHeaderPill = ExpandedHeaderPill.VIEW
+                                        pillFlashGeneration++
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onChangeViewMode(nextMode)
+                                    },
+                                    modifier = Modifier.testTag("tab_switcher_view_mode_toggle"),
+                                )
+                            }
+
+                            if (canToggleActiveSpaceTidy) {
+                                val currentSpace = activeSpace!!
+                                val tidyOn = currentSpace.autoTidyEnabled
+                                val tidyExpanded = expandedHeaderPill == ExpandedHeaderPill.AUTO_TIDY
+                                val pillColors = TabTidyPillPalette.resolve(
+                                    isDarkGlass = colors.isDarkGlass,
+                                    autoTidyEnabled = tidyOn,
+                                )
+                                ExpandableHeaderPill(
+                                    icon = if (tidyOn) FocalGlyphs.Clock else FocalGlyphs.Pin,
+                                    iconKey = tidyOn,
+                                    expanded = tidyExpanded,
+                                    expandedLabel = flashedTidyLabel,
+                                    backgroundColor = pillColors.background,
+                                    borderColor = pillColors.border,
+                                    contentColor = pillColors.content,
+                                    contentDescriptionText = if (tidyOn) {
+                                        "Auto-tidy after 24 hours, on"
+                                    } else {
+                                        "Auto-tidy after 24 hours, off"
+                                    },
+                                    role = Role.Switch,
+                                    enabled = !isDraggingNow,
+                                    onClick = {
+                                        val nextEnabled = !tidyOn
+                                        flashedTidyLabel = if (nextEnabled) "Auto-tidy on" else "Auto-tidy off"
+                                        expandedHeaderPill = ExpandedHeaderPill.AUTO_TIDY
+                                        pillFlashGeneration++
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleSpaceAutoTidy?.invoke(currentSpace.id, nextEnabled)
+                                    },
+                                    modifier = Modifier.testTag("tab_switcher_auto_tidy_toggle"),
+                                )
+                            } else if (canCloseAllPrivate) {
+                                val confirmingCloseAll = expandedHeaderPill == ExpandedHeaderPill.CLOSE_ALL_PRIVATE
+                                ExpandableHeaderPill(
+                                    icon = FocalGlyphs.Trash,
+                                    iconKey = confirmingCloseAll,
+                                    expanded = confirmingCloseAll,
+                                    expandedLabel = "Confirm Close All",
+                                    backgroundColor = if (confirmingCloseAll) {
+                                        colors.surfacePillActive
+                                    } else {
+                                        colors.surfacePillSubtle
+                                    },
+                                    borderColor = Color.Transparent,
+                                    contentColor = if (confirmingCloseAll) {
+                                        colors.inkOnPillActive
+                                    } else {
+                                        colors.inkPrimary
+                                    },
+                                    contentDescriptionText = if (confirmingCloseAll) {
+                                        "Confirm close all private tabs"
+                                    } else {
+                                        "Close all private tabs"
+                                    },
+                                    role = Role.Button,
+                                    enabled = !isDraggingNow,
+                                    onClick = {
+                                        if (confirmingCloseAll) {
+                                            expandedHeaderPill = ExpandedHeaderPill.NONE
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onCloseAllPrivateTabs()
+                                        } else {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            expandedHeaderPill = ExpandedHeaderPill.CLOSE_ALL_PRIVATE
+                                            pillFlashGeneration++
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("tab_switcher_private_close_all"),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Zero-height contextual sub-row: rendered strictly when Tidied or Other Devices is non-empty.
+                if (showContextualSubRow) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp)
+                            .testTag("tab_switcher_contextual_subrow")
                             .graphicsLayer { alpha = if (isDraggingNow) 0f else 1f },
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (!isPrivateAperture && archivedTabs.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(colors.surfacePillSubtle)
-                                        .clickable(enabled = !isDraggingNow) {
-                                            val next = !archiveExpanded
-                                            archiveExpanded = next
-                                            if (next) otherDevicesExpanded = false
-                                        }
-                                        .padding(horizontal = 11.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = FocalGlyphs.Clock,
-                                        contentDescription = null,
-                                        tint = colors.inkSecondary,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = "Tidied (${archivedTabs.size})",
-                                        style = typography.captionMetadata,
-                                        color = colors.inkSecondary,
-                                    )
-                                    Icon(
-                                        imageVector = if (archiveExpanded) FocalGlyphs.ChevronDown else FocalGlyphs.ChevronRight,
-                                        contentDescription = null,
-                                        tint = colors.inkFaint,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                }
-                            }
-                            if (hasOtherDeviceTabs) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (otherDevicesExpanded) {
-                                                colors.surfacePillActive
-                                            } else {
-                                                colors.surfacePillSubtle
-                                            },
-                                        )
-                                        .testTag("tab_switcher_other_devices_toggle")
-                                        .clickable(enabled = !isDraggingNow) {
-                                            val next = !otherDevicesExpanded
-                                            otherDevicesExpanded = next
-                                            if (next) archiveExpanded = false
-                                        }
-                                        .padding(horizontal = 11.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = FocalGlyphs.Smartphone,
-                                        contentDescription = null,
-                                        tint = if (otherDevicesExpanded) {
-                                            colors.inkOnPillActive
-                                        } else {
-                                            colors.inkSecondary
-                                        },
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                    Text(
-                                        text = "Devices ($totalPeerTabsCount)",
-                                        style = typography.captionMetadata.copy(
-                                            fontWeight = if (otherDevicesExpanded) FontWeight.Medium else FontWeight.Normal,
-                                        ),
-                                        color = if (otherDevicesExpanded) {
-                                            colors.inkOnPillActive
-                                        } else {
-                                            colors.inkSecondary
-                                        },
-                                    )
-                                    Icon(
-                                        imageVector = if (otherDevicesExpanded) {
-                                            FocalGlyphs.ChevronDown
-                                        } else {
-                                            FocalGlyphs.ChevronRight
-                                        },
-                                        contentDescription = null,
-                                        tint = if (otherDevicesExpanded) {
-                                            colors.inkOnPillActive
-                                        } else {
-                                            colors.inkFaint
-                                        },
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                }
-                            }
-                            if (isPrivateAperture || (archivedTabs.isEmpty() && !hasOtherDeviceTabs)) {
-                                Spacer(Modifier.size(1.dp))
+                        if (archivedTabs.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePillSubtle)
+                                    .testTag("tab_switcher_tidied_toggle")
+                                    .clickable(enabled = !isDraggingNow) {
+                                        val next = !archiveExpanded
+                                        archiveExpanded = next
+                                        if (next) otherDevicesExpanded = false
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = FocalGlyphs.Clock,
+                                    contentDescription = null,
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = "Tidied (${archivedTabs.size})",
+                                    style = typography.captionMetadata,
+                                    color = colors.inkSecondary,
+                                )
+                                Icon(
+                                    imageVector = if (archiveExpanded) FocalGlyphs.ChevronDown else FocalGlyphs.ChevronRight,
+                                    contentDescription = null,
+                                    tint = colors.inkFaint,
+                                    modifier = Modifier.size(13.dp),
+                                )
                             }
                         }
-
-                        if (isPrivateAperture && effectivePrivateTabs.isNotEmpty()) {
-                            var confirmingCloseAllPrivate by remember { mutableStateOf(false) }
-                            LaunchedEffect(confirmingCloseAllPrivate) {
-                                if (confirmingCloseAllPrivate) {
-                                    delay(3_000L)
-                                    confirmingCloseAllPrivate = false
-                                }
-                            }
-                            Box(
+                        if (hasOtherDeviceTabs) {
+                            Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(
-                                        if (confirmingCloseAllPrivate) {
+                                        if (otherDevicesExpanded) {
                                             colors.surfacePillActive
                                         } else {
                                             colors.surfacePillSubtle
                                         },
                                     )
-                                    .clickable(
-                                        enabled = !isDraggingNow,
-                                        role = androidx.compose.ui.semantics.Role.Button,
-                                    ) {
-                                        if (confirmingCloseAllPrivate) {
-                                            confirmingCloseAllPrivate = false
-                                            onCloseAllPrivateTabs()
-                                        } else {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            confirmingCloseAllPrivate = true
-                                        }
+                                    .testTag("tab_switcher_other_devices_toggle")
+                                    .clickable(enabled = !isDraggingNow) {
+                                        val next = !otherDevicesExpanded
+                                        otherDevicesExpanded = next
+                                        if (next) archiveExpanded = false
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                            ) {
-                                Text(
-                                    text = if (confirmingCloseAllPrivate) "Confirm Close All" else "Close All",
-                                    style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
-                                    color = if (confirmingCloseAllPrivate) {
-                                        colors.inkOnPillActive
-                                    } else {
-                                        colors.inkPrimary
-                                    },
-                                )
-                            }
-                        } else if (canToggleActiveSpaceTidy) {
-                            val currentSpace = activeSpace!!
-                            val tidyOn = currentSpace.autoTidyEnabled
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (tidyOn) colors.surfacePillSubtle else colors.surfacePillActive,
-                                    )
-                                    .testTag("tab_switcher_auto_tidy_toggle")
-                                    .semantics {
-                                        contentDescription = if (tidyOn) {
-                                            "Auto-tidy after 24 hours, on"
-                                        } else {
-                                            "Auto-tidy after 24 hours, off"
-                                        }
-                                    }
-                                    .clickable(
-                                        enabled = !isDraggingNow,
-                                        role = androidx.compose.ui.semantics.Role.Switch,
-                                    ) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onToggleSpaceAutoTidy?.invoke(currentSpace.id, !tidyOn)
-                                    }
-                                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Icon(
-                                    imageVector = if (tidyOn) FocalGlyphs.Clock else FocalGlyphs.Pin,
+                                    imageVector = FocalGlyphs.Smartphone,
                                     contentDescription = null,
-                                    tint = if (tidyOn) colors.inkSecondary else colors.inkOnPillActive,
-                                    modifier = Modifier.size(12.dp),
+                                    tint = if (otherDevicesExpanded) {
+                                        colors.inkOnPillActive
+                                    } else {
+                                        colors.inkSecondary
+                                    },
+                                    modifier = Modifier.size(13.dp),
                                 )
                                 Text(
-                                    text = if (tidyOn) "Auto-tidy · 24h" else "Auto-tidy off",
+                                    text = "Devices ($totalPeerTabsCount)",
                                     style = typography.captionMetadata.copy(
-                                        fontWeight = if (tidyOn) FontWeight.Normal else FontWeight.Medium,
+                                        fontWeight = if (otherDevicesExpanded) FontWeight.Medium else FontWeight.Normal,
                                     ),
-                                    color = if (tidyOn) colors.inkSecondary else colors.inkOnPillActive,
+                                    color = if (otherDevicesExpanded) {
+                                        colors.inkOnPillActive
+                                    } else {
+                                        colors.inkSecondary
+                                    },
+                                )
+                                Icon(
+                                    imageVector = if (otherDevicesExpanded) {
+                                        FocalGlyphs.ChevronDown
+                                    } else {
+                                        FocalGlyphs.ChevronRight
+                                    },
+                                    contentDescription = null,
+                                    tint = if (otherDevicesExpanded) {
+                                        colors.inkOnPillActive
+                                    } else {
+                                        colors.inkFaint
+                                    },
+                                    modifier = Modifier.size(13.dp),
                                 )
                             }
                         }
@@ -626,6 +778,59 @@ fun TabSwitcherSheet(
                     )
                 }
             } else {
+                AnimatedContent(
+                    targetState = viewMode,
+                    transitionSpec = {
+                        fadeIn(animationSpec = tween(durationMillis = 180)) togetherWith
+                            fadeOut(animationSpec = tween(durationMillis = 120))
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    label = "FocalTabSwitcherViewMode",
+                ) { activeViewMode ->
+                    when (activeViewMode) {
+                        TabSwitcherViewMode.GRID -> {
+                            TabSwitcherGridView(
+                                tabs = displayedTabs,
+                                selectedTabId = selectedTabId,
+                                tabPreviews = tabPreviews,
+                                cardGlassTint = cardGlassTint,
+                                effectiveNowEpochMs = effectiveNowEpochMs,
+                                isPrivateAperture = isPrivateAperture,
+                                autoTidyEnabled = activeSpace?.autoTidyEnabled != false,
+                                canDragBetweenGroups = canDragBetweenGroups,
+                                draggingTabId = activeTabDrag?.tab?.id,
+                                onSelectTab = onSelectTab,
+                                onCloseTab = { closingId -> commitCloseTab(closingId) },
+                                onLongPressDragStart = ::handleTabDragStart,
+                                onLongPressDrag = ::handleTabDragMove,
+                                onLongPressDragEnd = ::handleTabDragEnd,
+                                onLongPressDragCancel = ::handleTabDragCancel,
+                            )
+                        }
+
+                        TabSwitcherViewMode.LIST -> {
+                            TabSwitcherListView(
+                                tabs = displayedTabs,
+                                selectedTabId = selectedTabId,
+                                tabPreviews = tabPreviews,
+                                cardGlassTint = cardGlassTint,
+                                effectiveNowEpochMs = effectiveNowEpochMs,
+                                isPrivateAperture = isPrivateAperture,
+                                autoTidyEnabled = activeSpace?.autoTidyEnabled != false,
+                                canDragBetweenGroups = canDragBetweenGroups,
+                                draggingTabId = activeTabDrag?.tab?.id,
+                                onSelectTab = onSelectTab,
+                                onCloseTab = { closingId -> commitCloseTab(closingId) },
+                                onLongPressDragStart = ::handleTabDragStart,
+                                onLongPressDrag = ::handleTabDragMove,
+                                onLongPressDragEnd = ::handleTabDragEnd,
+                                onLongPressDragCancel = ::handleTabDragCancel,
+                            )
+                        }
+
+                        TabSwitcherViewMode.STACK -> {
                 key(activeSpaceId, isPrivateAperture) {
                     val deckTabs = remember(displayedTabs) { displayedTabs.reversed() }
                     val deckTabIds = remember(deckTabs) { deckTabs.map { it.id } }
@@ -843,7 +1048,6 @@ fun TabSwitcherSheet(
                                             commitCloseTab(tab.id)
                                         },
                                         onLongPressDragStart = { rootPos ->
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             interactionState.pendingSwipeCloseFlush?.invoke()
                                             interactionState.activeLiftAnimJob?.cancel()
                                             swipeUpTargetTabIdState.value = null
@@ -852,64 +1056,16 @@ fun TabSwitcherSheet(
                                             ) {
                                                 swipeUpLiftAnim.snapTo(0f)
                                             }
-                                            movedBanner = null
-                                            dragPointerInRootState.value = rootPos
-                                            val initialHover = resolveHoveredDropSpaceId(
-                                                pointerInRoot = rootPos,
-                                                dropTargets = spaceDropTargets,
-                                                validTargetIds = latestValidDropTargetIds.value,
-                                                slopHorizontalPx = dropSlopHorizontalPx,
-                                                slopVerticalPx = dropSlopVerticalPx,
-                                            )
-                                            activeTabDrag = ActiveTabDragState(
-                                                tab = tab,
-                                                hoveredSpaceId = initialHover,
-                                            )
+                                            handleTabDragStart(tab, rootPos)
                                         },
                                         onLongPressDrag = { rootPos ->
-                                            dragPointerInRootState.value = rootPos
-                                            val current = activeTabDrag
-                                            if (current != null) {
-                                                val nextHover = resolveHoveredDropSpaceId(
-                                                    pointerInRoot = rootPos,
-                                                    dropTargets = spaceDropTargets,
-                                                    validTargetIds = latestValidDropTargetIds.value,
-                                                    slopHorizontalPx = dropSlopHorizontalPx,
-                                                    slopVerticalPx = dropSlopVerticalPx,
-                                                )
-                                                if (nextHover != current.hoveredSpaceId) {
-                                                    if (nextHover != null) {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    }
-                                                    activeTabDrag = current.copy(hoveredSpaceId = nextHover)
-                                                }
-                                            }
+                                            handleTabDragMove(rootPos)
                                         },
                                         onLongPressDragEnd = { rootPos ->
-                                            val finalPos = rootPos ?: dragPointerInRootState.value
-                                            val targetSpaceId = resolveHoveredDropSpaceId(
-                                                pointerInRoot = finalPos,
-                                                dropTargets = spaceDropTargets,
-                                                validTargetIds = latestValidDropTargetIds.value,
-                                                slopHorizontalPx = dropSlopHorizontalPx,
-                                                slopVerticalPx = dropSlopVerticalPx,
-                                            ) ?: activeTabDrag?.hoveredSpaceId
-                                            activeTabDrag = null
-                                            if (targetSpaceId != null) {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                latestOnMoveTabToSpace.value(tab.id, targetSpaceId)
-                                                val destSpace = latestSpaces.value.firstOrNull { it.id == targetSpaceId }
-                                                if (destSpace != null) {
-                                                    movedBanner = TabMovedBanner(
-                                                        spaceId = destSpace.id,
-                                                        spaceName = destSpace.name,
-                                                        ambientHex = destSpace.ambientHex,
-                                                    )
-                                                }
-                                            }
+                                            handleTabDragEnd(tab, rootPos)
                                         },
                                         onLongPressDragCancel = {
-                                            activeTabDrag = null
+                                            handleTabDragCancel()
                                         },
                                         modifier = Modifier.layoutId(pageIndex),
                                     )
@@ -917,8 +1073,7 @@ fun TabSwitcherSheet(
                             }
                         },
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
+                            .fillMaxSize()
                             .padding(top = 14.dp, bottom = 16.dp)
                             .onSizeChanged { size ->
                                 interactionState.cardWidthPx = (size.width - cardHorizontalPaddingPx * 2)
@@ -1258,6 +1413,9 @@ fun TabSwitcherSheet(
                                     zIndex = z,
                                 )
                             }
+                        }
+                    }
+                }
                         }
                     }
                 }

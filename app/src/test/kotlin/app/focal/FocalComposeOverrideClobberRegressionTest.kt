@@ -201,11 +201,20 @@ class FocalComposeOverrideClobberRegressionTest {
     @After
     fun tearDown() {
         vm.liveSessions.value.values.forEach { runCatching { it.dispose() } }
+        val jobs = listOfNotNull(
+            vm.viewModelScope.coroutineContext[kotlinx.coroutines.Job],
+            repoScope.coroutineContext[kotlinx.coroutines.Job],
+        )
         vm.viewModelScope.cancel()
         repoScope.cancel()
         engine.shutdown()
         FocalMediaBridge.clearAll()
         FocalMediaBridge.clearMediaHandlers()
+        val deadlineNs = System.nanoTime() + 2_000_000_000L
+        while (System.nanoTime() < deadlineNs && jobs.any { !it.isCompleted }) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(10L)
+        }
         ShadowLooper.idleMainLooper()
         Thread.sleep(60L)
         database.close()

@@ -211,19 +211,38 @@ internal object TabDeckPhysics {
     }
 }
 
+internal fun clipDropTargetToViewport(
+    pillBoundsInRoot: Rect,
+    viewportBoundsInRoot: Rect,
+    minVisibleWidthPx: Float,
+): Rect? {
+    if (viewportBoundsInRoot.width <= 0f || viewportBoundsInRoot.height <= 0f) return null
+    val left = maxOf(pillBoundsInRoot.left, viewportBoundsInRoot.left)
+    val right = minOf(pillBoundsInRoot.right, viewportBoundsInRoot.right)
+    val top = maxOf(pillBoundsInRoot.top, viewportBoundsInRoot.top)
+    val bottom = minOf(pillBoundsInRoot.bottom, viewportBoundsInRoot.bottom)
+    val visibleWidth = right - left
+    if (visibleWidth < minVisibleWidthPx || bottom <= top) return null
+    return Rect(left = left, top = top, right = right, bottom = bottom)
+}
+
 internal fun resolveHoveredDropSpaceId(
     pointerInRoot: Offset,
     dropTargets: Map<String, Rect>,
     validTargetIds: Set<String>,
     slopHorizontalPx: Float,
     slopVerticalPx: Float,
+    maxRightPx: Float = Float.POSITIVE_INFINITY,
 ): String? {
+    if (pointerInRoot.x > maxRightPx) return null
     var bestId: String? = null
     var bestDistX = Float.MAX_VALUE
     for (spaceId in validTargetIds) {
         val rect = dropTargets[spaceId] ?: continue
+        if (rect.width <= 0f || rect.height <= 0f) continue
         val left = rect.left - slopHorizontalPx
-        val right = rect.right + slopHorizontalPx
+        val right = (rect.right + slopHorizontalPx).coerceAtMost(maxRightPx)
+        if (right < left) continue
         // Extend upward to top of screen so dragging near status bar over a group still hits cleanly
         val top = (rect.top - slopVerticalPx).coerceAtMost(0f)
         val bottom = rect.bottom + slopVerticalPx

@@ -89,6 +89,32 @@ enum class ExternalAppLinksMode(
 }
 
 /**
+ * Tab Switcher layout mode selectable from the Tab Switcher header and `Settings → Appearance → Tab View`.
+ */
+enum class TabSwitcherViewMode(
+    val id: String,
+    val label: String,
+) {
+    STACK(id = "stack", label = "Stack"),
+    GRID(id = "grid", label = "Grid"),
+    LIST(id = "list", label = "List"),
+    ;
+
+    fun next(): TabSwitcherViewMode = when (this) {
+        STACK -> GRID
+        GRID -> LIST
+        LIST -> STACK
+    }
+
+    companion object {
+        fun fromId(rawId: String?): TabSwitcherViewMode {
+            if (rawId.isNullOrBlank()) return STACK
+            return entries.firstOrNull { it.id.equals(rawId.trim(), ignoreCase = true) } ?: STACK
+        }
+    }
+}
+
+/**
  * Immutable snapshot of user-configurable browser settings persisted by [FocalSettingsStore].
  */
 @Immutable
@@ -105,6 +131,7 @@ data class FocalBrowserSettings(
     val blockCookieBanners: Boolean = true,
     val autoUpdateFilterListsEnabled: Boolean = true,
     val httpsFirstEnabled: Boolean = true,
+    val tabSwitcherViewMode: TabSwitcherViewMode = TabSwitcherViewMode.STACK,
 ) {
     /**
      * Resolves the effective `%s` search URL template, falling back cleanly to
@@ -203,6 +230,9 @@ class FocalSettingsStore internal constructor(
                 KEY_HTTPS_FIRST,
                 defaults.httpsFirstEnabled,
             ),
+            tabSwitcherViewMode = TabSwitcherViewMode.fromId(
+                prefs.getString(KEY_TAB_SWITCHER_VIEW_MODE, defaults.tabSwitcherViewMode.id),
+            ),
         )
     }
 
@@ -220,6 +250,7 @@ class FocalSettingsStore internal constructor(
             .putBoolean(KEY_BLOCK_COOKIE_BANNERS, settings.blockCookieBanners)
             .putBoolean(KEY_AUTO_UPDATE_FILTER_LISTS, settings.autoUpdateFilterListsEnabled)
             .putBoolean(KEY_HTTPS_FIRST, settings.httpsFirstEnabled)
+            .putString(KEY_TAB_SWITCHER_VIEW_MODE, settings.tabSwitcherViewMode.id)
             .apply()
     }
 
@@ -237,5 +268,6 @@ class FocalSettingsStore internal constructor(
         private const val KEY_BLOCK_COOKIE_BANNERS = "block_cookie_banners_enabled"
         private const val KEY_AUTO_UPDATE_FILTER_LISTS = "auto_update_filter_lists_enabled"
         private const val KEY_HTTPS_FIRST = "https_first_enabled"
+        private const val KEY_TAB_SWITCHER_VIEW_MODE = "tab_switcher_view_mode"
     }
 }

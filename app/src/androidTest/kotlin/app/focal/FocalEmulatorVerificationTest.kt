@@ -27,6 +27,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -439,7 +440,10 @@ class FocalEmulatorVerificationTest {
         }
         composeRule.onNodeWithText("Personal").assertIsDisplayed()
         composeRule.onNodeWithText("Work").assertIsDisplayed()
-        composeRule.onNodeWithText("Private").assertIsDisplayed()
+        composeRule.onNodeWithTag("tab_switcher_view_mode_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("tab_switcher_auto_tidy_toggle").assertIsDisplayed()
+        composeRule.onNodeWithText("Private").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Personal").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Bookmarks").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Done").assertIsDisplayed()
         SystemClock.sleep(450L)

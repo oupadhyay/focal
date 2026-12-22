@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -298,6 +300,97 @@ internal fun AppearanceSubPage(
                         ) {
                             Text(
                                 text = option.label,
+                                style = typography.controlPillLabel,
+                                color = if (selected) {
+                                    colors.inkOnPillActive
+                                } else {
+                                    colors.inkSecondary
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            FocalHairlineDivider()
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier.size(20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = when (settings.tabSwitcherViewMode) {
+                                app.focal.design.TabSwitcherViewMode.STACK -> FocalGlyphs.Stack
+                                app.focal.design.TabSwitcherViewMode.GRID -> FocalGlyphs.Grid
+                                app.focal.design.TabSwitcherViewMode.LIST -> FocalGlyphs.List
+                            },
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = "Tab View",
+                        style = typography.bodyCompact.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                        ),
+                        color = colors.inkPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "Tab switcher",
+                        style = typography.captionMetadata,
+                        color = colors.inkSecondary,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .background(colors.surfacePillSubtle)
+                        .padding(3.dp)
+                        .selectableGroup()
+                        .testTag("settings_tab_view_selector"),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    app.focal.design.TabSwitcherViewMode.entries.forEach { mode ->
+                        val selected = settings.tabSwitcherViewMode == mode
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) colors.surfacePillActive else Color.Transparent,
+                                )
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        if (!selected) {
+                                            onUpdateSettings(settings.copy(tabSwitcherViewMode = mode))
+                                        }
+                                    },
+                                )
+                                .testTag("settings_tab_view_${mode.id}")
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = mode.label,
                                 style = typography.controlPillLabel,
                                 color = if (selected) {
                                     colors.inkOnPillActive

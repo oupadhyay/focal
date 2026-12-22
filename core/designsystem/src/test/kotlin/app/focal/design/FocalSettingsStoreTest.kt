@@ -151,6 +151,7 @@ class FocalSettingsStoreTest {
             blockCookieBanners = false,
             autoUpdateFilterListsEnabled = false,
             httpsFirstEnabled = false,
+            tabSwitcherViewMode = TabSwitcherViewMode.GRID,
         )
         store.write(updated)
         val restored = store.read()
@@ -158,6 +159,25 @@ class FocalSettingsStoreTest {
         assertFalse(restored.blockCookieBanners)
         assertFalse(restored.autoUpdateFilterListsEnabled)
         assertFalse(restored.httpsFirstEnabled)
+        assertEquals(TabSwitcherViewMode.GRID, restored.tabSwitcherViewMode)
+
+        store.write(restored.copy(tabSwitcherViewMode = TabSwitcherViewMode.LIST))
+        assertEquals(TabSwitcherViewMode.LIST, store.read().tabSwitcherViewMode)
+    }
+
+    @Test
+    fun tabSwitcherViewMode_defaultsFromIdAndCycleOrder() {
+        assertEquals(TabSwitcherViewMode.STACK, FocalBrowserSettings().tabSwitcherViewMode)
+        assertEquals(TabSwitcherViewMode.STACK, TabSwitcherViewMode.fromId(null))
+        assertEquals(TabSwitcherViewMode.STACK, TabSwitcherViewMode.fromId(""))
+        assertEquals(TabSwitcherViewMode.STACK, TabSwitcherViewMode.fromId("unknown"))
+        for (mode in TabSwitcherViewMode.entries) {
+            assertEquals(mode, TabSwitcherViewMode.fromId(mode.id))
+            assertEquals(mode, TabSwitcherViewMode.fromId("  ${mode.id.uppercase()}  "))
+        }
+        assertEquals(TabSwitcherViewMode.GRID, TabSwitcherViewMode.STACK.next())
+        assertEquals(TabSwitcherViewMode.LIST, TabSwitcherViewMode.GRID.next())
+        assertEquals(TabSwitcherViewMode.STACK, TabSwitcherViewMode.LIST.next())
     }
 
     private class InMemorySharedPreferences : SharedPreferences {

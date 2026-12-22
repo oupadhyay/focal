@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Color
  * 1. Contextual Double-Space Site Search Chips ([ContextualSitePalette])
  * 2. Contextual Space Ambient Backdrops ([SpaceAmbientPalette])
  * 3. Distraction-Free Reader Paper Swatches ([ReaderPaperPalette])
+ * 4. Quiet Semantic Status Pills ([TabTidyPillPalette])
  */
 @Immutable
 data class FocalColorTokens(
@@ -299,4 +300,45 @@ object ReaderPaperPalette {
     )
 
     val All: List<ReaderPaperThemeColors> = listOf(Obsidian, Paper, Sepia, Alabaster, Sage)
+}
+
+/**
+ * Quiet Semantic Status Pill tokens (strictly scoped to stateful header indicators such as
+ * Tab Switcher's Auto-Tidy pill; keeps `[View]` and Private `[Close All]` strictly achromatic).
+ */
+@Immutable
+data class SemanticPillColors(
+    val background: Color,
+    val border: Color,
+    val content: Color,
+)
+
+object TabTidyPillPalette {
+    val DarkOn = SemanticPillColors(
+        background = Color(0x2934D399),
+        border = Color(0x6134D399),
+        content = Color(0xFF5EEAD4),
+    )
+    val DarkOff = SemanticPillColors(
+        background = Color(0x29FBBF24),
+        border = Color(0x6BFBBF24),
+        content = Color(0xFFFCD34D),
+    )
+    val LightOn = SemanticPillColors(
+        background = Color(0x1F0D9488),
+        border = Color(0x570D9488),
+        content = Color(0xFF0F766E),
+    )
+    val LightOff = SemanticPillColors(
+        background = Color(0x21D97706),
+        border = Color(0x5CD97706),
+        content = Color(0xFFB45309),
+    )
+
+    fun resolve(isDarkGlass: Boolean, autoTidyEnabled: Boolean): SemanticPillColors = when {
+        isDarkGlass && autoTidyEnabled -> DarkOn
+        isDarkGlass -> DarkOff
+        autoTidyEnabled -> LightOn
+        else -> LightOff
+    }
 }
