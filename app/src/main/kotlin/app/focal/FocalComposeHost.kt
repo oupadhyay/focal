@@ -319,6 +319,16 @@ internal fun FocalRootCoordinator(
     val quickSearchBookmarks by remember(databaseProvider, postFirstFrameReady) {
         if (!postFirstFrameReady) flowOf(emptyList()) else databaseProvider().bookmarkDao().observeQuickSearchPins(limit = 5)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val quickSearchPinsSignature = remember(quickSearchBookmarks) {
+        quickSearchBookmarks.joinToString("|") { bm ->
+            "${bm.id}:${bm.title}:${bm.url.orEmpty()}:${bm.shortCode}:${bm.sortOrder}"
+        }
+    }
+    LaunchedEffect(postFirstFrameReady, quickSearchPinsSignature) {
+        if (postFirstFrameReady && quickSearchBookmarks.isNotEmpty()) {
+            FocalWidgets.requestPinnedSitesRefresh(context)
+        }
+    }
 
     val rawAllActiveTabs by remember(databaseProvider, postFirstFrameReady) {
         if (!postFirstFrameReady) flowOf(emptyList()) else databaseProvider().tabMetadataDao().observeAllActiveTabs()

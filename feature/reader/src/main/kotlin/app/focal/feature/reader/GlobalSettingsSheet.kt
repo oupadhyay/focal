@@ -166,6 +166,8 @@ fun GlobalSettingsSheet(
     initialSubPage: SettingsSubPage = SettingsSubPage.Root,
     onUpdateSettings: (FocalBrowserSettings) -> Unit,
     onUpdateAppTheme: (AppChromeTheme) -> Unit,
+    activeAppIcon: app.focal.design.FocalAppIconVariant = app.focal.design.FocalAppIconVariant.OBSIDIAN,
+    onSelectAppIcon: ((app.focal.design.FocalAppIconVariant) -> Unit)? = null,
     onToggleSpaceAutoTidy: (spaceId: String, enabled: Boolean) -> Unit = { _, _ -> },
     onCreateSpace: ((name: String, ambientHex: String, autoTidyEnabled: Boolean) -> Unit)? = null,
     onUpdateSpace: ((spaceId: String, name: String, ambientHex: String, autoTidyEnabled: Boolean) -> Unit)? = null,
@@ -490,6 +492,8 @@ fun GlobalSettingsSheet(
                                     } else {
                                         null
                                     },
+                                    activeAppIcon = activeAppIcon,
+                                    onSelectAppIcon = onSelectAppIcon,
                                 )
                             }
 

@@ -221,7 +221,7 @@ jobs:
           adb exec-out screencap -p > emulator-screenshots/08_emulator_release_r8_cold_launch.png
 
           # 2) External ACTION_VIEW deep-link navigation to https://example.com in R8 release APK
-          adb shell am start -W -n app.focal/.MainActivity -a android.intent.action.VIEW -d "https://example.com"
+          adb shell am start -W -n app.focal/.BrowserActivity -a android.intent.action.VIEW -d "https://example.com"
           sleep 5
           RELEASE_PID_2=$(adb shell pidof app.focal || true)
           adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" >> emulator-screenshots/release_window_state.log || true

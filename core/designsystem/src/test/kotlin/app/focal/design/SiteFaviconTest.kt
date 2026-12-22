@@ -172,4 +172,54 @@ class SiteFaviconTest {
         assertNotEquals(key1, key2)
         assertTrue(key1.startsWith("example.com#"))
     }
+
+    @Test
+    fun `diskFileNameForHost returns deterministic 32-hex SHA-256 png names normalized across URLs`() {
+        val f1 = FaviconCache.diskFileNameForHost("linear.app")
+        val f2 = FaviconCache.diskFileNameForHost("https://www.linear.app/issues")
+        val f3 = FaviconCache.diskFileNameForHost("stripe.com")
+        assertEquals(f1, f2)
+        assertNotEquals(f1, f3)
+        assertTrue("Expected 32 hex chars + .png; got $f1", Regex("^[0-9a-f]{32}\\.png$").matches(f1))
+    }
+
+    @Test
+    fun `BuiltInFaviconBitmapRenderer resolveMonogramText prefers shortCode then title then host safely on pure JVM`() {
+        assertEquals(
+            "HN",
+            BuiltInFaviconBitmapRenderer.resolveMonogramText(
+                title = "Hacker News",
+                urlOrDomain = "https://news.ycombinator.com",
+                shortCode = "hn",
+            ),
+        )
+        assertEquals(
+            "AT",
+            BuiltInFaviconBitmapRenderer.resolveMonogramText(
+                title = "Ars Technica",
+                urlOrDomain = "https://arstechnica.com",
+            ),
+        )
+        assertEquals(
+            "LI",
+            BuiltInFaviconBitmapRenderer.resolveMonogramText(
+                title = "Linear",
+                urlOrDomain = "https://linear.app",
+            ),
+        )
+        assertEquals(
+            "EX",
+            BuiltInFaviconBitmapRenderer.resolveMonogramText(
+                title = "   ",
+                urlOrDomain = "https://www.example.org/docs",
+            ),
+        )
+        assertEquals(
+            "•",
+            BuiltInFaviconBitmapRenderer.resolveMonogramText(
+                title = "---",
+                urlOrDomain = "about:blank",
+            ),
+        )
+    }
 }

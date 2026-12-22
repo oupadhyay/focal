@@ -80,11 +80,21 @@ interface BookmarkDao {
         """
         SELECT * FROM bookmarks
         WHERE isPinnedSquircle = 1 AND url IS NOT NULL
-        ORDER BY sortOrder ASC
+        ORDER BY sortOrder ASC, rowid ASC
         LIMIT :limit
         """,
     )
     fun observeQuickSearchPins(limit: Int = 5): Flow<List<BookmarkEntity>>
+
+    @Query(
+        """
+        SELECT * FROM bookmarks
+        WHERE isPinnedSquircle = 1 AND url IS NOT NULL
+        ORDER BY sortOrder ASC, rowid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getQuickSearchPinsOnce(limit: Int = 5): List<BookmarkEntity>
 
     @Query("SELECT * FROM bookmarks ORDER BY sortOrder ASC, updatedAtEpochMs DESC")
     fun observeAllBookmarks(): Flow<List<BookmarkEntity>>

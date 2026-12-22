@@ -53,7 +53,7 @@ internal object FocalIntentRouting {
                 data = uri
             }
         } else {
-            Intent(context, MainActivity::class.java).apply {
+            Intent(context, BrowserActivity::class.java).apply {
                 action = Intent.ACTION_VIEW
                 data = uri
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -65,9 +65,9 @@ internal object FocalIntentRouting {
 /**
  * Lightweight, non-Compose `Theme.NoDisplay` router for external `ACTION_VIEW` `http`/`https` links.
  *
- * Kept separate from `singleTask` [MainActivity] so Android Custom Tabs launch inside the calling
- * app's task while launcher (`ACTION_MAIN`/`CATEGORY_LAUNCHER`) cold starts still hit [MainActivity]
- * directly with zero extra hop.
+ * Kept separate from `singleTask` [BrowserActivity] so Android Custom Tabs launch inside the calling
+ * app's task while launcher (`ACTION_MAIN`/`CATEGORY_LAUNCHER`) cold starts still hit [BrowserActivity]
+ * directly via the enabled `<activity-alias>` with zero extra hop.
  */
 class FocalIntentRouterActivity : Activity() {
 

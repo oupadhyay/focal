@@ -1,44 +1,78 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/focal_widget_root"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
+    android:layout_height="match_parent"
     android:background="@drawable/focal_widget_bg"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="16dp"
-    android:paddingTop="10dp"
+    android:paddingStart="10dp"
+    android:paddingTop="8dp"
     android:paddingEnd="10dp"
-    android:paddingBottom="10dp">
+    android:paddingBottom="8dp">
 
     <LinearLayout
         android:id="@+id/focal_widget_search_area"
         android:layout_width="0dp"
-        android:layout_height="38dp"
+        android:layout_height="40dp"
         android:layout_weight="1"
+        android:background="@drawable/focal_widget_pill_bg"
+        android:contentDescription="@string/widget_search_content_description"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingEnd="10dp">
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp">
+
+        <ImageView
+            android:id="@+id/focal_widget_brand_mark"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:contentDescription="@null"
+            android:src="@drawable/focal_widget_mark" />
 
         <TextView
-            android:layout_width="wrap_content"
+            android:id="@+id/focal_widget_search_hint_text"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:text="@string/widget_search_hint"
-            android:textColor="#E6F4F4F6"
-            android:textSize="15sp"
+            android:layout_marginStart="9dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
             android:maxLines="1"
-            android:ellipsize="end" />
+            android:text="@string/widget_search_hint"
+            android:textColor="@color/focal_widget_ink_secondary"
+            android:textSize="14sp" />
     </LinearLayout>
 
-    <TextView
+    <LinearLayout
         android:id="@+id/focal_widget_private_button"
         android:layout_width="wrap_content"
-        android:layout_height="36dp"
-        android:background="@drawable/focal_widget_pill_bg"
+        android:layout_height="40dp"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/focal_widget_private_pill_bg"
+        android:contentDescription="@string/widget_private_content_description"
         android:gravity="center"
-        android:paddingStart="13dp"
-        android:paddingEnd="13dp"
-        android:text="@string/widget_private_label"
-        android:textColor="#F4F4F6"
-        android:textSize="13sp"
-        android:textStyle="bold" />
+        android:minWidth="40dp"
+        android:orientation="horizontal"
+        android:paddingStart="11dp"
+        android:paddingEnd="12dp">
+
+        <ImageView
+            android:id="@+id/focal_widget_private_icon"
+            android:layout_width="17dp"
+            android:layout_height="17dp"
+            android:contentDescription="@null"
+            android:src="@drawable/focal_widget_aperture_icon" />
+
+        <TextView
+            android:id="@+id/focal_widget_private_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/widget_private_label"
+            android:textColor="@color/focal_widget_ink_primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 </LinearLayout>

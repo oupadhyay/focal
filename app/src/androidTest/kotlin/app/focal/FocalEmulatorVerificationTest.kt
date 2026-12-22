@@ -37,6 +37,7 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import app.focal.adblock.NativeAdblockController
 import app.focal.design.AppChromeTheme
+import app.focal.design.FocalAppIconVariant
 import app.focal.design.FocalAppearanceStore
 import app.focal.engine.api.EngineSessionEvent
 import app.focal.engine.api.OriginKeyNormalizer
@@ -96,7 +97,7 @@ import java.util.concurrent.atomic.AtomicReference
 class FocalEmulatorVerificationTest {
 
     @get:Rule
-    val composeRule = createAndroidComposeRule<MainActivity>()
+    val composeRule = createAndroidComposeRule<BrowserActivity>()
 
     @Test
     fun endToEnd_coldLaunch_rustAdblock_searchInlineAnswers_liveWebView_andPageMenu() {
@@ -131,14 +132,14 @@ class FocalEmulatorVerificationTest {
         assertTrue("Expected native adblock-rs to block doubleclick.net", adDecision.matched)
 
         // Verify real Android API 34 PackageManagerService resolves Focal for GitHub Release
-        // MIME-typed HTTPS downloads and browser selector intents (and ignores local file://)
+        // MIME-typed HTTPS downloads, browser selector intents, and upgrade-safe launcher aliases
         val pm = app.packageManager
-        fun resolvesActivity(intent: Intent, className: String): Boolean =
-            pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).any {
+        fun resolvesActivity(intent: Intent, className: String, flags: Int = PackageManager.MATCH_DEFAULT_ONLY): Boolean =
+            pm.queryIntentActivities(intent, flags).any {
                 it.activityInfo?.packageName == app.packageName &&
                     it.activityInfo?.name == className
             }
-        val mainName = MainActivity::class.java.name
+        val browserName = BrowserActivity::class.java.name
         val routerName = FocalIntentRouterActivity::class.java.name
         val githubApkUri = Uri.parse(
             "https://github.com/oupadhyay/focal/releases/download/v0.1.73/focal-arm64-v8a.apk",
@@ -158,18 +159,32 @@ class FocalEmulatorVerificationTest {
             ),
         )
         assertTrue(
-            "Android PackageManager must list MainActivity for browser selector intents",
+            "Android PackageManager must list BrowserActivity for browser selector intents",
             resolvesActivity(
                 Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER).apply {
                     data = githubApkUri
                 },
-                mainName,
+                browserName,
             ),
+        )
+        // Verify default .MainActivity launcher alias is enabled while all 5 alternate aliases are disabled
+        val launcherMatches = pm.queryIntentActivities(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(app.packageName),
+            0,
+        ).mapNotNull { it.activityInfo?.name }
+        assertEquals(
+            "Exactly default .MainActivity launcher alias must be enabled by default",
+            listOf(FocalAppIconVariant.OBSIDIAN.aliasClassName),
+            launcherMatches,
+        )
+        assertEquals(
+            FocalAppIconVariant.OBSIDIAN,
+            FocalAppIconManager.getActiveVariant(app),
         )
         val fileIntent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("file:///sdcard/photo.jpg"), "image/jpeg")
         assertFalse(
             "Android PackageManager must NOT match Focal for local file:// intents",
-            resolvesActivity(fileIntent, mainName) || resolvesActivity(fileIntent, routerName),
+            resolvesActivity(fileIntent, browserName) || resolvesActivity(fileIntent, routerName),
         )
         assertTrue(
             "Android PackageManager must expose FocalCustomTabsService for Custom Tabs discovery",

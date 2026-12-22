@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Smoked Alabaster Light fallback (API 29-30) -->
+    <color name="focal_widget_surface">#F0F6F7F9</color>
+    <color name="focal_widget_border">#1F0F1115</color>
+    <color name="focal_widget_pill_surface">#140F1115</color>
+    <color name="focal_widget_private_surface">#1F0F1115</color>
+    <color name="focal_widget_tile_surface">#0F0F1115</color>
+    <color name="focal_widget_ink_primary">#121316</color>
+    <color name="focal_widget_ink_secondary">#A3121316</color>
+</resources>

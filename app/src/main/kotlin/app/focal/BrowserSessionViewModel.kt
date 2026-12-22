@@ -135,6 +135,7 @@ class BrowserSessionViewModel private constructor(
     private val hasOtherForegroundHost: () -> Boolean = { false },
     private val originOverrideRepositoryProvider: () -> OriginOverrideRepository? = { null },
     private val initialOverrideHydrationTimeoutMs: Long = OriginOverrideRepository.DEFAULT_HYDRATION_TIMEOUT_MS,
+    private val onPinnedSitesChanged: () -> Unit = {},
 ) : ViewModel() {
 
     constructor(
@@ -150,6 +151,7 @@ class BrowserSessionViewModel private constructor(
         hasOtherForegroundHost: () -> Boolean = { false },
         originOverrideRepository: OriginOverrideRepository? = null,
         initialOverrideHydrationTimeoutMs: Long = OriginOverrideRepository.DEFAULT_HYDRATION_TIMEOUT_MS,
+        onPinnedSitesChanged: () -> Unit = {},
     ) : this(
         browserEngineProvider = { browserEngine },
         databaseProvider = { database },
@@ -165,6 +167,7 @@ class BrowserSessionViewModel private constructor(
         hasOtherForegroundHost = hasOtherForegroundHost,
         originOverrideRepositoryProvider = { originOverrideRepository },
         initialOverrideHydrationTimeoutMs = initialOverrideHydrationTimeoutMs,
+        onPinnedSitesChanged = onPinnedSitesChanged,
     )
 
     private val browserEngine: BrowserEngine
@@ -276,6 +279,7 @@ class BrowserSessionViewModel private constructor(
             }
         },
         hasPersistedPairing = hasPersistedSyncPairing,
+        onPinnedSitesChanged = onPinnedSitesChanged,
     )
     val pendingPairingRequest: StateFlow<PendingPairingRequest?>
         get() = syncCoordinator.pendingPairingRequest
@@ -1280,6 +1284,7 @@ class BrowserSessionViewModel private constructor(
                         )
                     }
                 }
+                runCatching { onPinnedSitesChanged() }
             }
         }
     }
@@ -2153,6 +2158,8 @@ class BrowserSessionViewModel private constructor(
             database.historyDao().clearAll()
             thumbnailDiskCache?.clearAll()
             FaviconCache.clearAll(appContext)
+            runCatching { onPinnedSitesChanged() }
+            FocalWidgets.requestPinnedSitesRefresh(appContext)
         }
     }
 
@@ -2840,6 +2847,7 @@ class BrowserSessionViewModel private constructor(
                         onHasPrivateTabsChanged = app::setHasPrivateTabs,
                         hasOtherForegroundHost = { app.hasForegroundCustomTab },
                         originOverrideRepositoryProvider = { app.originOverrideRepository },
+                        onPinnedSitesChanged = { FocalWidgets.requestPinnedSitesRefresh(app) },
                     ) as T
                 }
             }

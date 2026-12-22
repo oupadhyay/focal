@@ -4,10 +4,10 @@
 # App cold startup, Frame-1 native launch shell, Compose host & overlay router
 Lapp/focal/FocalApplication;
 HSPLapp/focal/FocalApplication;->**(**)**
-Lapp/focal/MainActivity;
-HSPLapp/focal/MainActivity;->**(**)**
-Lapp/focal/MainActivity$*;
-HSPLapp/focal/MainActivity$*;->**(**)**
+Lapp/focal/BrowserActivity;
+HSPLapp/focal/BrowserActivity;->**(**)**
+Lapp/focal/BrowserActivity$*;
+HSPLapp/focal/BrowserActivity$*;->**(**)**
 Lapp/focal/FocalInstantLaunchShellView;
 HSPLapp/focal/FocalInstantLaunchShellView;->**(**)**
 Lapp/focal/FocalInstantLaunchShellView$*;

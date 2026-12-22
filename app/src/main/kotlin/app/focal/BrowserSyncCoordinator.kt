@@ -42,6 +42,7 @@ internal class BrowserSyncCoordinator(
     private val selectedTabIdFlow: StateFlow<String?>,
     private val onPairingConfirmed: () -> Unit,
     private val hasPersistedPairing: () -> Boolean = { true },
+    private val onPinnedSitesChanged: () -> Unit = {},
 ) {
     private val database: FocalDatabase
         get() = databaseProvider()
@@ -225,6 +226,9 @@ internal class BrowserSyncCoordinator(
                 }
                 // Structural echo suppression: prevents bouncing the inbound snapshot back without dropping user edits
                 lastPublishedSpacesModels = mergedPublishedModels
+                if (snapshot.spaces.any { it.bookmarks.isNotEmpty() }) {
+                    runCatching { onPinnedSitesChanged() }
+                }
             }
         }
     }

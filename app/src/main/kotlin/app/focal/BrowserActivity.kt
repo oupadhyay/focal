@@ -27,8 +27,12 @@ import androidx.core.view.WindowCompat
  * cold launcher startups render Frame 1 immediately via pure Android framework views
  * ([FocalInstantLaunchShellView]) and mount [attachFocalComposeContent] strictly after
  * SurfaceFlinger commits Frame 1 (`registerFrameCommitCallback`).
+ *
+ * Launcher entry points are declared as `<activity-alias>` components targeting this concrete
+ * activity (with `.MainActivity` enabled by default for seamless upgrades and alternate app icon
+ * switching without breaking internal deep links or shortcuts).
  */
-class MainActivity : ComponentActivity() {
+class BrowserActivity : ComponentActivity() {
 
     private var pendingExternalUriValue: String? = null
     private var pendingLaunchModeValue: String? = null

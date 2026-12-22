@@ -110,6 +110,13 @@ object FaviconCache {
     private val emptyHostFlow: StateFlow<Bitmap?> = MutableStateFlow<Bitmap?>(null).asStateFlow()
     private val hostFlows = ConcurrentHashMap<String, MutableStateFlow<Bitmap?>>()
 
+    /**
+     * Optional callback invoked off-main-thread whenever a non-private favicon finishes an atomic
+     * disk write (`cacheDir/favicons/<sha256>.png`). Used to refresh home-screen pinned-site widgets.
+     */
+    @Volatile
+    var onDiskIconWritten: ((host: String) -> Unit)? = null
+
     private val memoryCache = object : LinkedHashMap<String, CachedIcon>(MAX_MEMORY_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedIcon>?): Boolean {
             if (size > MAX_MEMORY_ENTRIES) {
@@ -760,18 +767,45 @@ object FaviconCache {
         }.getOrDefault(src)
     }
 
-    private fun diskFileForHost(context: Context, host: String): File {
-        val dir = File(context.applicationContext.cacheDir, FAVICONS_DIR_NAME)
-        if (!dir.exists()) {
-            dir.mkdirs()
-        }
-        val digest = MessageDigest.getInstance("SHA-256").digest(host.toByteArray(Charsets.UTF_8))
+    /**
+     * Pure-JVM deterministic disk cache filename (`<sha256-32hex>.png`) for a normalized host.
+     */
+    fun diskFileNameForHost(host: String): String {
+        val normalized = if ('/' in host || ':' in host) normalizeHost(host) else host.trim().lowercase(Locale.ROOT)
+        val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
         val hex = buildString(32) {
             for (i in 0 until 16) {
                 append(((digest[i].toInt() and 0xFF) + 0x100).toString(16).substring(1))
             }
         }
-        return File(dir, "$hex.png")
+        return "$hex.png"
+    }
+
+    /**
+     * Zero-network local-only favicon lookup for home-screen `RemoteViews` widgets.
+     *
+     * Checks in-memory [memoryCache] first and then `cacheDir/favicons/<sha256>.png` on disk.
+     * Never opens network connections and never exposes Private Aperture hosts (which are never
+     * written to [memoryCache] or disk).
+     */
+    fun loadLocalBitmapOnly(context: Context, urlOrDomain: String): Bitmap? {
+        val host = normalizeHost(urlOrDomain)
+        if (host.isEmpty()) return null
+        getMemoryCachedBitmap(host)?.let { return it }
+        val diskBmp = readDiskCache(context.applicationContext, host) ?: return null
+        val normalized = scaleDownIfNeeded(diskBmp)
+        if (normalized !== diskBmp && !diskBmp.isRecycled) {
+            diskBmp.recycle()
+        }
+        return normalized
+    }
+
+    private fun diskFileForHost(context: Context, host: String): File {
+        val dir = File(context.applicationContext.cacheDir, FAVICONS_DIR_NAME)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return File(dir, diskFileNameForHost(host))
     }
 
     internal fun pruneDiskCacheIfNeeded(
@@ -827,6 +861,7 @@ object FaviconCache {
                 }
             }
             pruneDiskCacheIfNeeded(parent)
+            runCatching { onDiskIconWritten?.invoke(host) }
         } catch (_: Throwable) {
             tmp.delete()
         }

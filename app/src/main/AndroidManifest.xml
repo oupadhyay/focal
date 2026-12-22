@@ -112,17 +112,12 @@
             android:value="false" />
 
         <activity
-            android:name=".MainActivity"
+            android:name=".BrowserActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
             android:exported="true"
             android:launchMode="singleTask"
             android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
-
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
 
             <!-- System browser selector (Intent.makeMainSelectorActivity(ACTION_MAIN, CATEGORY_APP_BROWSER)) -->
             <intent-filter>
@@ -147,11 +142,110 @@
                     android:host="v1"
                     android:scheme="focal-pair" />
             </intent-filter>
+        </activity>
 
+        <!-- Upgrade-safe launcher icon aliases targeting concrete .BrowserActivity -->
+        <activity-alias
+            android:name=".MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher"
+            android:targetActivity=".BrowserActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAlabaster"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_alabaster"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_alabaster"
+            android:targetActivity=".BrowserActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityApertureCoral"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_aperture_coral"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_aperture_coral"
+            android:targetActivity=".BrowserActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityCobaltLens"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_cobalt_lens"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_cobalt_lens"
+            android:targetActivity=".BrowserActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityEmeraldPrism"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_emerald_prism"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_emerald_prism"
+            android:targetActivity=".BrowserActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityBlueprint"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_blueprint"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_blueprint"
+            android:targetActivity=".BrowserActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
 
         <!-- Lightweight non-Compose router separating Custom Tabs (caller's task) from regular links -->
         <activity
@@ -190,7 +284,7 @@
             android:launchMode="standard"
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- Home-Screen Smoked Glass Quick-Launch Widget (Search + Private Aperture) -->
+        <!-- Home-Screen 4x1 Adaptive Quick-Launch Widget (Search + Private Aperture) -->
         <receiver
             android:name=".FocalQuickLaunchWidget"
             android:exported="true"
@@ -201,6 +295,19 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/focal_quick_launch_widget_info" />
+        </receiver>
+
+        <!-- Home-Screen 4x2 Adaptive Quick-Launch + Pinned Sites Widget -->
+        <receiver
+            android:name=".FocalPinnedSitesWidget"
+            android:exported="true"
+            android:label="@string/widget_pinned_sites_description">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/focal_pinned_sites_widget_info" />
         </receiver>
 
         <!-- Native PackageInstaller.Session callback receiver for in-app self-updates -->

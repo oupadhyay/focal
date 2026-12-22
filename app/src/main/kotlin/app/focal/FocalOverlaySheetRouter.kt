@@ -410,6 +410,7 @@ internal fun FocalOverlaySheetRouter(
                             onDeleteBookmark = { bookmarkId ->
                                 scope.launch(Dispatchers.IO) {
                                     databaseProvider().bookmarkDao().deleteBookmark(bookmarkId)
+                                    FocalWidgets.requestPinnedSitesRefresh(context)
                                 }
                             },
                             onCreateFolder = { spaceId, folderName ->
@@ -672,6 +673,7 @@ internal fun FocalOverlaySheetRouter(
                                     if (currentSaved != null) {
                                         scope.launch(Dispatchers.IO) {
                                             databaseProvider().bookmarkDao().deleteBookmark(currentSaved.id)
+                                            FocalWidgets.requestPinnedSitesRefresh(context)
                                         }
                                     } else {
                                         val now = System.currentTimeMillis()
@@ -687,6 +689,7 @@ internal fun FocalOverlaySheetRouter(
                                                     updatedAtEpochMs = now,
                                                 ),
                                             )
+                                            FocalWidgets.requestPinnedSitesRefresh(context)
                                         }
                                     }
                                 }
@@ -883,6 +886,9 @@ internal fun FocalOverlaySheetRouter(
                         val appVersionName = remember(context) {
                             FocalReleaseUpdater.currentAppVersionName(context)
                         }
+                        var activeAppIcon by remember(context) {
+                            mutableStateOf(FocalAppIconManager.getActiveVariant(context))
+                        }
                         GlobalSettingsSheet(
                             settings = browserSettings,
                             appTheme = appChromeTheme,
@@ -912,6 +918,12 @@ internal fun FocalOverlaySheetRouter(
                                 }
                             },
                             onUpdateAppTheme = onUpdateAppTheme,
+                            activeAppIcon = activeAppIcon,
+                            onSelectAppIcon = { target ->
+                                if (FocalAppIconManager.applyVariant(context, target)) {
+                                    activeAppIcon = target
+                                }
+                            },
                             onToggleSpaceAutoTidy = { spaceId, enabled ->
                                 sessionVm.setSpaceAutoTidyEnabled(spaceId, enabled)
                             },

@@ -83,8 +83,8 @@ class FocalCustomTabsTest {
             PackageManager.MATCH_DEFAULT_ONLY,
         )
         assertTrue(
-            "focal-pair:// must remain on MainActivity",
-            pairMatches.any { it.activityInfo?.name == MainActivity::class.java.name },
+            "focal-pair:// must remain on BrowserActivity",
+            pairMatches.any { it.activityInfo?.name == BrowserActivity::class.java.name },
         )
 
         val serviceMatches = pm.queryIntentServices(
@@ -131,7 +131,7 @@ class FocalCustomTabsTest {
     }
 
     @Test
-    fun router_standardHttpActionView_routesToMainActivityWithNewTaskAndStripsExtras() {
+    fun router_standardHttpActionView_routesToBrowserActivityWithNewTaskAndStripsExtras() {
         val uri = Uri.parse("http://example.com/open")
         val incoming = Intent(Intent.ACTION_VIEW, uri).apply {
             putExtra("caller_blob", "drop-me")
@@ -143,11 +143,11 @@ class FocalCustomTabsTest {
 
         val started = shadowOf(activity).nextStartedActivity
         assertNotNull(started)
-        assertEquals(MainActivity::class.java.name, started.component?.className)
+        assertEquals(BrowserActivity::class.java.name, started.component?.className)
         assertEquals(Intent.ACTION_VIEW, started.action)
         assertEquals(uri, started.data)
         assertTrue(
-            "Standard ACTION_VIEW must route to MainActivity with FLAG_ACTIVITY_NEW_TASK",
+            "Standard ACTION_VIEW must route to BrowserActivity with FLAG_ACTIVITY_NEW_TASK",
             (started.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0,
         )
         assertFalse(started.hasExtra("caller_blob"))
@@ -173,7 +173,7 @@ class FocalCustomTabsTest {
     }
 
     @Test
-    fun router_badParcelableInHasExtra_doesNotCrashAndFallsBackToMainActivity() {
+    fun router_badParcelableInHasExtra_doesNotCrashAndFallsBackToBrowserActivity() {
         val uri = Uri.parse("https://example.com/safe")
         val poisoned = object : Intent(ACTION_VIEW, uri) {
             override fun hasExtra(name: String?): Boolean {
@@ -183,7 +183,7 @@ class FocalCustomTabsTest {
         val app = ApplicationProvider.getApplicationContext<FocalApplication>()
         val target = FocalIntentRouting.buildTargetIntent(app, poisoned)
         assertNotNull(target)
-        assertEquals(MainActivity::class.java.name, target?.component?.className)
+        assertEquals(BrowserActivity::class.java.name, target?.component?.className)
         assertEquals(uri, target?.data)
         assertTrue((target!!.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
     }
@@ -198,7 +198,7 @@ class FocalCustomTabsTest {
             .get()
         assertTrue("Router must still finish for history-replayed intents", activity.isFinishing)
         assertNull(
-            "Router must not forward FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY intents to MainActivity",
+            "Router must not forward FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY intents to BrowserActivity",
             shadowOf(activity).nextStartedActivity,
         )
 
@@ -219,8 +219,8 @@ class FocalCustomTabsTest {
         val activity = FocalCustomTabActivity()
 
         val first = activity.tryBeginMainHandoff(app, "https://time.is/")
-        assertNotNull("First Open-in-Focal handoff should build a MainActivity intent", first)
-        assertEquals(MainActivity::class.java.name, first?.component?.className)
+        assertNotNull("First Open-in-Focal handoff should build a BrowserActivity intent", first)
+        assertEquals(BrowserActivity::class.java.name, first?.component?.className)
         assertEquals(Intent.ACTION_VIEW, first?.action)
         assertEquals(Uri.parse("https://time.is/"), first?.data)
         assertTrue((first!!.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
@@ -360,17 +360,23 @@ class FocalCustomTabsTest {
             vm.openUrlInTab("https://example.com")
             vm.onAppForegroundChanged(inForeground = false)
             assertFalse(
-                "MainActivity.onStop must not pause global WebView timers while a Custom Tab is foreground",
+                "BrowserActivity.onStop must not pause global WebView timers while a Custom Tab is foreground",
                 engine.timersPaused,
             )
             customTabForeground = false
             vm.onAppForegroundChanged(inForeground = false)
             assertTrue(
-                "Global WebView timers should pause once neither MainActivity nor a Custom Tab is foreground",
+                "Global WebView timers should pause once neither BrowserActivity nor a Custom Tab is foreground",
                 engine.timersPaused,
             )
         } finally {
+            val vmJob = vm.viewModelScope.coroutineContext[kotlinx.coroutines.Job]
             vm.viewModelScope.cancel()
+            val deadlineNs = System.nanoTime() + 2_000_000_000L
+            while (System.nanoTime() < deadlineNs && vmJob?.isCompleted == false) {
+                ShadowLooper.idleMainLooper()
+                Thread.sleep(10L)
+            }
             ShadowLooper.idleMainLooper()
             Thread.sleep(60L)
             db.close()

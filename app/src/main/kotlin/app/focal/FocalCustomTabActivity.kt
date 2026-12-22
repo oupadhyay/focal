@@ -330,7 +330,7 @@ class FocalCustomTabActivity : ComponentActivity() {
         if (handoffToMainStarted || isFinishing || isDestroyed) return null
         val safeUrl = url.trim().takeIf { isHttpOrHttps(it) } ?: return null
         handoffToMainStarted = true
-        return Intent(context, MainActivity::class.java).apply {
+        return Intent(context, BrowserActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             data = Uri.parse(safeUrl)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

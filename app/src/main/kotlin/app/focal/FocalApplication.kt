@@ -190,19 +190,23 @@ class FocalApplication : Application(), Configuration.Provider {
     }
 
     /**
-     * Starts interactive browsing services exactly once when `MainActivity` launches into foreground.
+     * Starts interactive browsing services exactly once when `BrowserActivity` launches into foreground.
      */
     fun ensureInteractiveServicesStarted(immediateAdblock: Boolean = false) {
         if (!interactiveServicesStarted.compareAndSet(false, true)) return
 
         browserEngine.warmup()
         originOverrideRepository.startHydration()
+        app.focal.design.FaviconCache.onDiskIconWritten = { host ->
+            FocalWidgets.requestPinnedSitesRefreshIfHostPinned(this, host)
+        }
         applicationScope.launch(Dispatchers.IO) {
             launch {
                 if (!immediateAdblock) {
                     delay(250L)
                 }
                 FocalDatabaseDefaults.seedIfEmpty(database)
+                FocalWidgets.requestPinnedSitesRefresh(this@FocalApplication)
             }
             launch {
                 // Keep Frame 1 + FocusEvent + Gboard reveal 100% uncontested on low-core devices,

@@ -1,6 +1,7 @@
 package app.focal.feature.reader
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +49,8 @@ import androidx.compose.ui.unit.sp
 import app.focal.database.SpaceEntity
 import app.focal.design.AppChromeTheme
 import app.focal.design.ExternalAppLinksMode
+import app.focal.design.FocalAppIconVariant
+import app.focal.design.FocalAppIconVectorPreview
 import app.focal.design.FocalBrowserSettings
 import app.focal.design.FocalGlyphs
 import app.focal.design.FocalGroupedCard
@@ -232,6 +235,8 @@ internal fun AppearanceSubPage(
     onUpdateAppTheme: (AppChromeTheme) -> Unit,
     onToggleSpaceAutoTidy: (spaceId: String, enabled: Boolean) -> Unit,
     onOpenSpacesManager: (() -> Unit)? = null,
+    activeAppIcon: FocalAppIconVariant = FocalAppIconVariant.OBSIDIAN,
+    onSelectAppIcon: ((FocalAppIconVariant) -> Unit)? = null,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
@@ -582,6 +587,114 @@ internal fun AppearanceSubPage(
                                 )
                             }
                         },
+                    )
+                }
+            }
+        }
+    }
+
+    if (onSelectAppIcon != null) {
+        SettingsSectionGroup(title = "App Icon") {
+            FocalGroupedCard {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
+                        .selectableGroup()
+                        .testTag("settings_app_icon_grid"),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    FocalAppIconVariant.entries.chunked(3).forEach { rowVariants ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            rowVariants.forEach { variant ->
+                                val selected = activeAppIcon == variant
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(
+                                            if (selected) {
+                                                colors.surfacePillSubtle
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                        )
+                                        .border(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) {
+                                                colors.inkPrimary.copy(alpha = 0.85f)
+                                            } else {
+                                                colors.borderSpecular
+                                            },
+                                            shape = RoundedCornerShape(16.dp),
+                                        )
+                                        .selectable(
+                                            selected = selected,
+                                            role = Role.RadioButton,
+                                            onClick = {
+                                                if (!selected) {
+                                                    onSelectAppIcon(variant)
+                                                }
+                                            },
+                                        )
+                                        .testTag("settings_app_icon_${variant.id}")
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.BottomEnd) {
+                                        FocalAppIconVectorPreview(
+                                            variant = variant,
+                                            modifier = Modifier
+                                                .size(52.dp)
+                                                .border(
+                                                    width = 0.75.dp,
+                                                    color = colors.borderSpecular,
+                                                    shape = RoundedCornerShape(14.dp),
+                                                ),
+                                        )
+                                        if (selected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .background(colors.surfacePillActive)
+                                                    .testTag("settings_app_icon_selected_${variant.id}"),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = FocalGlyphs.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = colors.inkOnPillActive,
+                                                    modifier = Modifier.size(11.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = variant.label,
+                                        style = typography.captionMetadata.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = if (selected) colors.inkPrimary else colors.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Launcher icons refresh in ~1–2 seconds. When Android Themed icons are enabled, your wallpaper palette tints the icon automatically.",
+                        style = typography.captionMetadata,
+                        color = colors.inkSecondary,
+                        modifier = Modifier
+                            .padding(horizontal = 2.dp)
+                            .testTag("settings_app_icon_note"),
                     )
                 }
             }

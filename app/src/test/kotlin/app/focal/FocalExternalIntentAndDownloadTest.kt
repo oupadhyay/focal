@@ -34,11 +34,14 @@ class FocalExternalIntentAndDownloadTest {
             }
         }
 
-        val mainName = MainActivity::class.java.name
+        val browserName = BrowserActivity::class.java.name
+        val launcherAliasName = "app.focal.MainActivity"
         val routerName = FocalIntentRouterActivity::class.java.name
         fun resolvesRouter(intent: Intent): Boolean = resolvesActivity(intent, routerName)
-        fun resolvesMain(intent: Intent, flags: Int = PackageManager.MATCH_DEFAULT_ONLY): Boolean =
-            resolvesActivity(intent, mainName, flags)
+        fun resolvesBrowser(intent: Intent, flags: Int = PackageManager.MATCH_DEFAULT_ONLY): Boolean =
+            resolvesActivity(intent, browserName, flags)
+        fun resolvesLauncherAlias(intent: Intent, flags: Int = PackageManager.MATCH_DEFAULT_ONLY): Boolean =
+            resolvesActivity(intent, launcherAliasName, flags)
 
         val apkUrl = Uri.parse("https://github.com/oupadhyay/focal/releases/download/v0.1.72/focal-arm64-v8a.apk")
         val zipUrl = Uri.parse("https://github.com/oupadhyay/focal/releases/download/v0.1.72/focal-bridge-extension.zip")
@@ -61,19 +64,19 @@ class FocalExternalIntentAndDownloadTest {
             "Focal router must appear for HTTPS text/plain intents",
             resolvesRouter(Intent(Intent.ACTION_VIEW).setDataAndType(txtUrl, "text/plain")),
         )
-        // Standard web links with null MIME type route through FocalIntentRouterActivity (not singleTask MainActivity)
+        // Standard web links with null MIME type route through FocalIntentRouterActivity (not singleTask BrowserActivity)
         assertTrue(
             "Focal router must match standard HTTPS links",
             resolvesRouter(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))),
         )
         assertFalse(
-            "MainActivity must not claim standard HTTPS ACTION_VIEW filters directly",
-            resolvesMain(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))),
+            "BrowserActivity must not claim standard HTTPS ACTION_VIEW filters directly",
+            resolvesBrowser(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))),
         )
         // System CATEGORY_APP_BROWSER discovery with MATCH_DEFAULT_ONLY (startActivity / chooser path)
         assertTrue(
-            "MainActivity must advertise CATEGORY_APP_BROWSER with CATEGORY_DEFAULT",
-            resolvesMain(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)),
+            "BrowserActivity must advertise CATEGORY_APP_BROWSER with CATEGORY_DEFAULT",
+            resolvesBrowser(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)),
         )
         val browserSelectorIntent = Intent.makeMainSelectorActivity(
             Intent.ACTION_MAIN,
@@ -82,29 +85,29 @@ class FocalExternalIntentAndDownloadTest {
             data = apkUrl
         }
         assertTrue(
-            "MainActivity must match Intent.makeMainSelectorActivity(ACTION_MAIN, CATEGORY_APP_BROWSER)",
-            resolvesMain(requireNotNull(browserSelectorIntent.selector)),
+            "BrowserActivity must match Intent.makeMainSelectorActivity(ACTION_MAIN, CATEGORY_APP_BROWSER)",
+            resolvesBrowser(requireNotNull(browserSelectorIntent.selector)),
         )
-        // Launcher icon resolution stays on MainActivity for zero cold-start hop
+        // Upgrade-safe launcher icon resolution stays on .MainActivity alias targeting .BrowserActivity
         assertTrue(
-            "MainActivity must keep its standard LAUNCHER entry",
-            resolvesMain(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), flags = 0),
+            ".MainActivity launcher alias must keep its standard LAUNCHER entry",
+            resolvesLauncherAlias(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), flags = 0),
         )
-        // Share link to Focal stays on MainActivity
+        // Share link to Focal stays on BrowserActivity
         assertTrue(
-            "MainActivity must accept ACTION_SEND text/plain links",
-            resolvesMain(Intent(Intent.ACTION_SEND).setType("text/plain")),
+            "BrowserActivity must accept ACTION_SEND text/plain links",
+            resolvesBrowser(Intent(Intent.ACTION_SEND).setType("text/plain")),
         )
         // Must NOT hijack local file:// or content:// media intents
         val fileIntent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("file:///sdcard/photo.jpg"), "image/jpeg")
         val contentIntent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://media/external/images/1"), "image/png")
         assertFalse(
             "Focal must not hijack local file:// intents",
-            resolvesMain(fileIntent) || resolvesRouter(fileIntent),
+            resolvesBrowser(fileIntent) || resolvesRouter(fileIntent),
         )
         assertFalse(
             "Focal must not hijack local content:// intents",
-            resolvesMain(contentIntent) || resolvesRouter(contentIntent),
+            resolvesBrowser(contentIntent) || resolvesRouter(contentIntent),
         )
     }
 

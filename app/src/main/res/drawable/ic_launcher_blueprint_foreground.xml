@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp white hairline-stroked hourglass + biconcave lens + focal reticle -->
+    <path
+        android:fillColor="#14FFFFFF"
+        android:pathData="M36.5,31 Q54,34 71.5,31 C60.5,43.5 60.5,64.5 71.5,77 Q54,74 36.5,77 C47.5,64.5 47.5,43.5 36.5,31 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#8CFFFFFF"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M31,31 C45.5,43.5 45.5,64.5 31,77 C39.5,63 39.5,45 31,31 Z"
+        android:strokeWidth="2.0"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M77,31 C62.5,43.5 62.5,64.5 77,77 C68.5,63 68.5,45 77,31 Z"
+        android:strokeWidth="2.0"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
+    <!-- Focal reticle ring + center point -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M54,47 A7,7 0 1,1 53.99,47 Z"
+        android:strokeWidth="1.4"
+        android:strokeColor="#CCFFFFFF" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,51.5 A2.5,2.5 0 1,1 53.99,51.5 Z" />
+</vector>

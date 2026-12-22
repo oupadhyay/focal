@@ -2691,7 +2691,7 @@ class FocalComposeUiHarnessTest {
     @Test
     @Config(sdk = [34], application = FocalApplication::class, qualifiers = "w412dp-h915dp-xxhdpi")
     fun mainActivity_coldLaunch_mountsCalmCanvasWithoutCrash() {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        ActivityScenario.launch(BrowserActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 val decor = activity.window.decorView
                 assertTrue(decor.width > 0 && decor.height > 0)

@@ -9,7 +9,7 @@
         <intent
             android:action="android.intent.action.MAIN"
             android:targetPackage="app.focal"
-            android:targetClass="app.focal.MainActivity">
+            android:targetClass="app.focal.BrowserActivity">
             <extra
                 android:name="app.focal.extra.LAUNCH_MODE"
                 android:value="search" />
@@ -24,7 +24,7 @@
         <intent
             android:action="android.intent.action.MAIN"
             android:targetPackage="app.focal"
-            android:targetClass="app.focal.MainActivity">
+            android:targetClass="app.focal.BrowserActivity">
             <extra
                 android:name="app.focal.extra.LAUNCH_MODE"
                 android:value="private" />
