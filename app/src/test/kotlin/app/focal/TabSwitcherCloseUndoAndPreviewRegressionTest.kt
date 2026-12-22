@@ -50,6 +50,7 @@ import app.focal.sync.InMemorySyncStateStore
 import app.focal.sync.SyncRelaySessionManager
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,6 +72,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowLooper
 import java.io.File
 import java.util.UUID
 
@@ -103,6 +105,8 @@ class TabSwitcherCloseUndoAndPreviewRegressionTest {
         )
             .allowMainThreadQueries()
             .build()
+        // Open SQLite before the ViewModel exists so teardown never races Room's lazy open.
+        database.openHelper.writableDatabase
         val now = System.currentTimeMillis()
         runBlocking {
             database.spaceDao().upsertAll(
@@ -139,7 +143,16 @@ class TabSwitcherCloseUndoAndPreviewRegressionTest {
 
     @After
     fun tearDown() {
+        // Let in-flight tab writes finish before closing Room, or they leak into the next Compose test.
+        val vmJob = vm.viewModelScope.coroutineContext[Job]
         vm.viewModelScope.cancel()
+        val deadlineNs = System.nanoTime() + 2_000_000_000L
+        while (System.nanoTime() < deadlineNs && vmJob?.isCompleted == false) {
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(10L)
+        }
+        ShadowLooper.idleMainLooper()
+        Thread.sleep(60L)
         database.close()
     }
 
@@ -256,6 +269,10 @@ class TabSwitcherCloseUndoAndPreviewRegressionTest {
             "Undo restore must immediately populate preview bitmap for restored tab",
             vm.getCachedPreviewBitmap(restoredId),
         )
+        // The restored tab reaches the badge through Room, which writes on a real background thread.
+        composeRule.waitUntil(5_000L) {
+            composeRule.onAllNodesWithText("3").fetchSemanticsNodes().isNotEmpty()
+        }
         assertTrue(
             "Personal badge must increment back to 3 after Undo",
             composeRule.onAllNodesWithText("3").fetchSemanticsNodes().isNotEmpty(),
