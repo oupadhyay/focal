@@ -149,14 +149,8 @@ internal fun inferAdblockResourceType(request: WebResourceRequest): String {
     }
 }
 
-internal fun unwrapEvaluateJavascriptString(raw: String?): String {
-    if (raw.isNullOrBlank() || raw == "null") return "{}"
-    return if (raw.startsWith("\"") && raw.endsWith("\"")) {
-        JSONArray("[$raw]").getString(0)
-    } else {
-        raw
-    }
-}
+internal fun unwrapEvaluateJavascriptString(raw: String?): String =
+    ReadableDocumentParser.unwrapEvaluateJsString(raw)
 
 internal fun <T> parseEvaluateJsJsonArray(
     raw: String?,
@@ -525,7 +519,7 @@ internal const val FOCAL_INDEX_PARAGRAPHS_JS = """
 
 internal const val FOCAL_EXTRACT_READABLE_JS = """
 (function() {
-  const candidates = Array.from(document.querySelectorAll('article, main, [role="main"], .post-content, .article-body'));
+  const candidates = Array.from(document.querySelectorAll('article, main, [role="main"], .post-content, .article-body, .entry-content'));
   let bestRoot = candidates[0] || document.body;
   let bestScore = -1;
   candidates.forEach(function(el) {
@@ -540,27 +534,102 @@ internal const val FOCAL_EXTRACT_READABLE_JS = """
       bestRoot = el;
     }
   });
+  const SKIP = 'nav, aside, footer, form, [role="navigation"], [aria-hidden="true"], [hidden], script, style, noscript, template';
+  function normalizeCompare(raw) {
+    return (raw || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  }
+  function extractOwnLiText(li) {
+    if (!li.querySelector('ul, ol')) {
+      return (li.innerText || li.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+    const clone = li.cloneNode(true);
+    clone.querySelectorAll('ul, ol, nav, script, style, noscript, template').forEach(function(sub) {
+      sub.remove();
+    });
+    return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+  const ogTitleMeta = document.querySelector('meta[property="og:title"]');
+  const ogTitle = ogTitleMeta ? (ogTitleMeta.getAttribute('content') || '').trim() : '';
+  const firstH1 = bestRoot ? bestRoot.querySelector('h1') : null;
+  const firstH1Text = (firstH1 && !(function(){ try { return !!firstH1.closest(SKIP); } catch(_) { return false; } })())
+    ? (firstH1.innerText || firstH1.textContent || '').replace(/\s+/g, ' ').trim()
+    : '';
+  const resolvedTitle = (firstH1Text.length >= 3 && firstH1Text.length <= 200)
+    ? firstH1Text
+    : (ogTitle || (document.title || '').trim());
+  const normResolvedTitle = normalizeCompare(resolvedTitle);
+  const normDocTitlePrefix = normalizeCompare((document.title || '').split(/\s+[|\-–—·:]\s+/)[0] || '');
+
+  const blocks = [];
   const paras = [];
-  const SKIP = 'nav, aside, footer, form, [role="navigation"], [aria-hidden="true"], [hidden]';
+  const olCounters = new WeakMap();
   if (bestRoot) {
     bestRoot.querySelectorAll('h1, h2, h3, h4, p, li, blockquote').forEach(function(el) {
       try { if (el.closest(SKIP)) return; } catch (_) {}
       const tag = (el.tagName || 'p').toLowerCase();
-      if ((tag === 'li' || tag === 'blockquote') && el.querySelector('p, li, blockquote')) return;
+      if (tag !== 'blockquote') {
+        try { if (el.closest('blockquote')) return; } catch (_) {}
+      } else {
+        try {
+          if (el.parentElement && el.parentElement.closest('blockquote')) return;
+        } catch (_) {}
+      }
+      if (tag === 'p') {
+        try { if (el.closest('li')) return; } catch (_) {}
+      }
       const isHeading = tag.length === 2 && tag.charAt(0) === 'h';
-      const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
-      if (isHeading ? (t.length >= 3 && t.length <= 200) : t.length >= 30) {
-        paras.push(tag === 'li' ? ('• ' + t) : t);
+      const t = (tag === 'li')
+        ? extractOwnLiText(el)
+        : (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (isHeading) {
+        if (t.length < 3 || t.length > 200) return;
+        if (tag === 'h1' && blocks.length === 0) {
+          const normH1 = normalizeCompare(t);
+          if (normH1 && (normH1 === normResolvedTitle || normH1 === normDocTitlePrefix)) {
+            return;
+          }
+        }
+        const kind = (tag === 'h1') ? 'HEADING_1' : ((tag === 'h2') ? 'HEADING_2' : 'HEADING_3');
+        blocks.push({ kind: kind, text: t });
+        paras.push(t);
+      } else if (tag === 'blockquote') {
+        if (t.length < 2) return;
+        blocks.push({ kind: 'QUOTE', text: t });
+        paras.push(t);
+      } else if (tag === 'li') {
+        if (t.length < 2) return;
+        const parentList = el.parentElement && (el.parentElement.tagName === 'OL' || el.parentElement.tagName === 'UL')
+          ? el.parentElement
+          : (function(){ try { return el.closest('ol, ul'); } catch(_) { return null; } })();
+        if (parentList && parentList.tagName === 'OL') {
+          let nextIdx = olCounters.has(parentList)
+            ? olCounters.get(parentList)
+            : (parseInt(parentList.getAttribute('start') || '1', 10) || 1);
+          const explicitVal = parseInt(el.getAttribute('value') || '', 10);
+          if (!isNaN(explicitVal) && explicitVal > 0) {
+            nextIdx = explicitVal;
+          }
+          olCounters.set(parentList, nextIdx + 1);
+          blocks.push({ kind: 'ORDERED_LIST_ITEM', text: t, orderIndex: nextIdx });
+          paras.push(nextIdx + '. ' + t);
+        } else {
+          blocks.push({ kind: 'LIST_ITEM', text: t });
+          paras.push('• ' + t);
+        }
+      } else if (t.length >= 30) {
+        blocks.push({ kind: 'PARAGRAPH', text: t });
+        paras.push(t);
       }
     });
   }
   const bylineMeta = document.querySelector('meta[name="author"], [rel="author"], .byline, .author');
   const siteMeta = document.querySelector('meta[property="og:site_name"]');
   return JSON.stringify({
-    title: document.title || '',
+    title: resolvedTitle,
     byline: bylineMeta ? (bylineMeta.getAttribute('content') || bylineMeta.innerText || '').trim() : '',
     siteName: siteMeta ? (siteMeta.getAttribute('content') || '').trim() : location.hostname.replace(/^www\./, ''),
-    paragraphs: paras
+    paragraphs: paras,
+    blocks: blocks
   });
 })();
 """

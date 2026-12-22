@@ -9,11 +9,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,11 +57,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import app.focal.design.ALLO_CRISP_OPENTYPE_FEATURES
 import app.focal.design.AlloCrispDisplay
 import app.focal.design.AppChromeTheme
 import app.focal.design.FocalActionTile
@@ -83,6 +89,8 @@ import app.focal.engine.api.OriginOverrides
 import app.focal.engine.api.PageTranslationPhase
 import app.focal.engine.api.PageTranslationStatus
 import app.focal.engine.api.ReadableDocument
+import app.focal.engine.api.ReaderBlock
+import app.focal.engine.api.ReaderBlockKind
 import app.focal.engine.api.SiteThemeMode
 
 enum class PageMenuTab {
@@ -319,8 +327,9 @@ fun ReaderModeView(
 
         val bodyFontFamily = if (useSerif) FontFamily.Serif else SwitzerBody
         val lineHeightSp = (fontSizeSp * lineHeightRatio).sp
+        val blocks = document.effectiveBlocks
 
-        // Article Body (virtualized LazyColumn for long-form articles)
+        // Article Body (virtualized LazyColumn with distinct semantic typography)
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
@@ -331,15 +340,22 @@ fun ReaderModeView(
                 top = 22.dp,
                 bottom = 54.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             item(key = "reader_title", contentType = "article_title") {
+                val titleSizeSp = (fontSizeSp * 1.55f).sp
+                val titleLineHeightSp = (fontSizeSp * 1.55f * 1.22f).sp
                 Text(
                     text = document.title,
                     fontFamily = AlloCrispDisplay,
-                    fontSize = 26.sp,
-                    lineHeight = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = titleSizeSp,
+                    lineHeight = titleLineHeightSp,
+                    letterSpacing = (-0.02).em,
                     color = selectedTheme.primaryInk,
+                    modifier = Modifier
+                        .testTag("reader_article_title")
+                        .padding(bottom = if (document.byline.isNullOrBlank()) 18.dp else 8.dp),
                 )
             }
 
@@ -350,23 +366,188 @@ fun ReaderModeView(
                         text = byline,
                         style = typography.captionMetadata,
                         color = selectedTheme.secondaryInk,
+                        modifier = Modifier.padding(bottom = 18.dp),
                     )
                 }
             }
 
             itemsIndexed(
-                items = document.paragraphs,
-                key = { index, _ -> "reader_paragraph_$index" },
-                contentType = { _, _ -> "article_paragraph" },
-            ) { _, paragraph ->
+                items = blocks,
+                key = { index, block -> "reader_block_${block.kind.name}_$index" },
+                contentType = { _, block -> block.kind.name },
+            ) { index, block ->
+                val prevKind = blocks.getOrNull(index - 1)?.kind
+                val nextKind = blocks.getOrNull(index + 1)?.kind
+                ReaderBlockItem(
+                    block = block,
+                    index = index,
+                    previousKind = prevKind,
+                    nextKind = nextKind,
+                    bodyFontFamily = bodyFontFamily,
+                    fontSizeSp = fontSizeSp,
+                    lineHeightSp = lineHeightSp,
+                    theme = selectedTheme,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderBlockItem(
+    block: ReaderBlock,
+    index: Int,
+    previousKind: ReaderBlockKind?,
+    nextKind: ReaderBlockKind?,
+    bodyFontFamily: FontFamily,
+    fontSizeSp: Int,
+    lineHeightSp: androidx.compose.ui.unit.TextUnit,
+    theme: ReaderPaperThemeColors,
+) {
+    val isListKind = block.kind == ReaderBlockKind.LIST_ITEM ||
+        block.kind == ReaderBlockKind.ORDERED_LIST_ITEM
+    val nextIsListKind = nextKind == ReaderBlockKind.LIST_ITEM ||
+        nextKind == ReaderBlockKind.ORDERED_LIST_ITEM
+    val prevIsListKind = previousKind == ReaderBlockKind.LIST_ITEM ||
+        previousKind == ReaderBlockKind.ORDERED_LIST_ITEM
+
+    when (block.kind) {
+        ReaderBlockKind.HEADING_1 -> {
+            val sizeSp = (fontSizeSp * 1.32f).sp
+            Text(
+                text = block.text,
+                fontFamily = AlloCrispDisplay,
+                fontWeight = FontWeight.Bold,
+                fontSize = sizeSp,
+                lineHeight = (fontSizeSp * 1.32f * 1.24f).sp,
+                letterSpacing = (-0.015).em,
+                color = theme.primaryInk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 14.dp, bottom = 10.dp)
+                    .testTag("reader_block_heading_1_$index"),
+            )
+        }
+
+        ReaderBlockKind.HEADING_2 -> {
+            val sizeSp = (fontSizeSp * 1.18f).sp
+            Text(
+                text = block.text,
+                fontFamily = AlloCrispDisplay,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = sizeSp,
+                lineHeight = (fontSizeSp * 1.18f * 1.28f).sp,
+                letterSpacing = (-0.01).em,
+                color = theme.primaryInk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp, bottom = 8.dp)
+                    .testTag("reader_block_heading_2_$index"),
+            )
+        }
+
+        ReaderBlockKind.HEADING_3 -> {
+            val sizeSp = (fontSizeSp * 1.08f).sp
+            Text(
+                text = block.text,
+                fontFamily = AlloCrispDisplay,
+                fontWeight = FontWeight.Medium,
+                fontSize = sizeSp,
+                lineHeight = (fontSizeSp * 1.08f * 1.30f).sp,
+                color = theme.primaryInk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 6.dp)
+                    .testTag("reader_block_heading_3_$index"),
+            )
+        }
+
+        ReaderBlockKind.QUOTE -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 16.dp)
+                    .height(IntrinsicSize.Min)
+                    .clip(RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp))
+                    .background(theme.primaryInk.copy(alpha = 0.04f))
+                    .testTag("reader_block_quote_$index"),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .fillMaxHeight()
+                        .background(theme.secondaryInk.copy(alpha = 0.55f)),
+                )
                 Text(
-                    text = paragraph,
+                    text = block.text,
+                    fontFamily = bodyFontFamily,
+                    fontStyle = FontStyle.Italic,
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = lineHeightSp,
+                    color = theme.primaryInk.copy(alpha = 0.88f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+        }
+
+        ReaderBlockKind.LIST_ITEM, ReaderBlockKind.ORDERED_LIST_ITEM -> {
+            val marker = if (block.kind == ReaderBlockKind.ORDERED_LIST_ITEM) {
+                "${block.orderIndex ?: 1}."
+            } else {
+                "•"
+            }
+            val topPad = if (isListKind && !prevIsListKind && index > 0) 2.dp else 0.dp
+            val bottomPad = if (nextIsListKind) 7.dp else 16.dp
+            val tag = if (block.kind == ReaderBlockKind.ORDERED_LIST_ITEM) {
+                "reader_block_ordered_list_item_$index"
+            } else {
+                "reader_block_list_item_$index"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = topPad, bottom = bottomPad)
+                    .testTag(tag),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = marker,
+                    style = TextStyle(
+                        fontFamily = bodyFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = lineHeightSp,
+                        fontFeatureSettings = ALLO_CRISP_OPENTYPE_FEATURES,
+                    ),
+                    color = theme.secondaryInk,
+                    modifier = Modifier.widthIn(min = 22.dp),
+                )
+                Text(
+                    text = block.text,
                     fontFamily = bodyFontFamily,
                     fontSize = fontSizeSp.sp,
                     lineHeight = lineHeightSp,
-                    color = selectedTheme.primaryInk,
+                    color = theme.primaryInk,
+                    modifier = Modifier.weight(1f),
                 )
             }
+        }
+
+        ReaderBlockKind.PARAGRAPH -> {
+            Text(
+                text = block.text,
+                fontFamily = bodyFontFamily,
+                fontSize = fontSizeSp.sp,
+                lineHeight = lineHeightSp,
+                color = theme.primaryInk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 16.dp)
+                    .testTag("reader_block_paragraph_$index"),
+            )
         }
     }
 }

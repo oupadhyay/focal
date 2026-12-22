@@ -2588,35 +2588,12 @@ class WebViewSession internal constructor(
             }
             webView.evaluateJavascript(FOCAL_EXTRACT_READABLE_JS) { rawJson ->
                 val currentState = _state.value
-                val doc = try {
-                    val decoded = unwrapEvaluateJavascriptString(rawJson)
-                    val obj = JSONObject(decoded)
-                    val arr = obj.optJSONArray("paragraphs") ?: JSONArray()
-                    val paras = buildList(arr.length()) {
-                        for (i in 0 until arr.length()) {
-                            val p = arr.optString(i).trim()
-                            if (p.isNotEmpty()) add(p)
-                        }
-                    }
-                    val wordCount = paras.sumOf { it.split(Regex("\\s+")).size }
-                    ReadableDocument(
-                        url = currentState.url,
-                        title = obj.optString("title").ifBlank { currentState.title },
-                        byline = obj.optString("byline").takeIf { it.isNotBlank() },
-                        siteName = obj.optString("siteName").ifBlank { currentState.domain },
-                        paragraphs = paras,
-                        estimatedReadMinutes = (wordCount / 215).coerceAtLeast(1),
-                    )
-                } catch (_: Exception) {
-                    ReadableDocument(
-                        url = currentState.url,
-                        title = currentState.title.ifBlank { currentState.domain },
-                        byline = null,
-                        siteName = currentState.domain,
-                        paragraphs = emptyList(),
-                        estimatedReadMinutes = 1,
-                    )
-                }
+                val doc = ReadableDocumentParser.parse(
+                    rawEvalResult = rawJson,
+                    url = currentState.url,
+                    fallbackTitle = currentState.title,
+                    fallbackSiteName = currentState.domain,
+                )
                 onResult(doc)
             }
         }

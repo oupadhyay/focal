@@ -184,6 +184,22 @@ fun interface OriginOverrideLookup {
     fun getOverridesForOrigin(rawOrigin: String): OriginOverrides?
 }
 
+enum class ReaderBlockKind {
+    HEADING_1,
+    HEADING_2,
+    HEADING_3,
+    QUOTE,
+    LIST_ITEM,
+    ORDERED_LIST_ITEM,
+    PARAGRAPH,
+}
+
+data class ReaderBlock(
+    val kind: ReaderBlockKind,
+    val text: String,
+    val orderIndex: Int? = null,
+)
+
 data class ReadableDocument(
     val url: String,
     val title: String,
@@ -191,9 +207,17 @@ data class ReadableDocument(
     val siteName: String?,
     val paragraphs: List<String>,
     val estimatedReadMinutes: Int,
+    val blocks: List<ReaderBlock> = emptyList(),
 ) {
+    val effectiveBlocks: List<ReaderBlock>
+        get() = if (blocks.isNotEmpty()) {
+            blocks
+        } else {
+            paragraphs.map { ReaderBlock(kind = ReaderBlockKind.PARAGRAPH, text = it) }
+        }
+
     val isSubstantive: Boolean
-        get() = paragraphs.size >= 2 && paragraphs.sumOf { it.length } >= 240
+        get() = effectiveBlocks.size >= 2 && effectiveBlocks.sumOf { it.text.length } >= 240
 }
 
 data class IndexedDomParagraph(
