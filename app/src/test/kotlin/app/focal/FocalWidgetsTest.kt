@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -26,6 +27,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -97,26 +99,17 @@ class FocalWidgetsTest {
     }
 
     @Test
-    fun quickLaunchWidget_inflatesCleanly_compactsPrivateLabelOnNarrowWidth_andTargetsBrowserActivity() {
+    fun quickLaunchWidget_isOneFixedHeightPillInAnyCell_andTargetsBrowserActivity() {
         val app = ApplicationProvider.getApplicationContext<Application>()
 
-        // Wide 4x1 shows Private label
-        val wideOpts = Bundle().apply {
-            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 320)
-        }
-        val wideRv = FocalQuickLaunchWidget.buildRemoteViews(app, appWidgetId = 7, options = wideOpts)
-        val wideRoot = wideRv.apply(app, FrameLayout(app))
-        val widePrivateLabel = wideRoot.findViewById<TextView>(R.id.focal_widget_private_label)
-        assertEquals(View.VISIBLE, widePrivateLabel.visibility)
-
-        // Narrow width collapses Private text label to icon-only pill
-        val narrowOpts = Bundle().apply {
-            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 200)
-        }
-        val narrowRv = FocalQuickLaunchWidget.buildRemoteViews(app, appWidgetId = 7, options = narrowOpts)
-        val narrowRoot = narrowRv.apply(app, FrameLayout(app))
-        val narrowPrivateLabel = narrowRoot.findViewById<TextView>(R.id.focal_widget_private_label)
-        assertEquals(View.GONE, narrowPrivateLabel.visibility)
+        // A tall launcher cell must not stretch the pill or paint an empty card around it
+        val wideRoot = FocalQuickLaunchWidget.buildRemoteViews(app, appWidgetId = 7).apply(app, FrameLayout(app))
+        layoutAt(wideRoot, widthDp = 405, heightDp = 106)
+        assertNull("4x1 root must stay transparent", wideRoot.background)
+        val pill = (wideRoot as ViewGroup).getChildAt(0)
+        assertEquals(dp(56), pill.height)
+        assertEquals(wideRoot.width, pill.width)
+        assertEquals((wideRoot.height - pill.height) / 2, pill.top)
 
         // Request codes are distinct per action & per widgetId
         assertNotEquals(
@@ -171,7 +164,6 @@ class FocalWidgetsTest {
         val compactRoot = compactRv.apply(app, FrameLayout(app))
         assertEquals(View.VISIBLE, compactRoot.findViewById<View>(R.id.focal_widget_pin_slot_3).visibility)
         assertEquals(View.GONE, compactRoot.findViewById<View>(R.id.focal_widget_pin_slot_4).visibility)
-        assertEquals(View.GONE, compactRoot.findViewById<View>(R.id.focal_widget_private_label).visibility)
 
         // >= 260dp displays all 5 slots with non-colliding PendingIntents
         val wideOpts = Bundle().apply {
@@ -179,7 +171,6 @@ class FocalWidgetsTest {
         }
         val wideRv = FocalPinnedSitesWidget.buildRemoteViews(app, appWidgetId = 12, pins = pins, options = wideOpts)
         val wideRoot = wideRv.apply(app, FrameLayout(app))
-        assertEquals(View.VISIBLE, wideRoot.findViewById<View>(R.id.focal_widget_private_label).visibility)
 
         val slotIds = intArrayOf(
             R.id.focal_widget_pin_slot_0,
@@ -239,6 +230,51 @@ class FocalWidgetsTest {
             FocalQuickLaunchWidget.LAUNCH_MODE_PRIVATE,
             privateIntent.getStringExtra(FocalQuickLaunchWidget.EXTRA_LAUNCH_MODE),
         )
+    }
+
+    @Test
+    fun pinnedSitesWidget_tilesFillTheCardForThreePins_andHideLabelsWhenShort() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val pins = listOf(
+            PinnedWidgetSite("GitHub", "https://github.com", "GH"),
+            PinnedWidgetSite("Wikipedia", "https://en.wikipedia.org", "W"),
+            PinnedWidgetSite("Watch", "https://www.youtube.com", "YT"),
+        )
+        fun build(heightDp: Int): View {
+            val opts = Bundle().apply {
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 405)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, heightDp)
+            }
+            val root = FocalPinnedSitesWidget.buildRemoteViews(app, 12, pins, opts).apply(app, FrameLayout(app))
+            layoutAt(root, widthDp = 405, heightDp = heightDp)
+            return root
+        }
+
+        val tall = build(224)
+        val row = tall.findViewById<ViewGroup>(R.id.focal_widget_pins_row)
+        val first = tall.findViewById<View>(R.id.focal_widget_pin_slot_0)
+        val third = tall.findViewById<View>(R.id.focal_widget_pin_slot_2)
+        assertEquals("Row ends at the card padding", tall.height - dp(12), row.bottom)
+        assertEquals("Tiles fill the row height", row.height, first.height)
+        assertEquals("First tile starts at the row edge", 0, first.left)
+        assertEquals("Last tile ends at the row edge", row.width, third.right)
+        assertEquals(View.VISIBLE, tall.findViewById<View>(R.id.focal_widget_pin_label_0).visibility)
+
+        val short = build(130)
+        assertEquals(View.GONE, short.findViewById<View>(R.id.focal_widget_pin_label_0).visibility)
+        val icon = short.findViewById<View>(R.id.focal_widget_pin_icon_0)
+        assertTrue("Icon must fit inside a short tile", icon.top >= 0 && icon.bottom <= (icon.parent as View).height)
+    }
+
+    private fun dp(value: Int): Int =
+        (value * ApplicationProvider.getApplicationContext<Application>().resources.displayMetrics.density).toInt()
+
+    private fun layoutAt(view: View, widthDp: Int, heightDp: Int) {
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(dp(widthDp), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(dp(heightDp), View.MeasureSpec.EXACTLY),
+        )
+        view.layout(0, 0, dp(widthDp), dp(heightDp))
     }
 
     @Test

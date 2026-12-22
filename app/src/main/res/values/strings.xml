@@ -4,7 +4,6 @@
     <string name="widget_description">Focal Quick Search &amp; Private Aperture</string>
     <string name="widget_pinned_sites_description">Focal Quick Search &amp; Pinned Sites</string>
     <string name="widget_search_hint">Search with Focal…</string>
-    <string name="widget_private_label">Private</string>
     <string name="widget_search_content_description">Search with Focal</string>
     <string name="widget_private_content_description">Open Private Aperture</string>
     <string name="shortcut_search_short">Search</string>

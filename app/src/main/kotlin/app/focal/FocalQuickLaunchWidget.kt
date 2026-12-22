@@ -5,15 +5,12 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
-import android.os.Bundle
-import android.view.View
 import android.widget.RemoteViews
 
 /**
  * Adaptive 4×1 Home-Screen Quick-Launch Widget for Focal:
  * - Tapping the Search pill launches straight into [BrowserActivity] with `SearchSheet` open.
- * - Tapping the Private Aperture (`◎`) action launches straight into a Private Aperture search,
- *   compacting its text label to a crisp `◎` button on narrow launcher widths.
+ * - Tapping the Private Aperture (`◎`) button launches straight into a Private Aperture search.
  */
 class FocalQuickLaunchWidget : AppWidgetProvider() {
 
@@ -23,47 +20,24 @@ class FocalQuickLaunchWidget : AppWidgetProvider() {
         appWidgetIds: IntArray,
     ) {
         for (widgetId in appWidgetIds) {
-            val options = runCatching { appWidgetManager.getAppWidgetOptions(widgetId) }.getOrNull()
-            updateWidget(context, appWidgetManager, widgetId, options)
+            updateWidget(context, appWidgetManager, widgetId)
         }
-    }
-
-    override fun onAppWidgetOptionsChanged(
-        context: Context,
-        appWidgetManager: AppWidgetManager,
-        appWidgetId: Int,
-        newOptions: Bundle,
-    ) {
-        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
-        updateWidget(context, appWidgetManager, appWidgetId, newOptions)
     }
 
     companion object {
         const val EXTRA_LAUNCH_MODE = "app.focal.extra.LAUNCH_MODE"
         const val LAUNCH_MODE_SEARCH = "search"
         const val LAUNCH_MODE_PRIVATE = "private"
-        internal const val NARROW_COMPACT_WIDTH_DP = 230
 
         internal fun searchRequestCode(appWidgetId: Int): Int = 1000 + appWidgetId * 2
 
         internal fun privateRequestCode(appWidgetId: Int): Int = 1001 + appWidgetId * 2
 
-        internal fun shouldCollapsePrivateLabel(options: Bundle?): Boolean {
-            val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
-            return minWidthDp in 1 until NARROW_COMPACT_WIDTH_DP
-        }
-
         internal fun buildRemoteViews(
             context: Context,
             appWidgetId: Int,
-            options: Bundle? = null,
         ): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.focal_quick_launch_widget)
-            val compactPrivate = shouldCollapsePrivateLabel(options)
-            views.setViewVisibility(
-                R.id.focal_widget_private_label,
-                if (compactPrivate) View.GONE else View.VISIBLE,
-            )
 
             val searchIntent = Intent(context, BrowserActivity::class.java).apply {
                 action = Intent.ACTION_MAIN
@@ -98,11 +72,8 @@ class FocalQuickLaunchWidget : AppWidgetProvider() {
             context: Context,
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
-            options: Bundle? = null,
         ) {
-            val resolvedOptions = options
-                ?: runCatching { appWidgetManager.getAppWidgetOptions(appWidgetId) }.getOrNull()
-            val views = buildRemoteViews(context, appWidgetId, resolvedOptions)
+            val views = buildRemoteViews(context, appWidgetId)
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }
     }

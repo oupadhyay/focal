@@ -102,7 +102,7 @@ class FocalPinnedSitesWidget : AppWidgetProvider() {
     companion object {
         const val MAX_SLOTS: Int = 5
         internal const val FIVE_SLOT_MIN_WIDTH_DP: Int = 260
-        internal const val COMPACT_PRIVATE_WIDTH_DP: Int = 245
+        internal const val LABEL_MIN_HEIGHT_DP: Int = 150
 
         private val slotContainerIds = intArrayOf(
             R.id.focal_widget_pin_slot_0,
@@ -142,9 +142,10 @@ class FocalPinnedSitesWidget : AppWidgetProvider() {
             return if (minWidthDp in 1 until FIVE_SLOT_MIN_WIDTH_DP) 4 else MAX_SLOTS
         }
 
-        internal fun shouldCollapsePrivateLabel(options: Bundle?): Boolean {
-            val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
-            return minWidthDp in 1 until COMPACT_PRIVATE_WIDTH_DP
+        /** Portrait widget height is reported as `MAX_HEIGHT`; short widgets show icons only. */
+        internal fun shouldHideSiteLabels(options: Bundle?): Boolean {
+            val heightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0) ?: 0
+            return heightDp in 1 until LABEL_MIN_HEIGHT_DP
         }
 
         internal fun defaultFallbackPins(): List<PinnedWidgetSite> =
@@ -205,11 +206,6 @@ class FocalPinnedSitesWidget : AppWidgetProvider() {
             val isDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                 Configuration.UI_MODE_NIGHT_YES
 
-            views.setViewVisibility(
-                R.id.focal_widget_private_label,
-                if (shouldCollapsePrivateLabel(options)) View.GONE else View.VISIBLE,
-            )
-
             // Top row Search & Private Aperture actions with dedicated non-overlapping requestCodes (+5, +6)
             val searchIntent = Intent(context, BrowserActivity::class.java).apply {
                 action = Intent.ACTION_MAIN
@@ -243,6 +239,7 @@ class FocalPinnedSitesWidget : AppWidgetProvider() {
 
             // Bottom row: 4 or 5 pinned-site squircle tiles with distinct Intent.data + per-slot requestCode
             val visibleSlotCount = resolveVisibleSlotCount(options)
+            val labelVisibility = if (shouldHideSiteLabels(options)) View.GONE else View.VISIBLE
             val displayedPins = pins.take(visibleSlotCount)
             for (slotIndex in 0 until MAX_SLOTS) {
                 val containerId = slotContainerIds[slotIndex]
@@ -253,6 +250,7 @@ class FocalPinnedSitesWidget : AppWidgetProvider() {
                 }
                 views.setViewVisibility(containerId, View.VISIBLE)
                 views.setTextViewText(slotLabelIds[slotIndex], pin.title)
+                views.setViewVisibility(slotLabelIds[slotIndex], labelVisibility)
                 views.setContentDescription(containerId, pin.title)
 
                 val tileBitmap = BuiltInFaviconBitmapRenderer.renderTileBitmap(
