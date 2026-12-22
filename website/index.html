@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Focal — More than a browser. A quieter web.</title>
-  <meta name="description" content="Focal is a 9.66 MB open-source 120Hz Android browser built in optical smoked glass, with native Rust adblocking, automatic cookie banner removal, grounded AI, and zero telemetry." />
+  <meta name="description" content="Focal is a 9.88 MB open-source 120Hz Android browser built in optical smoked glass, with native Rust adblocking, automatic cookie banner removal, grounded AI, and zero telemetry." />
   <meta property="og:title" content="Focal — More than a browser. A quieter web." />
-  <meta property="og:description" content="9.66 MB. 120Hz smoked glass. Rust adblocking & cookie banner removal. Zero accounts. Free and open source for Android." />
+  <meta property="og:description" content="9.88 MB. 120Hz smoked glass. Rust adblocking & cookie banner removal. Zero accounts. Free and open source for Android." />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <style>
@@ -457,6 +457,34 @@
       display: block;
     }
 
+    .yours-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px;
+      margin-top: 24px;
+    }
+
+    .yours-grid .spread-card { padding: 32px 28px 4px; }
+
+    .icon-row {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 20px;
+      max-width: 720px;
+      margin: 44px auto 0;
+    }
+
+    .icon-item { text-align: center; font-size: 13px; color: rgba(22, 22, 24, 0.60); }
+
+    .icon-item svg {
+      display: block;
+      width: 100%;
+      max-width: 76px;
+      margin: 0 auto 10px;
+      border-radius: 27%;
+      box-shadow: 0 0 0 1px rgba(22, 22, 24, 0.10);
+    }
+
     /* Compact Benchmarks Card */
     .footprint-band {
       padding: 0 0 92px;
@@ -724,7 +752,7 @@
 
     @media (max-width: 960px) {
       .chapter-layout { grid-template-columns: 1fr; gap: 28px; }
-      .spread-grid { grid-template-columns: 1fr; }
+      .spread-grid, .yours-grid { grid-template-columns: 1fr; }
       .footprint-card { padding: 24px 22px; }
       .bench-grid { grid-template-columns: 1fr; gap: 24px; }
       .arc-band { grid-template-columns: 1fr; padding: 36px 28px; }
@@ -736,6 +764,7 @@
       .chapter-stage { padding: 28px 18px; }
       .spread-card { padding: 28px 22px 0; }
       .bench-tabs { border-radius: 18px; }
+      .icon-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
   </style>
 </head>
@@ -769,9 +798,9 @@
   <main>
     <section class="hero-outer">
       <div class="hero-canvas glass-noise">
-        <div class="hero-kicker font-ui">Focal 0.2.8 · Android 10–16</div>
+        <div class="hero-kicker font-ui">Focal 0.3.1 · Android 10–16</div>
         <h1 class="font-display">More than a browser.<br />A quieter web.</h1>
-        <p class="hero-sub">9.66 MB. 120Hz smoked glass. Rust adblock &amp; cookie shield. Zero accounts.</p>
+        <p class="hero-sub">9.88 MB. 120Hz smoked glass. Rust adblock &amp; cookie shield. Zero accounts.</p>
         <div class="hero-cta-row">
           <a href="https://github.com/oupadhyay/focal/releases/latest" class="pill-cta font-ui">Download APK</a>
           <a href="https://github.com/oupadhyay/focal/blob/main/PRIVACY.md" class="pill-soft font-ui">Privacy Manifest</a>
@@ -817,7 +846,7 @@
             <button class="chapter-btn" data-ch="2">
               <span class="ch-num mono">03</span>
               <span class="ch-title font-display">120Hz Tab Deck</span>
-              <span class="ch-desc">Flick through open tabs with one thumb, or tap into Private Aperture ◎.</span>
+              <span class="ch-desc">Flick through a stack, or switch to grid or list. Tap into Private Aperture ◎.</span>
             </button>
           </div>
 
@@ -865,6 +894,38 @@
       </div>
     </section>
 
+    <section id="yours" class="spread-section">
+      <div class="wrap">
+        <div class="section-head" style="margin-bottom:32px;">
+          <h2 class="font-display">Make it yours.</h2>
+        </div>
+
+        <div class="yours-grid">
+          <div class="spread-card">
+            <h3 class="font-display">Home-screen widgets</h3>
+            <p>A 4×1 search bar, or a 4×2 with your pinned sites. Both follow Material You.</p>
+          </div>
+          <div class="spread-card">
+            <h3 class="font-display">Light or dark, per site</h3>
+            <p>Set any site to Auto, Light, or Dark. Focal remembers it.</p>
+          </div>
+          <div class="spread-card">
+            <h3 class="font-display">Six app icons</h3>
+            <p>Pick one in Settings, or let Android themed icons match your wallpaper.</p>
+          </div>
+        </div>
+
+        <div class="icon-row font-ui">
+            <div class="icon-item"><svg viewBox="16 16 76 76" aria-hidden="true"><rect x="16" y="16" width="76" height="76" fill="#0A0B0E"/><circle cx="54" cy="54" r="39" fill="#14161C"/><path d="M36.5 31Q54 34 71.5 31C60.5 43.5 60.5 64.5 71.5 77Q54 74 36.5 77C47.5 64.5 47.5 43.5 36.5 31Z" fill="rgba(245,246,248,0.14)" stroke="rgba(245,246,248,0.22)" stroke-width="1" stroke-linejoin="round"/><path d="M31 31C45.5 43.5 45.5 64.5 31 77C39.5 63 39.5 45 31 31ZM77 31C62.5 43.5 62.5 64.5 77 77C68.5 63 68.5 45 77 31Z" fill="#F5F6F8"/><circle cx="54" cy="54" r="4.5" fill="#FFFFFF"/></svg><span>Obsidian</span></div>
+            <div class="icon-item"><svg viewBox="16 16 76 76" aria-hidden="true"><rect x="16" y="16" width="76" height="76" fill="#F5F5F7"/><circle cx="54" cy="54" r="39" fill="#EAECEF"/><path d="M36.5 31Q54 34 71.5 31C60.5 43.5 60.5 64.5 71.5 77Q54 74 36.5 77C47.5 64.5 47.5 43.5 36.5 31Z" fill="rgba(18,20,26,0.08)" stroke="rgba(18,20,26,0.16)" stroke-width="1" stroke-linejoin="round"/><path d="M31 31C45.5 43.5 45.5 64.5 31 77C39.5 63 39.5 45 31 31ZM77 31C62.5 43.5 62.5 64.5 77 77C68.5 63 68.5 45 77 31Z" fill="#12141A"/><circle cx="54" cy="54" r="4.5" fill="#0A0B0E"/></svg><span>Alabaster</span></div>
+            <div class="icon-item"><svg viewBox="16 16 76 76" aria-hidden="true"><rect x="16" y="16" width="76" height="76" fill="#0A0B0E"/><circle cx="54" cy="54" r="39" fill="#171416"/><path d="M36.5 31Q54 34 71.5 31C60.5 43.5 60.5 64.5 71.5 77Q54 74 36.5 77C47.5 64.5 47.5 43.5 36.5 31Z" fill="rgba(242,108,99,0.14)" stroke="rgba(242,108,99,0.28)" stroke-width="1" stroke-linejoin="round"/><path d="M31 31C45.5 43.5 45.5 64.5 31 77C39.5 63 39.5 45 31 31ZM77 31C62.5 43.5 62.5 64.5 77 77C68.5 63 68.5 45 77 31Z" fill="#F5F6F8"/><circle cx="54" cy="54" r="4.5" fill="#F26C63"/></svg><span>Coral</span></div>
+            <div class="icon-item"><svg viewBox="16 16 76 76" aria-hidden="true"><rect x="16" y="16" width="76" height="76" fill="#070E1D"/><circle cx="54" cy="54" r="39" fill="#0B162C"/><path d="M36.5 31Q54 34 71.5 31C60.5 43.5 60.5 64.5 71.5 77Q54 74 36.5 77C47.5 64.5 47.5 43.5 36.5 31Z" fill="rgba(168,199,255,0.16)" stroke="rgba(168,199,255,0.30)" stroke-width="1" stroke-linejoin="round"/><path d="M31 31C45.5 43.5 45.5 64.5 31 77C39.5 63 39.5 45 31 31ZM77 31C62.5 43.5 62.5 64.5 77 77C68.5 63 68.5 45 77 31Z" fill="#A8C7FF"/><circle cx="54" cy="54" r="4.5" fill="#E8F1FF"/></svg><span>Cobalt</span></div>
+            <div class="icon-item"><svg viewBox="16 16 76 76" aria-hidden="true"><rect x="16" y="16" width="76" height="76" fill="#071A14"/><circle cx="54" cy="54" r="39" fill="#0D261E"/><path d="M36.5 31Q54 34 71.5 31C60.5 43.5 60.5 64.5 71.5 77Q54 74 36.5 77C47.5 64.5 47.5 43.5 36.5 31Z" fill="rgba(74,222,128,0.14)" stroke="rgba(74,222,128,0.27)" stroke-width="1" stroke-linejoin="round"/><path d="M31 31C45.5 43.5 45.5 64.5 31 77C39.5 63 39.5 45 31 31ZM77 31C62.5 43.5 62.5 64.5 77 77C68.5 63 68.5 45 77 31Z" fill="#ECFDF5"/><circle cx="54" cy="54" r="4.5" fill="#4ADE80"/></svg><span>Emerald</span></div>
+            <div class="icon-item"><svg viewBox="16 16 76 76" aria-hidden="true"><rect x="16" y="16" width="76" height="76" fill="#0F2D6B"/><circle cx="54" cy="54" r="39" fill="#173E8C"/><path d="M54 23V32M54 76V85M23 54H32M76 54H85" stroke="rgba(255,255,255,0.24)" stroke-linecap="round"/><circle cx="54" cy="54" r="33" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="0.9"/><path d="M36.5 31Q54 34 71.5 31C60.5 43.5 60.5 64.5 71.5 77Q54 74 36.5 77C47.5 64.5 47.5 43.5 36.5 31Z" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.55)" stroke-width="1.2" stroke-linejoin="round"/><path d="M31 31C45.5 43.5 45.5 64.5 31 77C39.5 63 39.5 45 31 31ZM77 31C62.5 43.5 62.5 64.5 77 77C68.5 63 68.5 45 77 31Z" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round"/><circle cx="54" cy="54" r="7" fill="none" stroke="rgba(255,255,255,0.8)" stroke-width="1.4"/><circle cx="54" cy="54" r="2.5" fill="#FFFFFF"/></svg><span>Blueprint</span></div>
+        </div>
+      </div>
+    </section>
+
     <section id="benchmarks" class="footprint-band">
       <div class="wrap">
         <div class="footprint-card">
@@ -882,13 +943,13 @@
 
           <div class="bench-grid">
             <div>
-              <h3 id="bench-title" class="font-display">9.66 MB on disk.</h3>
-              <p id="bench-sub">22× lighter than Chrome. Shares Android’s system WebView.</p>
+              <h3 id="bench-title" class="font-display">9.88 MB on disk.</h3>
+              <p id="bench-sub">21× lighter than Chrome. Shares Android’s system WebView.</p>
             </div>
             <div id="bench-bars" class="fp-bars mono">
               <div class="fp-row is-focal">
-                <div class="fp-top"><strong>Focal 0.2.8 (arm64)</strong><strong>9.66 MB</strong></div>
-                <div class="fp-track"><div class="fp-fill" style="width:4.6%;"></div></div>
+                <div class="fp-top"><strong>Focal 0.3.1 (arm64)</strong><strong>9.88 MB</strong></div>
+                <div class="fp-track"><div class="fp-fill" style="width:4.7%;"></div></div>
               </div>
               <div class="fp-row">
                 <div class="fp-top"><span>Firefox 161</span><span>131 MB</span></div>
@@ -906,7 +967,7 @@
           </div>
 
           <div id="bench-note" class="bench-note mono">
-            Official arm64 release APKs (Focal v0.2.8: 9.66 MiB / 10,126,903 bytes, Firefox 161.0.1, Brave 1.100.62, Chrome + Trichrome).
+            Official arm64 release APKs (Focal v0.3.1: 9.88 MiB / 10,363,105 bytes, Firefox 161.0.1, Brave 1.100.62, Chrome + Trichrome).
           </div>
         </div>
       </div>
@@ -955,7 +1016,7 @@
           <h2 class="font-display">Leaving Arc Search?</h2>
           <p>Arc Search exits Google Play on Dec 22. Focal is its open-source Android home.</p>
         </div>
-        <a href="https://github.com/oupadhyay/focal/releases/latest" class="pill-light font-ui">Download v0.2.8 (9.66 MB)</a>
+        <a href="https://github.com/oupadhyay/focal/releases/latest" class="pill-light font-ui">Download v0.3.1 (9.88 MB)</a>
       </div>
     </section>
   </main>
@@ -1008,11 +1069,11 @@
     const BENCH_DATA = {
       disk: {
         dir: 'Lower is better',
-        title: '9.66 MB on disk.',
-        sub: '22× lighter than Chrome. Shares Android’s system WebView.',
-        note: 'Official arm64 release APKs (Focal v0.2.8: 9.66 MiB / 10,126,903 bytes, Firefox 161.0.1, Brave 1.100.62, Chrome + Trichrome).',
+        title: '9.88 MB on disk.',
+        sub: '21× lighter than Chrome. Shares Android’s system WebView.',
+        note: 'Official arm64 release APKs (Focal v0.3.1: 9.88 MiB / 10,363,105 bytes, Firefox 161.0.1, Brave 1.100.62, Chrome + Trichrome).',
         rows: [
-          { name: 'Focal 0.2.8 (arm64)', val: '9.66 MB', pct: 4.6, focal: true },
+          { name: 'Focal 0.3.1 (arm64)', val: '9.88 MB', pct: 4.7, focal: true },
           { name: 'Firefox 161', val: '131 MB', pct: 62.4 },
           { name: 'Brave 1.100', val: '203 MB', pct: 96.7 },
           { name: 'Chrome', val: '~210 MB', pct: 100 }
@@ -1022,7 +1083,7 @@
         dir: 'Lower is better',
         title: '532 ms cold launch.',
         sub: '2.08× faster than Chrome. 1.80× faster than Firefox. 1.37× faster than Brave.',
-        note: 'Android 16 KVM (Pixel 6 AVD, 4 cores / 4 GB, ART speed-profile) · 5-trial median cold start (am start -W TTID) into live Search-First Smoked Glass; Compose Fully Drawn in 614 ms (653 ms TTID in the 3-trial run inside the heavier head-to-head session).',
+        note: 'Android 16 KVM (Pixel 6 AVD, 4 cores / 4 GB, ART speed-profile) · 5-trial median cold start (am start -W TTID) into live Search-First Smoked Glass; Compose Fully Drawn in 614 ms (653 ms TTID in the 3-trial run inside the heavier head-to-head session). Measured on Focal v0.2.8.',
         rows: [
           { name: 'Focal', val: '532 ms', pct: 48.1, focal: true },
           { name: 'Brave 1.100', val: '729 ms', pct: 65.9 },
@@ -1046,7 +1107,7 @@
         dir: 'Lower is better',
         title: '356 ms to open a tab.',
         sub: '2.9× faster than Chrome. 3.4× faster than Brave.',
-        note: 'Android 16 KVM (Pixel 6 AVD, ART speed-profile) · Warm new-tab open median across 5 real websites (am start -W ACTION_VIEW ActivityTaskManager TotalTime).',
+        note: 'Android 16 KVM (Pixel 6 AVD, ART speed-profile) · Warm new-tab open median across 5 real websites (am start -W ACTION_VIEW ActivityTaskManager TotalTime). Measured on Focal v0.2.8.',
         rows: [
           { name: 'Focal', val: '356 ms', pct: 29.3, focal: true },
           { name: 'Firefox 161', val: '789 ms', pct: 65.0 },
@@ -1058,7 +1119,7 @@
         dir: 'Lower is better',
         title: '1.53 s to first paint.',
         sub: '2.3× faster first paint than Chrome. 2.1× faster than Brave.',
-        note: 'Android 16 KVM (Pixel 6 AVD, ART speed-profile) · Visual first-paint median across 4 live HTTPS sites (Wikipedia, Ars Technica, Works in Progress, GitHub).',
+        note: 'Android 16 KVM (Pixel 6 AVD, ART speed-profile) · Visual first-paint median across 4 live HTTPS sites (Wikipedia, Ars Technica, Works in Progress, GitHub). Measured on Focal v0.2.8.',
         rows: [
           { name: 'Focal (Rust adblock + cookie shield)', val: '1.53 s', pct: 43.9, focal: true },
           { name: 'Firefox 161', val: '2.32 s', pct: 66.4 },
@@ -1070,7 +1131,7 @@
         dir: 'Higher is better',
         title: '4.64 on Speedometer 3.1.',
         sub: '+21% faster than Chrome on the exact same Chromium 133 engine, and ahead of Brave 1.100.',
-        note: 'Official browserbench.org/Speedometer3.1 on Android 16 KVM (Pixel 6 AVD, 4-core SwiftShader) · WebView/Chrome 133, Brave 1.100, Firefox 161 (same runner session; Brave and Firefox scores read from end-of-run screenshots).',
+        note: 'Official browserbench.org/Speedometer3.1 on Android 16 KVM (Pixel 6 AVD, 4-core SwiftShader) · WebView/Chrome 133, Brave 1.100, Firefox 161 (same runner session; Brave and Firefox scores read from end-of-run screenshots). Measured on Focal v0.2.8.',
         rows: [
           { name: 'Focal (WebView 133)', val: '4.64 ± 0.27', pct: 81.8, focal: true },
           { name: 'Chrome 133', val: '3.82 ± 0.17', pct: 67.4 },

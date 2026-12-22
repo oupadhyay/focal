@@ -8,11 +8,11 @@
 
 ## Verified Benchmarks (Android 16 KVM Head-to-Head)
 
-Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal `v0.2.8`** (arm64 release APK `9.66 MiB` / `10,126,903` bytes, System WebView 133, RAM-scaled 4-tab live cap on 4 GB RAM, `RGB_565` previews, adblock & cookie shield ON), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
+Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal** (runtime metrics measured on `v0.2.8`; APK size is the `v0.3.1` arm64 release, `9.88 MiB` / `10,363,105` bytes; System WebView 133, RAM-scaled 4-tab live cap on 4 GB RAM, `RGB_565` previews, adblock & cookie shield ON), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
 
 | Metric | **Focal** | Chrome 133 | Brave 1.100 | Firefox 161 |
 | :--- | :---: | :---: | :---: | :---: |
-| **APK Size (`arm64-v8a`)** | **9.66 MiB** (#1) | ~210 MB | 203 MB | 131 MB |
+| **APK Size (`arm64-v8a`)** | **9.88 MiB** (#1) | ~210 MB | 203 MB | 131 MB |
 | **Cold Launch (`TTID`, 5-trial median)** | **532 ms** (#1) | 1,107 ms | 729 ms | 959 ms |
 | **8-Tab Total RAM (`PSS`, incl. WebView)** | **389 MB** (#1) | 680 MB | 785 MB | 918 MB |
 | **Warm Tab Open (median of 5 sites)** | **356 ms** (#1) | 1,020 ms | 1,213 ms | 789 ms |
@@ -29,16 +29,22 @@ Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `s
   - Zero-jump Search-First Frame-1 launch shell with deferred startup initialization, ART Baseline + Startup Profiles, and luminance-adaptive frosted obsidian & light alabaster chrome driven by off-thread `PixelCopy` surface sampling.
 - **Physics-Driven Tab & Bar Gestures**:
   - Continuous-`focus` GPU momentum/spring tab switcher deck — flick across multiple tabs smoothly, catch mid-fling with your thumb, swipe up to close, or long-press and drag tabs between Spaces.
+  - Three tab switcher layouts (`Stack`, two-column `Grid`, compact `List`), switched from the header or `Settings → Appearance → Tab View`, with the same close, Undo, and drag-to-Space actions in each.
   - Bottom-anchored 3-part floating dock (`[Tabs]` · `[Search / Domain Pill]` · `[··· Menu]`) with `VelocityTracker` horizontal pill flicks to switch tabs and vertical swipe-up for Spaces & Bookmarks, leaving left/right `24dp` edges clear for native Android Predictive Back.
 - **Search-First Launch & Inline Intelligence**:
-  - Opens directly above your keyboard with Double-Space site chips (`im␣␣`, `gh␣␣`, `hn␣␣`, `wk␣␣`), instant offline math/unit/date evaluation, local bookmark/history suggestions, and a 1-tap inline Default Search Engine switcher (`DuckDuckGo`, `Google`, `Google AI`, `Kagi`, `Brave`, `Perplexity`, `Custom`).
+  - Opens directly above your keyboard with Double-Space site chips (`im␣␣`, `gh␣␣`, `hn␣␣`, `wi␣␣`), instant offline math/unit/date evaluation, local bookmark/history suggestions, and a 1-tap inline Default Search Engine switcher (`DuckDuckGo`, `Google`, `Google AI`, `Kagi`, `Brave`, `Perplexity`, `Custom`).
 - **Built-In Rust Adblocker, HTTPS-First Mode & 4-Layer Cookie Banner Shield**:
   - Brave's [`adblock-rust`](https://github.com/brave/adblock-rust) compiled via `cargo-ndk` (`opt-level = 3`, zero-copy JNI) with daily auto-updating community filter lists (`EasyList`, `EasyPrivacy`, `EasyList Cookie`, custom URLs), pre-paint cosmetic hiding, interactive **Element Zapper**, automatic tracking-parameter stripping, `Sec-GPC: 1`, default-ON **HTTPS-First Mode** (automatic `http://` → `https://` upgrades with silent fallback and an isolated 1 h RAM-only HTTP-only host cache), and a **4-layer Cookie Banner Shield** (CMP network blocking, pre-paint CSS suppression, automated Reject-All dismissal, and scroll-lock recovery).
+- **Per-Site Themes & Saved Site Settings**:
+  - Set any site to `Auto`, `Light`, or `Dark` from `··· → Site Settings → Site Theme`. Theme, zoom, JavaScript, adblock, font, and Reader choices are saved per site, survive restarts, and are kept when you clear browsing data. Changes made in Private Aperture stay in RAM only.
+- **Home-Screen Widgets & App Icons**:
+  - Two native Android widgets that follow your system light/dark theme and Material You colors: a 4×1 search bar and a 4×2 search bar with up to five pinned sites, both with a Private Aperture button and no network access during updates.
+  - Six vector app icons (`Obsidian`, `Alabaster`, `Coral`, `Cobalt`, `Emerald`, `Blueprint`) under `Settings → Appearance → App Icon`, with Android themed-icon support.
 - **Private Aperture (`◎`) & On-Demand Permissions**:
   - Isolated ephemeral WebView profile (`focal_ephemeral`) with zero SQLite history/tab writes, zero disk thumbnail/favicon caching, zero background update checks, and optional biometric/device-credential lock.
   - Camera, Microphone, and Location permissions are strictly on-demand — requested from Android only after you explicitly approve a site's origin prompt inside Focal.
 - **Reader Mode, On-Device AI, Custom Tabs, Passkeys & Translation**:
-  - Clean distraction-free Reader Mode (`Allo Variable` + `Switzer Variable`), two-finger **Hourglass Pinch** on-device summarization with tap-to-highlight source grounding (plus optional BYOK Gemini / OpenRouter `:free` follow-up Q&A), minimal **Android Custom Tabs** (opening links inside calling apps' tasks with Focal's adblock and privacy protections), Android 14+ Credential Manager passkeys, and optional offline in-place page translation.
+  - Clean distraction-free Reader Mode (`Allo Variable` + `Switzer Variable`) with distinct display headings, ruled blockquotes, and hanging numbered and bulleted lists, two-finger **Hourglass Pinch** on-device summarization with tap-to-highlight source grounding (plus optional BYOK Gemini / OpenRouter `:free` follow-up Q&A), minimal **Android Custom Tabs** (opening links inside calling apps' tasks with Focal's adblock and privacy protections), Android 14+ Credential Manager passkeys, and optional offline in-place page translation.
 - **Background Media & Native In-App Self-Updates**:
   - Swipeable background media mini-player with `Media3` lockscreen controls & Picture-in-Picture, plus quiet daily GitHub Release update checks, `SHA256SUMS.txt` + signing-certificate verification, and native `PackageInstaller.Session` self-installation.
 
@@ -58,11 +64,11 @@ Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `s
 
 | Path | Description |
 | :--- | :--- |
-| [`app/`](app/) | Main Android application (`MainActivity`, `FocalComposeHost`, `BrowserSessionViewModel`, `FocalReleaseUpdater`, `PackageInstaller` receiver, home-screen widget, ART Baseline & Startup Profiles, Robolectric UI harness & API 34 emulator instrumentation tests). |
+| [`app/`](app/) | Main Android application (`BrowserActivity`, `FocalComposeHost`, `BrowserSessionViewModel`, `FocalReleaseUpdater`, `PackageInstaller` receiver, home-screen widgets, alternate app icons, ART Baseline & Startup Profiles, Robolectric UI harness & API 34 emulator instrumentation tests). |
 | [`core/adblock-rust/`](core/adblock-rust/) | Native Rust `adblock-rust` crate + zero-copy JNI bridge (`libfocal_adblock.so`), community filter-list manager, and URL tracker cleaner. |
 | [`core/engine-api/`](core/engine-api/) & [`core/engine-webview/`](core/engine-webview/) | Pluggable `BrowserEngine` abstraction + `androidx.webkit` System WebView implementation (BFCache, Speculative Loading, 4-layer Cookie Banner Shield, Element Zapper, DOM translation, ephemeral Private Aperture profile). |
 | [`core/designsystem/`](core/designsystem/) | Optical Smoked Glass theme tokens, `AdaptiveGlassController`, AGSL `RuntimeShader`s (`SmokedGlassShader`, `HourglassPinchShader`), `Allo` + `Switzer` typography, favicon & `WebP` thumbnail caches, and settings store. |
-| [`core/database/`](core/database/) | Room v4 SQLite schema (`spaces`, `tab_metadata`, `bookmarks`, `origin_overrides`, `history_entries`, `downloads`) with composite indices and migrations. |
+| [`core/database/`](core/database/) | Room v7 SQLite schema (`spaces`, `tab_metadata`, `bookmarks`, `origin_overrides`, `history_entries`, `downloads`) with composite indices and migrations. |
 | [`core/ai-summarizer/`](core/ai-summarizer/) | On-device summarization + DOM paragraph grounding, plus opt-in free Gemini / OpenRouter (`:free`) summaries & follow-up Q&A. |
 | [`core/sync-e2ee/`](core/sync-e2ee/) | Zero-account QR pairing, SAS verification, `HKDF-SHA256` + `AES-256-GCM` E2EE crypto, and `AndroidKeyStore` session manager *(disabled by feature flag in `v0.2.0`; see [`TODO.md`](TODO.md))*. |
 | [`feature/`](feature/) | Modular Compose UI features: `browser`, `search`, `tabs`, `spaces`, `reader`, and `media`. |
