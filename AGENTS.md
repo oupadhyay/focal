@@ -4,11 +4,12 @@ Operational invariants, owner product preferences, and CI/release guardrails for
 Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than relying on assumptions.
 
 ## Current Baseline (`main`)
-- **Latest published release:** `v0.3.1` (`gradle.properties` is the single source of truth for `focal.versionName`; `versionCode = 100 + git rev-list --count HEAD` in `app/build.gradle.kts`).
+- **Latest published release:** `v0.3.2` (`gradle.properties` is the single source of truth for `focal.versionName`; `versionCode = 100 + git rev-list --count HEAD` in `app/build.gradle.kts`).
 - **Key recent milestones already shipped:**
   - `v0.2.7`–`v0.2.9`: Minimal Android Custom Tabs (`FocalIntentRouterActivity` → `FocalCustomTabActivity`), HTTPS-First mode, RAM-scaled live WebView LRU (no tab reloads on switch), external intent burst dedup (`ORN-758`).
   - `v0.3.0`: Persistent `OriginOverrideRepository` + Room `v6 → v7` (`MIGRATION_6_7`), per-site `Auto / Light / Dark` web theme (`SiteThemeMode`), Reader Mode semantic blocks + display typography, Tab Switcher `Stack / Grid / List` views + animated Concept 2 header.
   - `v0.3.1`: Adaptive Material You / Light / Dark native `RemoteViews` widgets (4×1 `FocalQuickLaunchWidget` + 4×2 `FocalPinnedSitesWidget`) and 6 pure-vector alternate app icons with upgrade-safe `.BrowserActivity` / `.MainActivity` `<activity-alias>` switching.
+  - `v0.3.2`: Per-site Light/Dark theme applied at document start (`FocalDarkReaderEngine.buildDocumentStartScript`, no white flash on reload; `onPageCommitVisible` injection stays as the fallback) and widget layouts without empty space (single-pill 4×1, equal-width pinned tiles on 4×2).
 
 ## Owner Product Preferences & Deferred Scope
 - **Visual identity:** Achromatic Optical Smoked Glass. Do **not** add site-color chrome tinting (per-site web theming is strictly `Auto / Light / Dark`).
