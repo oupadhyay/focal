@@ -266,6 +266,27 @@ class AdblockFilterListManager internal constructor(
         }
 
     /**
+     * Recompiles the lists that are already on the device when the engine cache does not contain them,
+     * for example after an app update raised [NativeAdblockController.ENGINE_CACHE_VERSION]. Needs no
+     * network. Without this, only the built-in rules apply until a list changes on its server, because
+     * a `304 Not Modified` reply causes no compilation. Returns `true` if it compiled.
+     */
+    suspend fun recompileCachedListsIfEngineOutdated(): Boolean =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                hydratePersistedStateLocked()
+                val lists = _state.value.lists
+                if (isEngineCurrent() || lists.none { it.isEnabled && listBodyFile(it.id).length() > 0L }) {
+                    return@withLock false
+                }
+                recompileEnabledCachedListsLocked(lists)
+            }
+        }
+
+    private fun isEngineCurrent(): Boolean =
+        resolvedPrefs?.getInt(KEY_COMPILED_ENGINE_VERSION, 0) == NativeAdblockController.ENGINE_CACHE_VERSION
+
+    /**
      * Downloads all enabled filter lists over HTTPS (with `ETag` conditional caching and strict
      * size/content validation), compiles them with Focal's starter rules into the native Rust
      * engine, and atomically updates the `.dat` binary cache.
@@ -404,6 +425,11 @@ class AdblockFilterListManager internal constructor(
         }
         val compiled = onCompileRules(combined.toString(), datCacheFile)
         setPendingRecompile(!compiled)
+        if (compiled && !isEngineCurrent()) {
+            resolvedPrefs?.edit()
+                ?.putInt(KEY_COMPILED_ENGINE_VERSION, NativeAdblockController.ENGINE_CACHE_VERSION)
+                ?.apply()
+        }
         return compiled
     }
 
@@ -515,6 +541,7 @@ class AdblockFilterListManager internal constructor(
         private const val KEY_LAST_REFRESH_MS = "last_refresh_epoch_ms"
         private const val KEY_MIGRATED_EASYLIST_COOKIE_DEFAULT_V1 = "migrated_easylist_cookie_default_v1"
         private const val KEY_PENDING_RECOMPILE = "pending_recompile_v1"
+        private const val KEY_COMPILED_ENGINE_VERSION = "compiled_engine_version"
         private const val EASYLIST_COOKIE_ID = "easylist_cookie"
         const val MAX_CUSTOM_LISTS: Int = 16
         const val MAX_LIST_BYTES: Int = 12 * 1024 * 1024 // 12 MiB per list

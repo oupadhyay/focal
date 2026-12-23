@@ -222,6 +222,7 @@ class FocalApplication : Application(), Configuration.Provider {
                 nativeAdblockController.initializeOrLoadCache(
                     File(compiledDir, NativeAdblockController.VERSIONED_CACHE_FILENAME),
                 )
+                runCatching { adblockFilterListManager.recompileCachedListsIfEngineOutdated() }
             }
             launch {
                 // Run a lightweight foreground 24h tidy sweep shortly after launch
@@ -241,6 +242,12 @@ class FocalApplication : Application(), Configuration.Provider {
                         .read()
                         .autoUpdateFilterListsEnabled
                     AdblockFilterListUpdateWorker.syncSchedule(this@FocalApplication, autoUpdateFilters)
+                    if (autoUpdateFilters) {
+                        adblockFilterListManager.ensureLoaded()
+                        if (AdblockFilterListUpdateWorker.needsFirstDownload(adblockFilterListManager.state.value)) {
+                            AdblockFilterListUpdateWorker.scheduleFirstDownload(this@FocalApplication)
+                        }
+                    }
                 }
             }
         }

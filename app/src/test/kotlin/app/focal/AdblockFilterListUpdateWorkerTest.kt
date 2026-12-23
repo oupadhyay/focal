@@ -9,6 +9,8 @@ import androidx.work.ListenableWorker
 import androidx.work.NetworkType
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import app.focal.adblock.AdblockFilterListEntry
+import app.focal.adblock.AdblockFilterListsState
 import app.focal.adblock.FilterListRefreshSummary
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -35,6 +37,35 @@ class AdblockFilterListUpdateWorkerTest {
         assertEquals(NetworkType.UNMETERED, spec.constraints.requiredNetworkType)
         assertTrue(spec.constraints.requiresBatteryNotLow())
         assertFalse(spec.constraints.requiresDeviceIdle())
+    }
+
+    /** The daily work first runs after about 20 hours, so a new installation needs its own download. */
+    @Test
+    fun firstDownload_startsWithoutDelayAndOnlyUntilAListWasDownloaded() {
+        val spec = AdblockFilterListUpdateWorker.buildFirstDownloadRequest().workSpec
+        assertEquals(0L, spec.initialDelay)
+        assertFalse(spec.isPeriodic)
+        assertEquals(NetworkType.UNMETERED, spec.constraints.requiredNetworkType)
+        assertTrue(spec.constraints.requiresBatteryNotLow())
+
+        fun list(id: String, isEnabled: Boolean, updatedAt: Long) = AdblockFilterListEntry(
+            id = id,
+            name = id,
+            url = "https://example.com/$id.txt",
+            isBuiltIn = true,
+            isEnabled = isEnabled,
+            lastUpdatedEpochMs = updatedAt,
+        )
+        val neverDownloaded = AdblockFilterListsState(
+            lists = listOf(list("a", isEnabled = true, updatedAt = 0L), list("b", isEnabled = false, updatedAt = 5L)),
+            // A failed attempt also sets this time
+            lastRefreshEpochMs = 9L,
+        )
+        assertTrue(AdblockFilterListUpdateWorker.needsFirstDownload(neverDownloaded))
+        val downloaded = neverDownloaded.copy(lists = listOf(list("a", isEnabled = true, updatedAt = 5L)))
+        assertFalse(AdblockFilterListUpdateWorker.needsFirstDownload(downloaded))
+        val allOff = neverDownloaded.copy(lists = listOf(list("a", isEnabled = false, updatedAt = 0L)))
+        assertFalse(AdblockFilterListUpdateWorker.needsFirstDownload(allOff))
     }
 
     @Test

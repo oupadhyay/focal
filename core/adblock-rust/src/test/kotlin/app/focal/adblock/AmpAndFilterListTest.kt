@@ -285,6 +285,45 @@ class AmpAndFilterListTest {
         }
     }
 
+    /** An app update that changes the engine version must not drop the downloaded lists. */
+    @Test
+    fun filterListManager_recompilesStoredListsOnceWithoutNetworkAfterEngineVersionChange() = runBlocking {
+        val tempDir = Files.createTempDirectory("focal-filters-version-test").toFile()
+        try {
+            val prefs = InMemorySharedPreferences()
+            val compiledTexts = mutableListOf<String>()
+            var fetchCount = 0
+            fun newManager() = AdblockFilterListManager(
+                prefs = prefs,
+                listsDir = File(tempDir, "lists"),
+                datCacheFile = File(tempDir, NativeAdblockController.VERSIONED_CACHE_FILENAME),
+                onCompileRules = { text, _ -> compiledTexts.add(text) },
+                fetcher = FilterListFetcher { _, _ ->
+                    fetchCount++
+                    FilterListFetchResponse.Content("||ads.example^\n")
+                },
+            )
+
+            // Nothing is downloaded yet, so there is nothing to compile
+            assertFalse(newManager().recompileCachedListsIfEngineOutdated())
+
+            newManager().refreshEnabledLists()
+            val fetchesAfterRefresh = fetchCount
+            assertFalse(newManager().recompileCachedListsIfEngineOutdated())
+            assertEquals(1, compiledTexts.size)
+
+            // Installations from before the version was recorded, and older versions, compile once
+            prefs.edit().remove("compiled_engine_version").apply()
+            assertTrue(newManager().recompileCachedListsIfEngineOutdated())
+            assertFalse(newManager().recompileCachedListsIfEngineOutdated())
+            assertEquals(2, compiledTexts.size)
+            assertTrue(compiledTexts.last().contains("||ads.example^"))
+            assertEquals(fetchesAfterRefresh, fetchCount)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     @Test
     fun filterListManager_migratesLegacyDisabledEasyListCookieOnceWithoutOverridingOptOut() = runBlocking {
         val tempDir = Files.createTempDirectory("focal-filters-migrate-test").toFile()
