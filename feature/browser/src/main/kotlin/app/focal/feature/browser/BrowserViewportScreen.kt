@@ -2,11 +2,11 @@ package app.focal.feature.browser
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.focal.design.FocalGlyphs
 import app.focal.design.FocalMotion
+import app.focal.design.FocalPalettes
 import app.focal.design.FocalTheme
 import app.focal.design.SiteFavicon
 import app.focal.design.consumeClicks
@@ -84,6 +86,8 @@ import app.focal.engine.webview.WebEngineSurface
 import app.focal.feature.media.MediaMiniPlayerDock
 import app.focal.sync.SyncEvent
 import java.util.Locale
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.heightIn
@@ -135,6 +139,10 @@ fun BrowserViewportScreen(
     tabCount: Int,
     isPrivateAperture: Boolean,
     adaptiveBottomBarDarkGlass: Boolean = FocalTheme.colors.isDarkGlass,
+    /** Paints the area behind the status bar in the page's light or dark polarity (never its hue). */
+    statusStripFollowsPage: Boolean = false,
+    /** A page opened this tab and may write into it without ever giving it an address. */
+    isPageOpenedTab: Boolean = false,
     isOverlaySheetOpen: Boolean = false,
     isInPictureInPictureMode: Boolean = false,
     backdropGraphicsLayer: GraphicsLayer = rememberGraphicsLayer(),
@@ -150,6 +158,8 @@ fun BrowserViewportScreen(
     onOpenTabSwitcher: () -> Unit,
     onCloseCurrentTab: () -> Unit,
     onOpenNewPrivateTab: () -> Unit,
+    onOpenNewTab: (() -> Unit)? = null,
+    onReopenClosedTab: (() -> Unit)? = null,
     onStepToAdjacentTab: (Int) -> Unit,
     onOpenPageMenu: () -> Unit,
     onOpenReaderMode: () -> Unit,
@@ -194,7 +204,8 @@ fun BrowserViewportScreen(
     }
 
     val scrubOffsetPxState = remember { mutableFloatStateOf(0f) }
-    val hasLoadedWebUrl = activeSession != null && sessionState.url.isNotBlank() && sessionState.url != "about:blank"
+    val hasLoadedWebUrl = activeSession != null &&
+        (isPageOpenedTab || (sessionState.url.isNotBlank() && sessionState.url != "about:blank"))
     val effectiveErrorRecovery = errorRecovery ?: sessionState.loadError?.let { err ->
         NetworkErrorRecoveryUi(
             url = err.url,
@@ -276,8 +287,21 @@ fun BrowserViewportScreen(
     }
 
     // Brief GPU tile-settle & Undo reload cover: masks Chromium's 1-2 frame blank white/black flash
-    // on WebView resume or Undo page reload using the tab's cached preview bitmap or surface color.
-    var transitionCoverActive by remember(activeSession?.sessionId) { mutableStateOf(false) }
+    // on WebView resume or Undo page reload using the tab's cached preview bitmap or, without one, the page's light or dark backdrop.
+    // Latched: the opener link is dropped a frame before the closing tab leaves the screen.
+    val openedByPage = remember(activeSession?.sessionId) { isPageOpenedTab }
+    var previousSessionId by remember { mutableStateOf(activeSession?.sessionId) }
+    // A page already in memory only needs to draw. One that reloads needs a preview or sampled color
+    // to cover it, because a guessed color would stay up for longer and tint the bottom bar sample.
+    val isReloadingTab = sessionState.isLoading && sessionState.loadProgress < 45
+    val canCover = !isReloadingTab || adaptiveSurfaceColor != null ||
+        transitionPreviewBitmap?.isRecycled == false
+    // Starts covered on a tab switch: waiting for the effect below would expose one dark frame.
+    var transitionCoverActive by remember(activeSession?.sessionId) {
+        mutableStateOf(
+            activeSession != null && activeSession.sessionId != previousSessionId && hasLoadedWebUrl && canCover,
+        )
+    }
     val validTransitionBitmap = transitionPreviewBitmap?.takeUnless { it.isRecycled }
     var latchedTransitionBitmap by remember(activeSession?.sessionId) {
         mutableStateOf(validTransitionBitmap)
@@ -285,10 +309,6 @@ fun BrowserViewportScreen(
     if (latchedTransitionBitmap !== validTransitionBitmap) {
         latchedTransitionBitmap = validTransitionBitmap
     }
-    if (validTransitionBitmap == null && adaptiveSurfaceColor == null && transitionCoverActive) {
-        transitionCoverActive = false
-    }
-    var previousSessionId by remember { mutableStateOf(activeSession?.sessionId) }
     var previousOverlayOpen by remember { mutableStateOf(isOverlaySheetOpen) }
     LaunchedEffect(activeSession?.sessionId, isOverlaySheetOpen) {
         val currentSessionId = activeSession?.sessionId
@@ -296,14 +316,14 @@ fun BrowserViewportScreen(
         val dismissedOverlay = previousOverlayOpen && !isOverlaySheetOpen
         previousSessionId = currentSessionId
         previousOverlayOpen = isOverlaySheetOpen
-        val hasCoverVisual = latchedTransitionBitmap?.takeUnless { it.isRecycled } != null || adaptiveSurfaceColor != null
-        if ((switchedTab || dismissedOverlay) && currentSessionId != null && hasLoadedWebUrl && !showingErrorOverlay && hasCoverVisual) {
+        if ((switchedTab || dismissedOverlay) && currentSessionId != null && hasLoadedWebUrl && !showingErrorOverlay && canCover) {
             transitionCoverActive = true
-            val isReloadingTab = sessionState.isLoading && sessionState.loadProgress < 45
             if (isReloadingTab) {
                 kotlinx.coroutines.delay(950L)
             } else {
-                kotlinx.coroutines.delay(110L)
+                // A WebView that was just attached can need several frames before it draws.
+                activeSession.awaitReadyToDraw()
+                kotlinx.coroutines.delay(MIN_TRANSITION_COVER_MS)
             }
             transitionCoverActive = false
         } else if (isOverlaySheetOpen || currentSessionId == null || showingErrorOverlay) {
@@ -311,7 +331,7 @@ fun BrowserViewportScreen(
         }
     }
     LaunchedEffect(activeSession?.sessionId, sessionState.isLoading, sessionState.loadProgress) {
-        if (transitionCoverActive && (!sessionState.isLoading || sessionState.loadProgress >= 50)) {
+        if (transitionCoverActive && sessionState.isLoading && sessionState.loadProgress >= 50) {
             kotlinx.coroutines.delay(90L)
             transitionCoverActive = false
         }
@@ -430,6 +450,10 @@ fun BrowserViewportScreen(
                                     .padding(bottom = webViewportBottomPaddingDp)
                             },
                         )
+                        // Chromium blanks a page that closes itself before Focal hears about it.
+                        .drawBehind {
+                            if (openedByPage || transitionCoverActive) drawRect(targetWebBackdropColor)
+                        }
                         .testTag("web_engine_viewport_host"),
                 ) {
                     WebEngineSurface(
@@ -441,9 +465,8 @@ fun BrowserViewportScreen(
                     AnimatedVisibility(
                         visible = transitionCoverActive &&
                             effectiveErrorRecovery == null &&
-                            !isInPictureInPictureMode &&
-                            (coverImageBitmap != null || adaptiveSurfaceColor != null),
-                        enter = fadeIn(animationSpec = tween(durationMillis = 1)),
+                            !isInPictureInPictureMode,
+                        enter = EnterTransition.None,
                         exit = fadeOut(animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)),
                         modifier = Modifier
                             .fillMaxSize()
@@ -461,7 +484,7 @@ fun BrowserViewportScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(adaptiveSurfaceColor ?: colors.canvasBackground),
+                                    .background(targetWebBackdropColor),
                             )
                         }
                     }
@@ -475,6 +498,26 @@ fun BrowserViewportScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                }
+                // Drawn after the web surface, which can paint outside its own bounds.
+                if (statusStripFollowsPage && !isInPictureInPictureMode) {
+                    val stripColor = animateColorAsState(
+                        targetValue = if (adaptiveBottomBarDarkGlass) {
+                            FocalPalettes.DarkSmokedOled.canvasBackground
+                        } else {
+                            FocalPalettes.LightAlabaster.canvasBackground
+                        },
+                        animationSpec = tween(durationMillis = 180),
+                        label = "FocalStatusStrip",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .windowInsetsTopHeight(WindowInsets.safeDrawing)
+                            .drawBehind { drawRect(stripColor.value) }
+                            .testTag("page_status_strip"),
+                    )
                 }
             } else {
                 Box(
@@ -716,6 +759,8 @@ fun BrowserViewportScreen(
                             onOpenTabSwitcher = onOpenTabSwitcher,
                             onCloseCurrentTab = onCloseCurrentTab,
                             onOpenNewPrivateTab = onOpenNewPrivateTab,
+                            onOpenNewTab = onOpenNewTab,
+                            onReopenClosedTab = onReopenClosedTab,
                             onTapCenterSearch = onOpenSearchSheet,
                             onStepToAdjacentTab = onStepToAdjacentTab,
                             onOpenPageMenu = onOpenPageMenu,
@@ -1122,3 +1167,18 @@ fun PageLoadErrorRecoveryCanvas(
         }
     }
 }
+
+/** Suspends until the page can draw. Gives up after [MAX_TRANSITION_COVER_MS]. */
+suspend fun EngineSession.awaitReadyToDraw() {
+    withTimeoutOrNull(MAX_TRANSITION_COVER_MS) {
+        suspendCancellableCoroutine { continuation ->
+            whenReadyToDraw {
+                if (continuation.isActive) continuation.resumeWith(Result.success(Unit))
+            }
+        }
+    }
+}
+
+/** Lets the frame that follows the ready signal reach the screen before the cover fades. */
+private const val MIN_TRANSITION_COVER_MS = 90L
+private const val MAX_TRANSITION_COVER_MS = 1_200L

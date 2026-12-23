@@ -69,6 +69,10 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="smsto" />
         </intent>
+        <!-- Reader "Listen" binds the system speech engine. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
 
     <!-- Permit cleartext HTTP solely for user web browsing (http:// links, non-HSTS-preloaded
@@ -254,6 +258,7 @@
             android:exported="true"
             android:launchMode="standard"
             android:noHistory="true"
+            android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay">
 
             <!-- Default Browser HTTP/HTTPS Intent Filter (no explicit MIME type) -->

@@ -19,6 +19,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
+import android.webkit.HttpAuthHandler
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -46,13 +49,16 @@ import app.focal.engine.api.ActiveMediaSessionInfo
 import app.focal.engine.api.EngineSession
 import app.focal.engine.api.EngineSessionEvent
 import app.focal.engine.api.EngineSessionState
+import app.focal.engine.api.EngineSessionUiHost
 import app.focal.engine.api.EngineTelemetryState
 import app.focal.engine.api.ExternalAppNavigationRequest
 import app.focal.engine.api.FindInPageState
 import app.focal.engine.api.IndexedDomParagraph
+import app.focal.engine.api.NavigationHistoryItem
 import app.focal.engine.api.OriginKeyNormalizer
 import app.focal.engine.api.OriginOverrideLookup
 import app.focal.engine.api.OriginOverrides
+import app.focal.engine.api.PagePromptRequest
 import app.focal.engine.api.PageTranslationPhase
 import app.focal.engine.api.PageTranslationStatus
 import app.focal.engine.api.ReadableDocument
@@ -63,13 +69,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -115,6 +125,7 @@ class WebViewSession internal constructor(
     private val httpOnlyHostCache: HttpOnlyHostCache = HttpOnlyHostCache(),
     private val originOverrideLookup: OriginOverrideLookup = OriginOverrideLookup { null },
     override val sessionId: String = UUID.randomUUID().toString(),
+    private val popupSessionFactory: (() -> WebViewSession)? = null,
 ) : EngineSession {
 
     companion object {
@@ -143,6 +154,17 @@ class WebViewSession internal constructor(
         private const val HISTORY_PREVIEW_MAX_WIDTH_PX = WebViewSnapshotHelper.HISTORY_PREVIEW_MAX_WIDTH_PX
         private const val HISTORY_SNAPSHOT_DEDUP_WINDOW_MS = 400L
         private const val COSMETIC_CSS_CACHE_MAX_ENTRIES = 128
+        private const val POPUP_ADOPT_FALLBACK_MS = 600L
+        private const val FULLSCREEN_SHAPE_ATTEMPTS = 8
+        private const val FULLSCREEN_SHAPE_RETRY_MS = 120L
+
+        /** `"1920x1080"` from [FOCAL_FULLSCREEN_SIZE_JS] to landscape, portrait or unknown. */
+        internal fun parseFullscreenLandscape(rawJsResult: String?): Boolean? {
+            val parts = rawJsResult?.trim('"')?.split('x') ?: return null
+            val width = parts.getOrNull(0)?.toIntOrNull() ?: return null
+            val height = parts.getOrNull(1)?.toIntOrNull() ?: return null
+            return if (width <= 0 || height <= 0) null else width > height
+        }
 
         // Keep paused live tabs bound to Focal's own process priority (not WAIVED) so briefly
         // switching apps does not drop the shared Chromium renderer to CACHED_EMPTY and let lmkd
@@ -330,6 +352,21 @@ class WebViewSession internal constructor(
     private val uaRedispatchGuard = UserAgentRedispatchGuard()
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
 
+    // Main thread only.
+    private val pagePrompts = PagePromptQueue(
+        scheduleHostTimeout = { delayMs, action -> mainHandler.postDelayed(action, delayMs) },
+    )
+    private var uiHost: EngineSessionUiHost? = null
+    private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
+    private var popupWindowHandler: ((EngineSession) -> Unit)? = null
+    private var foregroundActive: Boolean = false
+
+    /** Page that opened this window with `window.open()`, until its first address is checked. */
+    private var uncheckedPopupOpenerUrl: String? = null
+
+    /** Runs once with the ad verdict on this window's first address. */
+    private var onPopupChecked: ((isAd: Boolean) -> Unit)? = null
+
     @Volatile
     private var currentOverrides = OriginOverrides(origin = "")
 
@@ -421,6 +458,11 @@ class WebViewSession internal constructor(
 
     private val _events = MutableSharedFlow<EngineSessionEvent>(extraBufferCapacity = 32)
     override val events: SharedFlow<EngineSessionEvent> = _events.asSharedFlow()
+    private val pendingDownloads = Channel<EngineSessionEvent.DownloadRequested>(
+        capacity = 8,
+        onBufferOverflow = BufferOverflow.DROP_LATEST,
+    )
+    override val downloadRequests: Flow<EngineSessionEvent.DownloadRequested> = pendingDownloads.receiveAsFlow()
 
     val webView: WebView = (if (isPrivate) {
         pool.createIsolatedWebView(appContext)
@@ -971,7 +1013,7 @@ class WebViewSession internal constructor(
             }
             when {
                 isAllowedNavigationUrl(trimmedUrl) && !trimmedUrl.equals("about:blank", ignoreCase = true) -> {
-                    _events.tryEmit(
+                    emitDownload(
                         EngineSessionEvent.DownloadRequested(
                             url = trimmedUrl,
                             mimeType = mimeType,
@@ -979,6 +1021,7 @@ class WebViewSession internal constructor(
                             userAgent = userAgent,
                             contentDisposition = contentDisposition,
                             refererUrl = referer,
+                            isFromEmptyTab = view.copyBackForwardList().size == 0,
                         ),
                     )
                 }
@@ -994,7 +1037,7 @@ class WebViewSession internal constructor(
                     val hintName = dataUriFileNameHints.remove(
                         WebViewDownloadUrlRules.dataUriHintKey(trimmedUrl),
                     )
-                    _events.tryEmit(
+                    emitDownload(
                         EngineSessionEvent.DownloadRequested(
                             url = trimmedUrl,
                             mimeType = mimeType,
@@ -1039,7 +1082,7 @@ class WebViewSession internal constructor(
                                 val referer = _state.value.url.takeIf {
                                     isAllowedNavigationUrl(it) && !it.equals("about:blank", ignoreCase = true)
                                 }
-                                _events.tryEmit(
+                                emitDownload(
                                     EngineSessionEvent.DownloadRequested(
                                         url = targetUrl,
                                         mimeType = null,
@@ -1077,6 +1120,7 @@ class WebViewSession internal constructor(
                     request.isForMainFrame &&
                     !targetUrl.equals("about:blank", ignoreCase = true)
                 ) {
+                    if (blockIfAdPopup(targetUrl)) return true
                     val handledExternally = externalAppNavigationInterceptor?.invoke(
                         ExternalAppNavigationRequest(
                             url = targetUrl,
@@ -1209,7 +1253,7 @@ class WebViewSession internal constructor(
                             val referer = _state.value.url.takeIf {
                                 isAllowedNavigationUrl(it) && !it.equals("about:blank", ignoreCase = true)
                             }
-                            _events.tryEmit(
+                            emitDownload(
                                 EngineSessionEvent.DownloadRequested(
                                     url = targetUrl,
                                     mimeType = null,
@@ -1319,6 +1363,8 @@ class WebViewSession internal constructor(
                 if (WebViewErrorClassifier.isInternalErrorPageUrl(url)) return
 
                 val safeUrl = url.orEmpty()
+                if (blockIfAdPopup(safeUrl)) return
+                pagePrompts.onNewPage()
                 val nextDomain = extractHostDomain(safeUrl)
                 navigationGeneration.incrementAndGet()
                 failedLoadGeneration.set(-1L)
@@ -1684,6 +1730,25 @@ class WebViewSession internal constructor(
             // HTTP 4xx/5xx responses (GitHub 404, login 401/403, Cloudflare 503 challenges) carry
             // full server-rendered HTML that must remain visible to the user and never auto-reload.
 
+            override fun onReceivedHttpAuthRequest(
+                view: WebView?,
+                handler: HttpAuthHandler?,
+                host: String?,
+                realm: String?,
+            ) {
+                val auth = handler ?: return
+                val serverHost = host.orEmpty()
+                val requestedUrl = lastRequestedUrl.ifBlank { _state.value.url }
+                val shown = !disposed.get() && serverHost.isNotBlank() && pagePrompts.offerAuthentication(
+                    source = serverHost,
+                    realm = realm.orEmpty(),
+                    isSecure = requestedUrl.startsWith("https://", ignoreCase = true),
+                    onCredentials = { user, password -> auth.proceed(user, password) },
+                    onCancel = { auth.cancel() },
+                )
+                if (!shown) auth.cancel()
+            }
+
             override fun onRenderProcessGone(
                 view: WebView?,
                 detail: RenderProcessGoneDetail?,
@@ -1852,6 +1917,84 @@ class WebViewSession internal constructor(
                 return true
             }
 
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                val host = uiHost
+                if (view == null || callback == null || host == null || disposed.get() || fullscreenCallback != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                fullscreenCallback = callback
+                host.onEnterFullscreen(view) { runOnMain { exitFullscreen() } }
+                readFullscreenShape(callback, attemptsLeft = FULLSCREEN_SHAPE_ATTEMPTS)
+            }
+
+            /** The page sets `fullscreenElement` a moment after this callback, so ask a few times. */
+            private fun readFullscreenShape(callback: CustomViewCallback, attemptsLeft: Int) {
+                if (disposed.get() || fullscreenCallback !== callback) return
+                webView.evaluateJavascript(FOCAL_FULLSCREEN_SIZE_JS) { raw ->
+                    if (fullscreenCallback !== callback) return@evaluateJavascript
+                    val landscape = parseFullscreenLandscape(raw)
+                    if (landscape != null) {
+                        uiHost?.onFullscreenOrientationHint(landscape)
+                    } else if (attemptsLeft > 1) {
+                        mainHandler.postDelayed(
+                            { readFullscreenShape(callback, attemptsLeft - 1) },
+                            FULLSCREEN_SHAPE_RETRY_MS,
+                        )
+                    }
+                }
+            }
+
+            override fun onHideCustomView() = exitFullscreen()
+
+            override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean =
+                offerDialog(url, PagePromptRequest.JavaScriptDialog.Kind.ALERT, message, result)
+
+            override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean =
+                offerDialog(url, PagePromptRequest.JavaScriptDialog.Kind.CONFIRM, message, result)
+
+            override fun onJsBeforeUnload(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                // A tab nobody can see must not block its own navigation.
+                if (uiHost == null) {
+                    if (result == null) return false
+                    result.confirm()
+                    return true
+                }
+                return offerDialog(url, PagePromptRequest.JavaScriptDialog.Kind.BEFORE_UNLOAD, message, result)
+            }
+
+            override fun onJsPrompt(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult?,
+            ): Boolean {
+                val answer = result ?: return false
+                val shown = !disposed.get() && pagePrompts.offerDialog(
+                    source = dialogSource(url),
+                    kind = PagePromptRequest.JavaScriptDialog.Kind.PROMPT,
+                    message = message.orEmpty(),
+                    defaultValue = defaultValue.orEmpty(),
+                ) { confirmed, text ->
+                    if (confirmed) answer.confirm(text.orEmpty()) else answer.cancel()
+                }
+                if (!shown) answer.cancel()
+                return true
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?,
+            ): Boolean = openPopupWindow(view, isUserGesture, resultMsg)
+
+            override fun onCloseWindow(window: WebView?) {
+                if (disposed.get()) return
+                _events.tryEmit(EngineSessionEvent.CloseWindowRequested)
+            }
+
             override fun onPermissionRequest(request: PermissionRequest?) {
                 val req = request ?: return
                 if (disposed.get()) {
@@ -1932,6 +2075,151 @@ class WebViewSession internal constructor(
                     runCatching { cb.invoke(rawOrigin, false, false) }
                 }
             }
+        }
+    }
+
+    private fun dialogSource(url: String?): String =
+        extractHostDomain(url.orEmpty()).ifBlank { _state.value.domain }
+
+    private fun offerDialog(
+        url: String?,
+        kind: PagePromptRequest.JavaScriptDialog.Kind,
+        message: String?,
+        result: JsResult?,
+    ): Boolean {
+        val answer = result ?: return false
+        val shown = !disposed.get() && pagePrompts.offerDialog(
+            source = dialogSource(url),
+            kind = kind,
+            message = message.orEmpty(),
+            defaultValue = "",
+        ) { confirmed, _ ->
+            if (confirmed) answer.confirm() else answer.cancel()
+        }
+        if (!shown) answer.cancel()
+        return true
+    }
+
+    private fun exitFullscreen() {
+        val callback = fullscreenCallback ?: return
+        fullscreenCallback = null
+        uiHost?.onExitFullscreen()
+        runCatching { callback.onCustomViewHidden() }
+    }
+
+    /**
+     * Opens a `target="_blank"` link or a tap-driven `window.open()` as a real window, so the page
+     * keeps its `opener` and Back returns to it. Windows opened without a tap are refused.
+     */
+    private fun openPopupWindow(view: WebView?, isUserGesture: Boolean, resultMsg: Message?): Boolean {
+        val handler = popupWindowHandler ?: return false
+        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+        if (disposed.get() || !isUserGesture) return false
+        val openerUrl = _state.value.url
+        val linkUrl = runCatching { view?.hitTestResult }.getOrNull()
+            ?.takeIf { it.type == WebView.HitTestResult.SRC_ANCHOR_TYPE }
+            ?.extra
+            ?.trim()
+            .orEmpty()
+        if (linkUrl.isNotEmpty() && !isBlockedExternalScheme(linkUrl)) {
+            val openedInApp = externalAppNavigationInterceptor?.invoke(
+                ExternalAppNavigationRequest(
+                    url = linkUrl,
+                    currentUrl = openerUrl,
+                    isCustomScheme = !isAllowedNavigationUrl(linkUrl),
+                    hasUserGesture = true,
+                    isRedirect = false,
+                ),
+            ) == true
+            if (openedInApp) return false
+        }
+        val popup = popupSessionFactory?.invoke() ?: return false
+        if (linkUrl.isNotEmpty()) {
+            // A visible link names its target, so it opens at once.
+            handler(popup)
+        } else {
+            // A script can hide an ad behind any tap. Show the window once its first address is
+            // known, or after a short wait for windows the page fills in itself.
+            popup.uncheckedPopupOpenerUrl = openerUrl
+            val adopted = AtomicBoolean(false)
+            val adopt = Runnable {
+                if (adopted.compareAndSet(false, true) && !popup.isDisposed) handler(popup)
+            }
+            popup.onPopupChecked = { isAd ->
+                if (!isAd) {
+                    mainHandler.post(adopt)
+                } else {
+                    if (!disposed.get()) {
+                        _events.tryEmit(EngineSessionEvent.PopupBlocked(extractHostDomain(openerUrl)))
+                    }
+                    if (adopted.compareAndSet(false, true)) {
+                        mainHandler.post { popup.dispose() }
+                    } else {
+                        popup._events.tryEmit(EngineSessionEvent.CloseWindowRequested)
+                    }
+                }
+            }
+            mainHandler.postDelayed(adopt, POPUP_ADOPT_FALLBACK_MS)
+        }
+        if (popup.isDisposed) return false
+        transport.webView = popup.webView
+        resultMsg.sendToTarget()
+        return true
+    }
+
+    /** Stops this window when the first address a script sends it to is on the ad block lists. */
+    private fun blockIfAdPopup(targetUrl: String): Boolean {
+        val openerUrl = uncheckedPopupOpenerUrl ?: return false
+        if (!targetUrl.startsWith("http://", ignoreCase = true) && !targetUrl.startsWith("https://", ignoreCase = true)) {
+            return false
+        }
+        uncheckedPopupOpenerUrl = null
+        val isAd = resolveOverridesForUrl(openerUrl)?.blockAdsAndTrackers != false &&
+            adblockController.checkNetworkRequest(
+                requestUrl = targetUrl,
+                sourceUrl = openerUrl,
+                resourceType = "subdocument",
+                includeCookieBanners = false,
+            ).matched
+        if (isAd) runCatching { webView.stopLoading() }
+        val onChecked = onPopupChecked
+        onPopupChecked = null
+        onChecked?.invoke(isAd)
+        return isAd
+    }
+
+    override fun setUiHost(host: EngineSessionUiHost?) {
+        runOnMain {
+            if (uiHost === host) return@runOnMain
+            exitFullscreen()
+            uiHost = host.takeUnless { disposed.get() }
+            uiHost?.let(pagePrompts::attach) ?: pagePrompts.detach()
+        }
+    }
+
+    private fun emitDownload(request: EngineSessionEvent.DownloadRequested) {
+        _events.tryEmit(request)
+        pendingDownloads.trySend(request)
+    }
+
+    override fun whenReadyToDraw(onReady: () -> Unit) {
+        runOnMain {
+            if (disposed.get()) return@runOnMain onReady()
+            webView.postVisualStateCallback(
+                0L,
+                object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) = onReady()
+                },
+            )
+        }
+    }
+
+    override fun setPopupWindowHandler(handler: ((popup: EngineSession) -> Unit)?) {
+        runOnMain {
+            if (disposed.get()) return@runOnMain
+            popupWindowHandler = handler
+            // Without a handler WebView must keep opening such links in this tab.
+            webView.settings.setSupportMultipleWindows(handler != null && popupSessionFactory != null)
         }
     }
 
@@ -2234,6 +2522,40 @@ class WebViewSession internal constructor(
         }
     }
 
+    override fun getNavigationHistory(): List<NavigationHistoryItem> {
+        if (disposed.get() || Looper.myLooper() != Looper.getMainLooper()) return emptyList()
+        val list = runCatching { webView.copyBackForwardList() }.getOrNull() ?: return emptyList()
+        return (0 until list.size).mapNotNull { index ->
+            val item = list.getItemAtIndex(index) ?: return@mapNotNull null
+            val url = resolveBackForwardTargetUrl(url = item.url, originalUrl = item.originalUrl)
+                ?: return@mapNotNull null
+            NavigationHistoryItem(
+                offset = index - list.currentIndex,
+                title = item.title?.trim().orEmpty().ifBlank { extractHostDomain(url).ifBlank { url } },
+                url = url,
+            )
+        }
+    }
+
+    override fun goToHistoryOffset(offset: Int): Boolean {
+        if (offset == -1) return goBack()
+        if (offset == 1) return goForward()
+        if (offset == 0 || disposed.get() || !webView.canGoBackOrForward(offset)) return false
+        clearPendingHttpsUpgrade()
+        uaRedispatchGuard.reset()
+        peekBackForwardTargetUrl(step = offset)?.let { targetUrl ->
+            applyPreNavigationOverridesForUrl(targetUrl, targetView = webView)
+        }
+        navigationGeneration.incrementAndGet()
+        failedLoadGeneration.set(-1L)
+        _state.update { it.copy(loadError = null) }
+        if (_state.value.isElementZapperActive) setElementZapperActive(false)
+        // The stored swipe previews belong to the direct neighbours only.
+        historyFrames.clear()
+        webView.goBackOrForward(offset)
+        return true
+    }
+
     private data class AppliedOriginOverrides(
         val overrides: OriginOverrides,
         val userAgentChanged: Boolean,
@@ -2352,6 +2674,13 @@ class WebViewSession internal constructor(
         }
     }
 
+    /** Empties the back/forward cache. It stays on for the visible regular tab. */
+    private fun dropCachedPages() {
+        if (isPrivate || !foregroundActive) return
+        pool.setBackForwardCacheActive(webView.settings, active = false)
+        pool.setBackForwardCacheActive(webView.settings, active = true)
+    }
+
     private fun applyOriginOverrides(
         overrides: OriginOverrides,
         applyLiveDomScripts: Boolean,
@@ -2370,6 +2699,7 @@ class WebViewSession internal constructor(
                 effectiveUserAgent = resolveDesiredUserAgent(normalized.desktopSite),
             )
         }
+        val previous = currentOverrides
         currentOverrides = normalized
         _state.update { it.copy(activeOverrides = normalized) }
 
@@ -2377,6 +2707,8 @@ class WebViewSession internal constructor(
         var uaChanged = false
         runOnMain {
             if (disposed.get()) return@runOnMain
+            // Cached pages of this site still have the old theme, zoom and fonts.
+            if (previous.origin == normalized.origin && previous != normalized) dropCachedPages()
             // 1. Sync themed WebView Context + dispatch merged Configuration BEFORE settings/JS
             //    so Chromium DarkModeHelper & Blink prefers-color-scheme update first.
             applySiteThemeContextOnMain(
@@ -3195,6 +3527,8 @@ class WebViewSession internal constructor(
                 lastHistorySnapshotUrl = ""
                 lastHistorySnapshotAtMs = 0L
             }
+            foregroundActive = active
+            pool.setBackForwardCacheActive(webView.settings, active = active && !isPrivate)
             val keepAlive = active || _state.value.activeMedia?.isPlaying == true
             if (keepAlive) {
                 isWebViewPaused = false
@@ -3288,6 +3622,12 @@ class WebViewSession internal constructor(
         cosmeticCssCache.evictAll()
         lastHistorySnapshotUrl = ""
         lastHistorySnapshotAtMs = 0L
+        if (disposed.get() || isPrivate) return
+        runOnMain {
+            if (disposed.get()) return@runOnMain
+            // Off then on drops the frozen pages and keeps the cache ready for the next navigation.
+            dropCachedPages()
+        }
     }
 
     private fun applyHiddenSelectorsJs(view: WebView?, selectors: List<String>) {
@@ -3541,6 +3881,10 @@ class WebViewSession internal constructor(
             dataUriFileNameHints.clear()
             recentBlobDownloadAtMs.clear()
             cancelPendingFileChooser()
+            exitFullscreen()
+            uiHost = null
+            popupWindowHandler = null
+            pagePrompts.close()
             hrefMessageHandler.removeCallbacksAndMessages(null)
             activeTranslationJob?.cancel()
             activeTranslationJob = null

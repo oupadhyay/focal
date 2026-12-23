@@ -1,6 +1,7 @@
 package app.focal.feature.tabs
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -157,8 +158,10 @@ fun TabSwitcherSheet(
     onManageSpaces: (() -> Unit)? = null,
     viewMode: TabSwitcherViewMode = TabSwitcherViewMode.STACK,
     onChangeViewMode: ((TabSwitcherViewMode) -> Unit)? = null,
+    searchableTabs: ImmutableList<TabMetadataEntity> = activeTabs,
     modifier: Modifier = Modifier,
 ) {
+    var isTabSearchOpen by remember { mutableStateOf(false) }
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
     val haptics = LocalHapticFeedback.current
@@ -1421,7 +1424,7 @@ fun TabSwitcherSheet(
                 }
             }
 
-            // 3. Bottom YAB-Style 3-Button Floating Dock (Bookmarks · + New Tab · ✓ Done)
+            // 3. Bottom YAB-Style Floating Dock (Bookmarks · Search Tabs · + New Tab · ✓ Done)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1450,6 +1453,31 @@ fun TabSwitcherSheet(
                         contentDescription = "Bookmarks",
                         tint = colors.inkPrimary,
                         modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                // Circular Pill: Search open tabs
+                SmokedGlassBox(
+                    shape = CircleShape,
+                    glassTintState = dockGlassTint,
+                    borderSpecular = colors.borderSpecular,
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .shadow(
+                            elevation = 14.dp,
+                            shape = CircleShape,
+                            ambientColor = Color.Black.copy(alpha = 0.35f),
+                            spotColor = Color.Black.copy(alpha = 0.45f),
+                        )
+                        .clickable { isTabSearchOpen = true }
+                        .testTag("tab_switcher_search_button"),
+                ) {
+                    Icon(
+                        imageVector = FocalGlyphs.Search,
+                        contentDescription = "Search Tabs",
+                        tint = colors.inkPrimary,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
 
@@ -1501,6 +1529,28 @@ fun TabSwitcherSheet(
                     )
                 }
             }
+        }
+
+        // 5. Open-tab search over the whole switcher
+        AnimatedVisibility(
+            visible = isTabSearchOpen,
+            enter = fadeIn(animationSpec = tween(130)),
+            exit = fadeOut(animationSpec = tween(110)),
+            modifier = Modifier.zIndex(300f),
+        ) {
+            BackHandler { isTabSearchOpen = false }
+            TabSearchPanel(
+                tabs = if (isPrivateAperture) {
+                    effectivePrivateTabs
+                } else {
+                    searchableTabs.filterNot { it.id in locallyClosedIds }
+                },
+                spaces = spaces,
+                selectedTabId = selectedTabId,
+                isPrivate = isPrivateAperture,
+                onSelectTab = onSelectTab,
+                onDismiss = { isTabSearchOpen = false },
+            )
         }
 
         // 3b. Floating Zero-Layout-Shift Drag-to-Group Indicator Pill

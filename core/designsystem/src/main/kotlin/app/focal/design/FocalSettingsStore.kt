@@ -13,18 +13,22 @@ enum class SearchEnginePreset(
     val displayName: String,
     val urlTemplate: String,
     val homeUrl: String,
+    /** The engine's own address for results without AI answers, or `null` if it has none. */
+    val noAiUrlTemplate: String? = null,
 ) {
     DUCKDUCKGO(
         id = "duckduckgo",
         displayName = "DuckDuckGo",
         urlTemplate = "https://duckduckgo.com/?q=%s",
         homeUrl = "https://duckduckgo.com",
+        noAiUrlTemplate = "https://noai.duckduckgo.com/?q=%s",
     ),
     GOOGLE(
         id = "google",
         displayName = "Google",
         urlTemplate = "https://www.google.com/search?q=%s",
         homeUrl = "https://www.google.com",
+        noAiUrlTemplate = "https://www.google.com/search?udm=14&q=%s",
     ),
     GOOGLE_AI(
         id = "google_ai",
@@ -43,6 +47,7 @@ enum class SearchEnginePreset(
         displayName = "Brave",
         urlTemplate = "https://search.brave.com/search?q=%s",
         homeUrl = "https://search.brave.com",
+        noAiUrlTemplate = "https://noai.search.brave.com/search?q=%s",
     ),
     PERPLEXITY(
         id = "perplexity",
@@ -132,6 +137,11 @@ data class FocalBrowserSettings(
     val autoUpdateFilterListsEnabled: Boolean = true,
     val httpsFirstEnabled: Boolean = true,
     val tabSwitcherViewMode: TabSwitcherViewMode = TabSwitcherViewMode.STACK,
+    /** Off by default: typed text goes to the search engine before the user submits it. */
+    val searchSuggestionsEnabled: Boolean = false,
+    val hideAiSearchAnswers: Boolean = false,
+    /** Opens links from other apps in a separate window that adds no tab and no history entry. */
+    val quickWindowForExternalLinks: Boolean = false,
 ) {
     /**
      * Resolves the effective `%s` search URL template, falling back cleanly to
@@ -146,7 +156,7 @@ data class FocalBrowserSettings(
             }
             return SearchEnginePreset.DUCKDUCKGO.urlTemplate
         }
-        return searchEngine.urlTemplate
+        return searchEngine.noAiUrlTemplate?.takeIf { hideAiSearchAnswers } ?: searchEngine.urlTemplate
     }
 
     /**
@@ -233,6 +243,15 @@ class FocalSettingsStore internal constructor(
             tabSwitcherViewMode = TabSwitcherViewMode.fromId(
                 prefs.getString(KEY_TAB_SWITCHER_VIEW_MODE, defaults.tabSwitcherViewMode.id),
             ),
+            searchSuggestionsEnabled = prefs.getBoolean(
+                KEY_SEARCH_SUGGESTIONS,
+                defaults.searchSuggestionsEnabled,
+            ),
+            hideAiSearchAnswers = prefs.getBoolean(KEY_HIDE_AI_ANSWERS, defaults.hideAiSearchAnswers),
+            quickWindowForExternalLinks = prefs.getBoolean(
+                KEY_QUICK_WINDOW,
+                defaults.quickWindowForExternalLinks,
+            ),
         )
     }
 
@@ -251,6 +270,9 @@ class FocalSettingsStore internal constructor(
             .putBoolean(KEY_AUTO_UPDATE_FILTER_LISTS, settings.autoUpdateFilterListsEnabled)
             .putBoolean(KEY_HTTPS_FIRST, settings.httpsFirstEnabled)
             .putString(KEY_TAB_SWITCHER_VIEW_MODE, settings.tabSwitcherViewMode.id)
+            .putBoolean(KEY_SEARCH_SUGGESTIONS, settings.searchSuggestionsEnabled)
+            .putBoolean(KEY_HIDE_AI_ANSWERS, settings.hideAiSearchAnswers)
+            .putBoolean(KEY_QUICK_WINDOW, settings.quickWindowForExternalLinks)
             .apply()
     }
 
@@ -269,5 +291,8 @@ class FocalSettingsStore internal constructor(
         private const val KEY_AUTO_UPDATE_FILTER_LISTS = "auto_update_filter_lists_enabled"
         private const val KEY_HTTPS_FIRST = "https_first_enabled"
         private const val KEY_TAB_SWITCHER_VIEW_MODE = "tab_switcher_view_mode"
+        private const val KEY_SEARCH_SUGGESTIONS = "search_suggestions_enabled"
+        private const val KEY_HIDE_AI_ANSWERS = "hide_ai_search_answers"
+        private const val KEY_QUICK_WINDOW = "quick_window_for_external_links"
     }
 }

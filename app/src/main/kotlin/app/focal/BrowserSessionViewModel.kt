@@ -291,6 +291,10 @@ class BrowserSessionViewModel private constructor(
     @Volatile
     private var lastClosedTabExpiresAtMs: Long = 0L
 
+    /** Tab opened by a page (`window.open`, `target="_blank"`) to the tab that opened it. */
+    private val _popupOpeners = MutableStateFlow<Map<String, String>>(emptyMap())
+    val popupOpeners: StateFlow<Map<String, String>> = _popupOpeners.asStateFlow()
+
     private var lastExternalOpenTabId: String? = null
     private var lastExternalOpenUrl: String? = null
     private var lastExternalOpenAtMs: Long = 0L
@@ -423,6 +427,17 @@ class BrowserSessionViewModel private constructor(
      * Reloads the active tab cleanly: if it is currently showing a network/SSL/crash error state,
      * resets the auto-reload episode budget and executes a direct non-history-polluting retry.
      */
+    /** Deletes cookies and storage for the current site only, then loads the page again. */
+    fun clearActiveSiteData() {
+        val activeId = _selectedTabId.value ?: return
+        val session = getSession(activeId) ?: return
+        val domain = session.state.value.domain
+        if (domain.isBlank()) return
+        browserEngine.clearSiteData(domain, session.isPrivate) {
+            if (getSession(activeId) === session) session.reload()
+        }
+    }
+
     fun reloadActiveTab() {
         val activeId = _selectedTabId.value ?: return
         val session = getSession(activeId) ?: return
@@ -795,9 +810,49 @@ class BrowserSessionViewModel private constructor(
         session: EngineSession,
         fallbackUrl: String,
         openInBackground: Boolean,
+    ): String = adoptLiveSession(session, fallbackUrl, openInBackground)
+
+    private fun adoptPopupWindow(openerTabId: String, popup: EngineSession) {
+        if (closedTabIdSet.contains(openerTabId) || getSession(openerTabId) == null) {
+            popup.dispose()
+            return
+        }
+        val openerIsVisible = _selectedTabId.value == openerTabId
+        val tabId = adoptLiveSession(
+            session = popup,
+            fallbackUrl = "",
+            openInBackground = !openerIsVisible,
+            spaceId = tabSpaceIds[openerTabId] ?: _activeSpaceId.value,
+        )
+        _popupOpeners.update { it + (tabId to openerTabId) }
+    }
+
+    /** Closes a page-opened tab without an Undo entry and returns to the tab that opened it. */
+    fun closePopupWindow(tabId: String) {
+        val openerTabId = _popupOpeners.value[tabId] ?: return
+        if (getSession(openerTabId) != null) {
+            // A page goes blank as soon as it closes itself, so switch before any database read.
+            closeTab(tabId, emptyList(), offerUndo = false)
+            return
+        }
+        viewModelScope.launch {
+            val regularTabs = if (getSession(tabId)?.isPrivate == true) {
+                emptyList()
+            } else {
+                runCatching { database.tabMetadataDao().getAllActiveTabsOnce() }.getOrDefault(emptyList())
+            }
+            closeTab(tabId, regularTabs, offerUndo = false)
+        }
+    }
+
+    private fun adoptLiveSession(
+        session: EngineSession,
+        fallbackUrl: String,
+        openInBackground: Boolean,
+        spaceId: String = _activeSpaceId.value,
     ): String {
         val now = System.currentTimeMillis()
-        val currentSpace = _activeSpaceId.value
+        val currentSpace = spaceId
         val currentSelId = _selectedTabId.value
         if (!openInBackground) {
             dismissUndoCloseTab()
@@ -837,6 +892,7 @@ class BrowserSessionViewModel private constructor(
                 initialBlockedTrackersCount = blockedCount,
             )
         }
+        session.setPopupWindowHandler { popup -> adoptPopupWindow(tabId, popup) }
 
         if (!openInBackground) {
             _selectedTabId.value = tabId
@@ -851,6 +907,9 @@ class BrowserSessionViewModel private constructor(
             updateOverlaySheet(ActiveOverlaySheet.None)
             hibernateExcessBackgroundSessions(keepTabId = _selectedTabId.value)
         }
+
+        // A window that has no address yet is stored by observeRegisteredSession once it loads one.
+        if (resolvedUrl.isBlank()) return tabId
 
         if (session.isPrivate) {
             upsertPrivateTabInMemory(
@@ -1842,7 +1901,11 @@ class BrowserSessionViewModel private constructor(
         }
     }
 
-    fun closeTab(tabId: String, activeSpaceTabs: List<TabMetadataEntity>) {
+    fun closeTab(
+        tabId: String,
+        activeSpaceTabs: List<TabMetadataEntity>,
+        offerUndo: Boolean = true,
+    ) {
         // Idempotent guard: never overwrite Undo state or re-dispose an already-closed tab
         if (closedTabIdSet.contains(tabId)) return
         val existingPrivateMeta = synchronized(privateTabLock) { privateTabMap[tabId] }
@@ -1860,7 +1923,7 @@ class BrowserSessionViewModel private constructor(
             ?: existingRegularMeta?.url?.takeIf { it.isNotBlank() && it != "about:blank" }
 
         // Strict zero-trace privacy: NEVER store closed Private Aperture tabs in Undo history (P1-3)
-        if (!isClosingPrivate && snapshotUrl != null) {
+        if (offerUndo && !isClosingPrivate && snapshotUrl != null) {
             val now = System.currentTimeMillis()
             val baseMeta = existingRegularMeta
             val snapshotDomain = liveState?.domain?.takeIf { it.isNotBlank() }
@@ -1900,6 +1963,10 @@ class BrowserSessionViewModel private constructor(
         }
 
         markTabClosed(tabId)
+        val openerTabId = _popupOpeners.value[tabId]?.takeUnless { closedTabIdSet.contains(it) }
+        _popupOpeners.update { openers ->
+            openers.filterNot { (popupId, openerId) -> popupId == tabId || openerId == tabId }
+        }
         if (lastExternalOpenTabId == tabId) {
             lastExternalOpenTabId = null
             lastExternalOpenUrl = null
@@ -1912,11 +1979,25 @@ class BrowserSessionViewModel private constructor(
         tabSpaceIds.remove(tabId)
         removeHibernatedState(tabId)
         val disposedSession = removeSessionInternal(tabId)
-        disposedSession?.dispose()
+        val inTabSwitcher = _overlaySheet.value == ActiveOverlaySheet.TabSwitcher
+        val returnsToVisibleOpener = !inTabSwitcher && _selectedTabId.value == tabId &&
+            openerTabId?.let(::getSession) != null
+        if (returnsToVisibleOpener && disposedSession != null) {
+            // Keep the closing page on screen until its opener has replaced it. Without this the
+            // user sees one empty dark frame.
+            viewModelScope.launch {
+                try {
+                    delay(POPUP_DISPOSE_DELAY_MS)
+                } finally {
+                    disposedSession.dispose()
+                }
+            }
+        } else {
+            disposedSession?.dispose()
+        }
         removePreviewBitmap(tabId)
         FocalMediaBridge.clearIfOwnedBy(tabId)
 
-        val inTabSwitcher = _overlaySheet.value == ActiveOverlaySheet.TabSwitcher
         val wasPrivate = removePrivateTabInMemory(tabId) || disposedSession?.isPrivate == true
         if (wasPrivate) {
             val remainingPrivate = _privateTabs.value
@@ -1924,7 +2005,8 @@ class BrowserSessionViewModel private constructor(
                 browserEngine.clearEphemeralData()
             }
             if (_selectedTabId.value == tabId) {
-                val nextId = remainingPrivate.firstOrNull()?.id
+                val nextId = remainingPrivate.firstOrNull { it.id == openerTabId }?.id
+                    ?: remainingPrivate.firstOrNull()?.id
                 if (inTabSwitcher) {
                     // Defer waking hibernated replacement tab until the user selects a card or exits TabSwitcher
                     _selectedTabId.value = nextId
@@ -1947,7 +2029,9 @@ class BrowserSessionViewModel private constructor(
                 val remainingRegular = activeSpaceTabs.filter {
                     it.id != tabId && !closedTabIdSet.contains(it.id)
                 }
-                val nextId = remainingRegular.firstOrNull()?.id
+                val nextId = openerTabId?.takeIf { id ->
+                    getSession(id)?.isPrivate == false || remainingRegular.any { it.id == id }
+                } ?: remainingRegular.firstOrNull()?.id
                 if (inTabSwitcher) {
                     // Defer waking/touching hibernated replacement tab while TabSwitcher is open so closing
                     // cards never reloads background pages, clobbers titles, or reorders the deck under the finger.
@@ -2298,6 +2382,7 @@ class BrowserSessionViewModel private constructor(
             created.setPasskeysEnabled(passkeysEnabled)
             created.setBlockCookieBanners(blockCookieBannersEnabled)
             created.setHttpsFirstEnabled(httpsFirstEnabled)
+            created.setPopupWindowHandler { popup -> adoptPopupWindow(tabId, popup) }
             sessionMap[tabId] = created
             tabSpaceIds[tabId] = spaceId
             _liveSessions.value = LinkedHashMap(sessionMap)
@@ -2439,6 +2524,8 @@ class BrowserSessionViewModel private constructor(
                                 createdAtEpochMs = fixedCreatedAtMs,
                             )
                         }
+
+                        EngineSessionEvent.CloseWindowRequested -> closePopupWindow(fixedTabId)
 
                         else -> Unit
                     }
@@ -2767,6 +2854,7 @@ class BrowserSessionViewModel private constructor(
         private const val GIB_BYTES = 1024L * MIB_BYTES
         private const val MAX_HIBERNATED_STATES = 10
         private const val UNDO_CLOSE_TAB_TIMEOUT_MS = 4_500L
+        private const val POPUP_DISPOSE_DELAY_MS = 250L
         internal const val EXTERNAL_INTENT_DEDUP_WINDOW_MS = 2_000L
         private const val LATE_HYDRATION_FOLLOWUP_TIMEOUT_MS = 5_000L
         private const val RENDERER_CRASH_LOOP_WINDOW_MS = 60_000L

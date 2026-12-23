@@ -107,6 +107,7 @@ import app.focal.engine.api.PageTranslationPhase
 import app.focal.engine.api.SiteThemeMode
 import app.focal.engine.webview.OAuthUrlDetector
 import app.focal.engine.webview.PasskeySupportHelper
+import app.focal.feature.browser.awaitReadyToDraw
 import app.focal.feature.browser.BrowserViewportScreen
 import app.focal.feature.browser.NetworkErrorRecoveryUi
 import app.focal.feature.browser.PullToRefreshPhysics
@@ -1188,6 +1189,10 @@ internal fun FocalRootCoordinator(
     val hasLoadedWebUrl = activeSession != null &&
         !activeSessionState?.url.isNullOrBlank() &&
         activeSessionState?.url != "about:blank"
+    val popupOpeners by sessionVm.popupOpeners.collectAsStateWithLifecycle()
+    val isPageOpenedTab = selectedTabId?.let(popupOpeners::containsKey) == true
+    // A window written with `document.write` has content but no address.
+    val hasPageContent = activeSession != null && (hasLoadedWebUrl || isPageOpenedTab)
 
     val activeErrorRecovery: NetworkErrorRecoveryUi? = remember(
         selectedTabId,
@@ -1289,6 +1294,15 @@ internal fun FocalRootCoordinator(
         }
     }
 
+    // Fullscreen video, page dialogs and HTTP sign-in for the visible tab only
+    val pageUiHost = remember { PageUiHostState() }
+    DisposableEffect(activeSession) {
+        activeSession?.setUiHost(pageUiHost)
+        onDispose {
+            activeSession?.setUiHost(null)
+            pageUiHost.reset()
+        }
+    }
     val latestImmutableActiveTabs by rememberUpdatedState(immutableActiveTabs)
     val latestOpenRouterOAuthTabId by rememberUpdatedState(openRouterOAuthTabId)
 
@@ -1396,18 +1410,23 @@ internal fun FocalRootCoordinator(
         }
     }
 
+    val statusStripFollowsPage =
+        hasPageContent && !hasActiveLoadError && !isPrivateAperture && !activeSessionIsPrivate
+
     // Keep system status bar icons contrasted against Reader paper or top app chrome canvas,
     // and bottom navigation bar icons contrasted against Reader paper, live page bottom bar, or app chrome.
-    val lightStatusBarIcons = if (overlaySheet is ActiveOverlaySheet.Reader) {
-        effectiveReaderPrefs.theme.id == ReaderPaperPalette.Obsidian.id
-    } else {
-        appDarkUi || isPrivateAperture
+    val lightStatusBarIcons = when {
+        overlaySheet is ActiveOverlaySheet.Reader -> {
+            effectiveReaderPrefs.theme.id == ReaderPaperPalette.Obsidian.id
+        }
+        overlaySheet == ActiveOverlaySheet.None && statusStripFollowsPage -> glassState.lightStatusBarIcons
+        else -> appDarkUi || isPrivateAperture
     }
     val lightNavigationBarIcons = when {
         overlaySheet is ActiveOverlaySheet.Reader -> {
             effectiveReaderPrefs.theme.id == ReaderPaperPalette.Obsidian.id
         }
-        overlaySheet == ActiveOverlaySheet.None && hasLoadedWebUrl && !hasActiveLoadError && !isPrivateAperture && !activeSessionIsPrivate -> {
+        overlaySheet == ActiveOverlaySheet.None && statusStripFollowsPage -> {
             glassState.lightStatusBarIcons
         }
         else -> appDarkUi || isPrivateAperture
@@ -1420,7 +1439,7 @@ internal fun FocalRootCoordinator(
 
     val latestOverlaySheet by rememberUpdatedState(overlaySheet)
     val latestIsInPip by rememberUpdatedState(isInPictureInPictureMode)
-    val latestHasLoadedWebUrl by rememberUpdatedState(hasLoadedWebUrl)
+    val latestHasLoadedWebUrl by rememberUpdatedState(hasPageContent)
     val latestHasActiveLoadError by rememberUpdatedState(hasActiveLoadError)
     val latestCurrentOrigin by rememberUpdatedState(currentOrigin)
     val latestMutateSiteOverrides by rememberUpdatedState(mutateSiteOverrides)
@@ -1447,14 +1466,19 @@ internal fun FocalRootCoordinator(
     val scheduleSettledGlassSample: (Long) -> Unit = { delayMs ->
         settleSampleJob?.cancel()
         settleSampleJob = scope.launch {
-            if (delayMs > 0L) delay(delayMs)
-            if (!latestHasLoadedWebUrl || latestHasActiveLoadError) {
-                adaptiveGlass.resetToDarkOled()
-                return@launch
-            }
-            if (latestOverlaySheet == ActiveOverlaySheet.None && !latestIsInPip) {
-                computeCleanWebSampleRect()?.let { rect ->
-                    adaptiveGlass.onNavigationCommitted(activity.window, rect)
+            // The transition cover stays up until the page can draw. Sampling sooner reads the cover.
+            latestActiveSessionRef?.awaitReadyToDraw()
+            // The second read corrects a first one taken during a fade or before a late paint.
+            for (waitMs in longArrayOf(delayMs, GLASS_CONFIRM_DELAY_MS)) {
+                delay(waitMs)
+                if (!latestHasLoadedWebUrl || latestHasActiveLoadError) {
+                    adaptiveGlass.resetToDarkOled()
+                    return@launch
+                }
+                if (latestOverlaySheet == ActiveOverlaySheet.None && !latestIsInPip) {
+                    computeCleanWebSampleRect()?.let { rect ->
+                        adaptiveGlass.onNavigationCommitted(activity.window, rect)
+                    }
                 }
             }
         }
@@ -1479,14 +1503,14 @@ internal fun FocalRootCoordinator(
         selectedTabId,
         currentOrigin,
         activeSessionIsPrivate,
-        hasLoadedWebUrl,
+        hasPageContent,
         hasActiveLoadError,
         overlaySheet == ActiveOverlaySheet.None,
         overlaySheet is ActiveOverlaySheet.PageMenu,
         effectiveOverrides.siteThemeMode,
         isInPictureInPictureMode,
     ) {
-        if (!hasLoadedWebUrl || hasActiveLoadError) {
+        if (!hasPageContent || hasActiveLoadError) {
             settleSampleJob?.cancel()
             appliedGlassContextHolder.value = null
             adaptiveGlass.resetToDarkOled()
@@ -1577,6 +1601,19 @@ internal fun FocalRootCoordinator(
         }
     }
 
+    // A page can finish before this host collects its events, for example a cached page restored on
+    // a cold start. The loading state cannot be missed, so sample from it when no sample exists.
+    LaunchedEffect(activeSession, activeSessionState?.isLoading, hasPageContent) {
+        if (
+            hasPageContent &&
+            activeSessionState?.isLoading == false &&
+            overlaySheet == ActiveOverlaySheet.None &&
+            adaptiveGlass.state.value.sampledSurfaceArgb == null
+        ) {
+            scheduleSettledGlassSample(280L)
+        }
+    }
+
     // Record settled live PixelCopy samples AFTER restore/reset, verifying glassState matches the
     // currently applied (tab, origin, aperture, siteThemeMode) context so stale outgoing samples
     // can never poison incoming LIGHT or tab cache entries.
@@ -1631,6 +1668,144 @@ internal fun FocalRootCoordinator(
             if (downloadBannerNotice === notice) {
                 downloadBannerNotice = null
             }
+        }
+    }
+
+    LaunchedEffect(activeSession) {
+        val session = activeSession ?: return@LaunchedEffect
+        session.downloadRequests.collect { event ->
+            val isPriv = session.isPrivate || latestIsPrivateAperture
+            val initialName = event.suggestedFileName
+                ?: FocalExternalIntentAndDownloadMath.extractContentDispositionFileName(event.contentDisposition)
+                ?: "file"
+            val isInlineData = event.url.trim().startsWith("data:", ignoreCase = true)
+            if (!isInlineData) {
+                downloadBannerNotice = DownloadBannerNotice(
+                    fileName = initialName,
+                    isInProgress = true,
+                )
+            }
+            val recordId = "dl-${UUID.randomUUID()}"
+            val originDomain = runCatching {
+                Uri.parse(event.url.trim()).host?.removePrefix("www.").orEmpty()
+            }.getOrDefault("")
+            val job = scope.launch(Dispatchers.IO) {
+                try {
+                    val hasSessionCookies = !isInlineData && !session.getCookieHeader(event.url.trim()).isNullOrBlank()
+                    if (!isPriv && !isInlineData && hasSessionCookies) {
+                        databaseProvider().downloadRecordDao().upsert(
+                            DownloadRecordEntity(
+                                id = recordId,
+                                url = event.url.trim(),
+                                fileName = initialName,
+                                mimeType = event.mimeType,
+                                originDomain = originDomain,
+                                downloadManagerId = -1L,
+                                createdAtEpochMs = System.currentTimeMillis(),
+                                status = DownloadRecordStatus.RUNNING,
+                                bytesDownloaded = 0L,
+                                totalBytes = event.contentLength,
+                            ),
+                        )
+                    }
+                    val outcome = BrowserDownloadManager.handleDownloadRequest(
+                        context = context,
+                        event = event,
+                        cookieProvider = { targetUrl -> session.getCookieHeader(targetUrl) },
+                        isPrivateSession = isPriv,
+                        recordId = recordId,
+                        onProgress = if (!isPriv && !isInlineData) {
+                            { bytesDown, totalBytes ->
+                                scope.launch(Dispatchers.IO) {
+                                    databaseProvider().downloadRecordDao().updateRunningProgress(
+                                        id = recordId,
+                                        bytesDownloaded = bytesDown,
+                                        totalBytes = totalBytes,
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        isCancelled = { !coroutineContext.isActive },
+                    )
+                    when (outcome) {
+                        is BrowserDownloadOutcome.Started -> {
+                            if (!isPriv) {
+                                databaseProvider().downloadRecordDao().upsert(outcome.record)
+                                downloadProgressMonitorLazy.value.notifyDownloadEnqueued()
+                            }
+                            withContext(Dispatchers.Main.immediate) {
+                                downloadBannerNotice = DownloadBannerNotice(
+                                    fileName = outcome.record.fileName,
+                                    isCompleted = false,
+                                    isInProgress = false,
+                                )
+                            }
+                        }
+                        is BrowserDownloadOutcome.Completed -> {
+                            if (!isPriv) {
+                                databaseProvider().downloadRecordDao().upsert(outcome.record)
+                            }
+                            withContext(Dispatchers.Main.immediate) {
+                                downloadBannerNotice = DownloadBannerNotice(
+                                    fileName = outcome.record.fileName,
+                                    isCompleted = true,
+                                    isInProgress = false,
+                                    savedRecord = outcome.record,
+                                )
+                            }
+                        }
+                        is BrowserDownloadOutcome.Failed -> {
+                            if (!isPriv && !isInlineData) {
+                                databaseProvider().downloadRecordDao().upsert(
+                                    DownloadRecordEntity(
+                                        id = recordId,
+                                        url = event.url.trim(),
+                                        fileName = outcome.fileName.orEmpty().ifBlank { initialName },
+                                        mimeType = event.mimeType,
+                                        originDomain = originDomain,
+                                        downloadManagerId = -1L,
+                                        createdAtEpochMs = System.currentTimeMillis(),
+                                        status = DownloadRecordStatus.FAILED,
+                                        failureReason = outcome.reason,
+                                    ),
+                                )
+                            }
+                            withContext(Dispatchers.Main.immediate) {
+                                downloadBannerNotice = DownloadBannerNotice(
+                                    fileName = outcome.fileName.orEmpty().ifBlank { initialName },
+                                    errorMessage = outcome.reason,
+                                )
+                            }
+                        }
+                    }
+                    if (event.isFromEmptyTab && !isPriv && outcome !is BrowserDownloadOutcome.Failed) {
+                        // Not earlier: a closed session no longer supplies cookies.
+                        withContext(Dispatchers.Main.immediate) {
+                            val emptyTabId = selectedTabId
+                            if (emptyTabId != null && liveSessions[emptyTabId] === session) {
+                                sessionVm.closeTab(emptyTabId, latestImmutableActiveTabs, offerUndo = false)
+                            }
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    if (!isPriv) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            databaseProvider().downloadRecordDao().updateProgressAndStatus(
+                                id = recordId,
+                                status = DownloadRecordStatus.CANCELLED,
+                                bytesDownloaded = 0L,
+                                totalBytes = -1L,
+                            )
+                        }
+                    }
+                    throw ce
+                } finally {
+                    activeHttpDownloadJobs.remove(recordId)
+                }
+            }
+            activeHttpDownloadJobs[recordId] = job
         }
     }
 
@@ -1778,131 +1953,7 @@ internal fun FocalRootCoordinator(
                     settleSampleJob?.cancel()
                     adaptiveGlass.resetToDarkOled()
                 }
-                is EngineSessionEvent.DownloadRequested -> {
-                    val isPriv = session.isPrivate || latestIsPrivateAperture
-                    val initialName = event.suggestedFileName
-                        ?: FocalExternalIntentAndDownloadMath.extractContentDispositionFileName(event.contentDisposition)
-                        ?: "file"
-                    val isInlineData = event.url.trim().startsWith("data:", ignoreCase = true)
-                    if (!isInlineData) {
-                        downloadBannerNotice = DownloadBannerNotice(
-                            fileName = initialName,
-                            isInProgress = true,
-                        )
-                    }
-                    val recordId = "dl-${UUID.randomUUID()}"
-                    val originDomain = runCatching {
-                        Uri.parse(event.url.trim()).host?.removePrefix("www.").orEmpty()
-                    }.getOrDefault("")
-                    val job = scope.launch(Dispatchers.IO) {
-                        try {
-                            val hasSessionCookies = !isInlineData && !session.getCookieHeader(event.url.trim()).isNullOrBlank()
-                            if (!isPriv && !isInlineData && hasSessionCookies) {
-                                databaseProvider().downloadRecordDao().upsert(
-                                    DownloadRecordEntity(
-                                        id = recordId,
-                                        url = event.url.trim(),
-                                        fileName = initialName,
-                                        mimeType = event.mimeType,
-                                        originDomain = originDomain,
-                                        downloadManagerId = -1L,
-                                        createdAtEpochMs = System.currentTimeMillis(),
-                                        status = DownloadRecordStatus.RUNNING,
-                                        bytesDownloaded = 0L,
-                                        totalBytes = event.contentLength,
-                                    ),
-                                )
-                            }
-                            val outcome = BrowserDownloadManager.handleDownloadRequest(
-                                context = context,
-                                event = event,
-                                cookieProvider = { targetUrl -> session.getCookieHeader(targetUrl) },
-                                isPrivateSession = isPriv,
-                                recordId = recordId,
-                                onProgress = if (!isPriv && !isInlineData) {
-                                    { bytesDown, totalBytes ->
-                                        scope.launch(Dispatchers.IO) {
-                                            databaseProvider().downloadRecordDao().updateRunningProgress(
-                                                id = recordId,
-                                                bytesDownloaded = bytesDown,
-                                                totalBytes = totalBytes,
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    null
-                                },
-                                isCancelled = { !coroutineContext.isActive },
-                            )
-                            when (outcome) {
-                                is BrowserDownloadOutcome.Started -> {
-                                    if (!isPriv) {
-                                        databaseProvider().downloadRecordDao().upsert(outcome.record)
-                                        downloadProgressMonitorLazy.value.notifyDownloadEnqueued()
-                                    }
-                                    withContext(Dispatchers.Main.immediate) {
-                                        downloadBannerNotice = DownloadBannerNotice(
-                                            fileName = outcome.record.fileName,
-                                            isCompleted = false,
-                                            isInProgress = false,
-                                        )
-                                    }
-                                }
-                                is BrowserDownloadOutcome.Completed -> {
-                                    if (!isPriv) {
-                                        databaseProvider().downloadRecordDao().upsert(outcome.record)
-                                    }
-                                    withContext(Dispatchers.Main.immediate) {
-                                        downloadBannerNotice = DownloadBannerNotice(
-                                            fileName = outcome.record.fileName,
-                                            isCompleted = true,
-                                            isInProgress = false,
-                                            savedRecord = outcome.record,
-                                        )
-                                    }
-                                }
-                                is BrowserDownloadOutcome.Failed -> {
-                                    if (!isPriv && !isInlineData) {
-                                        databaseProvider().downloadRecordDao().upsert(
-                                            DownloadRecordEntity(
-                                                id = recordId,
-                                                url = event.url.trim(),
-                                                fileName = outcome.fileName.orEmpty().ifBlank { initialName },
-                                                mimeType = event.mimeType,
-                                                originDomain = originDomain,
-                                                downloadManagerId = -1L,
-                                                createdAtEpochMs = System.currentTimeMillis(),
-                                                status = DownloadRecordStatus.FAILED,
-                                                failureReason = outcome.reason,
-                                            ),
-                                        )
-                                    }
-                                    withContext(Dispatchers.Main.immediate) {
-                                        downloadBannerNotice = DownloadBannerNotice(
-                                            fileName = outcome.fileName.orEmpty().ifBlank { initialName },
-                                            errorMessage = outcome.reason,
-                                        )
-                                    }
-                                }
-                            }
-                        } catch (ce: CancellationException) {
-                            if (!isPriv) {
-                                withContext(NonCancellable + Dispatchers.IO) {
-                                    databaseProvider().downloadRecordDao().updateProgressAndStatus(
-                                        id = recordId,
-                                        status = DownloadRecordStatus.CANCELLED,
-                                        bytesDownloaded = 0L,
-                                        totalBytes = -1L,
-                                    )
-                                }
-                            }
-                            throw ce
-                        } finally {
-                            activeHttpDownloadJobs.remove(recordId)
-                        }
-                    }
-                    activeHttpDownloadJobs[recordId] = job
-                }
+                is EngineSessionEvent.DownloadRequested -> Unit // Collected from downloadRequests below.
                 is EngineSessionEvent.InlineDownloadReady -> {
                     val isPriv = session.isPrivate || latestIsPrivateAperture
                     scope.launch(Dispatchers.IO) {
@@ -1966,6 +2017,15 @@ internal fun FocalRootCoordinator(
                     pendingOsPermissionRequest = null
                     pendingSitePermission = event
                 }
+                is EngineSessionEvent.PopupBlocked -> {
+                    downloadBannerNotice = DownloadBannerNotice(
+                        fileName = "Pop-up",
+                        isCompleted = true,
+                        customMessage = "Blocked a pop-up ad from ${event.domain.ifBlank { "this page" }}",
+                    )
+                }
+                // The ViewModel closes page-opened tabs, including tabs in the background.
+                EngineSessionEvent.CloseWindowRequested -> Unit
                 is EngineSessionEvent.ElementZapped -> {
                     val selector = event.cssSelector.trim()
                     if (selector.isNotEmpty()) {
@@ -1990,13 +2050,15 @@ internal fun FocalRootCoordinator(
     val gestureLeaseController = remember { GestureLeaseController() }
 
     // Android 14–16 Predictive Back Handler: shrinks & translates active sheet or web page 1:1 with finger (P1-5)
-    val canInterceptBack = pendingPairingRequest != null ||
+    val canInterceptBack = pageUiHost.isBlocking ||
+        pendingPairingRequest != null ||
         pendingSitePermission != null ||
         pendingExternalAppPrompt != null ||
         overlaySheet != ActiveOverlaySheet.None ||
         isFindInPageOpen ||
         (activeSessionState?.isElementZapperActive == true) ||
-        (activeSessionState?.canGoBack == true)
+        (activeSessionState?.canGoBack == true) ||
+        isPageOpenedTab
     PredictiveBackHandler(enabled = canInterceptBack) { backFlow ->
         val backToken = gestureLeaseController.preemptForSystem(GestureLeaseOwner.PREDICTIVE_BACK)
         try {
@@ -2006,6 +2068,7 @@ internal fun FocalRootCoordinator(
             }
             predictiveBackProgressState.floatValue = 0f
             when {
+                pageUiHost.handleBack() -> Unit
                 pendingPairingRequest != null -> sessionVm.dismissPendingPairing()
                 pendingSitePermission != null -> resolvePendingSitePermission(false)
                 pendingExternalAppPrompt != null -> pendingExternalAppPrompt = null
@@ -2039,6 +2102,9 @@ internal fun FocalRootCoordinator(
                 }
                 activeSessionState?.isElementZapperActive == true -> {
                     activeSession?.setElementZapperActive(false)
+                }
+                activeSessionState?.canGoBack != true && isPageOpenedTab -> {
+                    selectedTabId?.let(sessionVm::closePopupWindow)
                 }
                 else -> activeSession?.goBack()
             }
@@ -2491,6 +2557,7 @@ internal fun FocalRootCoordinator(
             }
             FocalKeyboardAction.DismissOrStop -> {
                 when {
+                    pageUiHost.handleBack() -> true
                     pendingPairingRequest != null -> {
                         sessionVm.dismissPendingPairing()
                         true
@@ -2695,6 +2762,8 @@ internal fun FocalRootCoordinator(
                                     tabCount = displayedTabCount,
                                     isPrivateAperture = isPrivateAperture,
                                     adaptiveBottomBarDarkGlass = glassState.isDarkGlass,
+                                    statusStripFollowsPage = statusStripFollowsPage,
+                                    isPageOpenedTab = isPageOpenedTab,
                                     isOverlaySheetOpen = overlaySheet != ActiveOverlaySheet.None,
                                     isInPictureInPictureMode = isInPictureInPictureMode,
                                     backdropGraphicsLayer = viewportBackdropLayer,
@@ -2749,6 +2818,17 @@ internal fun FocalRootCoordinator(
                                         if (closingId != null) {
                                             sessionVm.closeTab(closingId, immutableActiveTabs)
                                         }
+                                    },
+                                    onOpenNewTab = {
+                                        sessionVm.openSearchSheet(
+                                            forNewTab = true,
+                                            privateMode = isPrivateAperture,
+                                        )
+                                    },
+                                    onReopenClosedTab = if (lastClosedTab != null && !isPrivateAperture) {
+                                        { sessionVm.undoCloseTab() }
+                                    } else {
+                                        null
                                     },
                                     onOpenNewPrivateTab = {
                                         requestPrivateAperture(true) {
@@ -3138,6 +3218,17 @@ internal fun FocalRootCoordinator(
                             allowSearchAutoFocus = allowSearchAutoFocus,
                         )
                     }
+
+                    PageFullscreenLayer(
+                        activity = activity,
+                        state = pageUiHost,
+                        isInPictureInPictureMode = isInPictureInPictureMode,
+                    )
+                    if (!isInPictureInPictureMode) {
+                        pageUiHost.prompt?.let { request ->
+                            PagePromptSheet(request = request, onAnswer = pageUiHost::answerPrompt)
+                        }
+                    }
                 }
             }
         }
@@ -3151,5 +3242,4 @@ private data class GlassSampleContext(
     val siteThemeMode: SiteThemeMode,
 )
 
-
-
+private const val GLASS_CONFIRM_DELAY_MS = 900L

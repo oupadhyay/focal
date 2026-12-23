@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -91,7 +92,7 @@ private enum class CenterPillAxisLock {
 
 /**
  * Focal's 3-Part Floating Smoked Glass Bottom Bar (`48.dp` height):
- * - **Left Capsule (`[Tabs]`)**: Tab counter squircle (`Tap = YAB Tab Switcher`, `Long-Press = Quick Close / Private`).
+ * - **Left Capsule (`[Tabs]`)**: Tab counter squircle (`Tap = YAB Tab Switcher`, `Long-Press = New / Private / Reopen / Close`).
  * - **Center Pill (`[Search / domain.com]`)**: Vector-locked within `10.dp` touch slop:
  *   - `Tap`: Opens Search-First Sheet above IME.
  *   - `Horizontal Scrub` (`|dx| > |dy| * 1.35f`): Live horizontal tab scrubbing with haptic ticks and flick velocity physics.
@@ -116,6 +117,8 @@ fun FocalBottomBar(
     onTapCenterSearch: () -> Unit,
     onStepToAdjacentTab: (directionDelta: Int) -> Unit,
     onOpenPageMenu: () -> Unit,
+    onOpenNewTab: (() -> Unit)? = null,
+    onReopenClosedTab: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
@@ -201,34 +204,32 @@ fun FocalBottomBar(
             DropdownMenu(
                 expanded = showTabQuickMenu,
                 onDismissRequest = { showTabQuickMenu = false },
-                containerColor = colors.effectiveSheetGlass,
+                containerColor = colors.effectiveSheetGlass.copy(alpha = 1f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(0.75.dp, colors.borderSpecular),
+                shadowElevation = 12.dp,
             ) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = "Close Current Tab",
-                            style = typography.controlPillLabel,
-                            color = colors.inkPrimary,
-                        )
-                    },
-                    onClick = {
-                        showTabQuickMenu = false
-                        onCloseCurrentTab()
-                    },
+                val menuItems = listOfNotNull(
+                    onOpenNewTab?.let { "New Tab" to it },
+                    "New Private Tab" to onOpenNewPrivateTab,
+                    onReopenClosedTab?.let { "Reopen Closed Tab" to it },
+                    "Close Current Tab" to onCloseCurrentTab,
                 )
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = "New Private Tab",
-                            style = typography.controlPillLabel,
-                            color = colors.inkPrimary,
-                        )
-                    },
-                    onClick = {
-                        showTabQuickMenu = false
-                        onOpenNewPrivateTab()
-                    },
-                )
+                menuItems.forEach { (label, action) ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = label,
+                                style = typography.controlPillLabel,
+                                color = colors.inkPrimary,
+                            )
+                        },
+                        onClick = {
+                            showTabQuickMenu = false
+                            action()
+                        },
+                    )
+                }
             }
         }
 

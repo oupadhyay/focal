@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -210,6 +211,20 @@ class FocalCustomTabActivity : ComponentActivity() {
             var pendingExternalAppPrompt by remember { mutableStateOf<ExternalAppResolution?>(null) }
             var pendingExternalFallbackUrl by remember { mutableStateOf<String?>(null) }
 
+            val pageUiHost = remember { PageUiHostState() }
+            DisposableEffect(session) {
+                session.setUiHost(pageUiHost)
+                onDispose {
+                    session.setUiHost(null)
+                    pageUiHost.reset()
+                }
+            }
+
+            LaunchedEffect(session) {
+                // This window has no download UI. The full browser does.
+                session.downloadRequests.collect { request -> openInFocalAndFinish(request.url) }
+            }
+
             DisposableEffect(session) {
                 session.setExternalAppNavigationInterceptor { req ->
                     handleCustomTabNavigation(
@@ -280,6 +295,12 @@ class FocalCustomTabActivity : ComponentActivity() {
                             },
                         )
                     }
+
+                    PageFullscreenLayer(activity = this@FocalCustomTabActivity, state = pageUiHost)
+                    pageUiHost.prompt?.let { request ->
+                        PagePromptSheet(request = request, onAnswer = pageUiHost::answerPrompt)
+                    }
+                    BackHandler(enabled = pageUiHost.isBlocking) { pageUiHost.handleBack() }
                 }
             }
         }
@@ -435,7 +456,10 @@ internal fun FocalCustomTabScreen(
     ) {
         Box(
             modifier = Modifier
+                // The web surface can paint outside its own bounds and would cover this bar.
+                .zIndex(1f)
                 .fillMaxWidth()
+                .background(colors.canvasBackground)
                 .background(colors.effectiveBarGlass)
                 .windowInsetsPadding(
                     WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),

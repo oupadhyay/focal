@@ -189,6 +189,28 @@ class FocalCustomTabsTest {
     }
 
     @Test
+    fun router_quickWindowOpensPlainLinksInTheirOwnTask() {
+        val app = ApplicationProvider.getApplicationContext<FocalApplication>()
+        val uri = Uri.parse("https://example.com/a")
+        val plain = Intent(Intent.ACTION_VIEW, uri)
+        val target = FocalIntentRouting.buildTargetIntent(app, plain, useQuickWindow = true)
+        assertEquals(FocalCustomTabActivity::class.java.name, target?.component?.className)
+        val ownTask = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT
+        assertEquals(ownTask, target!!.flags and ownTask)
+
+        val file = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf")
+        assertEquals(
+            "Downloads need the full browser",
+            BrowserActivity::class.java.name,
+            FocalIntentRouting.buildTargetIntent(app, file, useQuickWindow = true)?.component?.className,
+        )
+        assertEquals(
+            BrowserActivity::class.java.name,
+            FocalIntentRouting.buildTargetIntent(app, plain)?.component?.className,
+        )
+    }
+
+    @Test
     fun router_ignoresLaunchedFromHistoryIntentWithoutStartingActivity() {
         val incoming = Intent(Intent.ACTION_VIEW, Uri.parse("https://time.is/")).apply {
             addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)

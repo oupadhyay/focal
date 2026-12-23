@@ -10,7 +10,7 @@ coreKtx = "1.15.0"
 activityCompose = "1.10.1"
 lifecycle = "2.8.7"
 composeBom = "2025.02.00"
-webkit = "1.13.0"
+webkit = "1.18.0"
 browser = "1.8.0"
 room = "2.6.1"
 work = "2.10.0"
@@ -25,6 +25,7 @@ junit = "4.13.2"
 robolectric = "4.14.1"
 androidxTestExtJunit = "1.2.1"
 androidxTestRunner = "1.6.2"
+androidxTestEspresso = "3.7.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -71,6 +72,7 @@ okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhtt
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestExtJunit" }
+androidx-test-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "androidxTestEspresso" }
 androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "androidxTestRunner" }
 
 [plugins]

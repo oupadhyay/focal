@@ -168,6 +168,7 @@ fun GlobalSettingsSheet(
     onUpdateAppTheme: (AppChromeTheme) -> Unit,
     activeAppIcon: app.focal.design.FocalAppIconVariant = app.focal.design.FocalAppIconVariant.OBSIDIAN,
     onSelectAppIcon: ((app.focal.design.FocalAppIconVariant) -> Unit)? = null,
+    onSetDefaultBrowser: (() -> Unit)? = null,
     onToggleSpaceAutoTidy: (spaceId: String, enabled: Boolean) -> Unit = { _, _ -> },
     onCreateSpace: ((name: String, ambientHex: String, autoTidyEnabled: Boolean) -> Unit)? = null,
     onUpdateSpace: ((spaceId: String, name: String, ambientHex: String, autoTidyEnabled: Boolean) -> Unit)? = null,
@@ -469,6 +470,7 @@ fun GlobalSettingsSheet(
                                     syncEnabled = syncEnabled,
                                     aiSubtitle = aiSettingsState.summarySubtitle,
                                     onSelectPage = navigateSubPage,
+                                    onSetDefaultBrowser = onSetDefaultBrowser,
                                 )
                             }
 
@@ -532,6 +534,7 @@ fun GlobalSettingsSheet(
                                         syncEnabled = false,
                                         aiSubtitle = aiSettingsState.summarySubtitle,
                                         onSelectPage = navigateSubPage,
+                                        onSetDefaultBrowser = onSetDefaultBrowser,
                                     )
                                 }
                             }
@@ -638,6 +641,7 @@ private fun SettingsRootHub(
     syncEnabled: Boolean = true,
     aiSubtitle: String,
     onSelectPage: (SettingsSubPage) -> Unit,
+    onSetDefaultBrowser: (() -> Unit)? = null,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
@@ -702,6 +706,19 @@ private fun SettingsRootHub(
         is UpdateBannerState.PermissionRequired -> "Action"
         is UpdateBannerState.Downloading -> "${(updateState.progress.coerceIn(0f, 1f) * 100f).toInt()}%"
         else -> null
+    }
+
+    if (onSetDefaultBrowser != null) {
+        FocalGroupedCard {
+            FocalMenuRow(
+                title = "Set as Default Browser",
+                subtitle = "Open links from other apps in Focal",
+                icon = FocalGlyphs.ExternalArrow,
+                showChevron = true,
+                onClick = onSetDefaultBrowser,
+                modifier = Modifier.testTag("settings_row_default_browser"),
+            )
+        }
     }
 
     FocalGroupedCard {

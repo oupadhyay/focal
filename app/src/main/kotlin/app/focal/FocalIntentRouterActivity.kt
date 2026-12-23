@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.browser.customtabs.CustomTabsIntent
+import app.focal.design.FocalSettingsStore
 
 /**
  * Pure intent-routing helper separating Custom Tabs (`EXTRA_SESSION`) from standard `ACTION_VIEW`
@@ -41,7 +42,11 @@ internal object FocalIntentRouting {
         }
     }
 
-    fun buildTargetIntent(context: Context, incoming: Intent?): Intent? {
+    fun buildTargetIntent(
+        context: Context,
+        incoming: Intent?,
+        useQuickWindow: Boolean = false,
+    ): Intent? {
         if (incoming == null) return null
         if (FocalExternalIntentAndDownloadMath.isLaunchedFromHistory(incoming.flags)) return null
         val uri = extractHttpUri(incoming) ?: return null
@@ -51,6 +56,14 @@ internal object FocalIntentRouting {
             Intent(context, FocalCustomTabActivity::class.java).apply {
                 action = Intent.ACTION_VIEW
                 data = uri
+            }
+        } else if (useQuickWindow && incoming.type == null) {
+            // Its own task, so Back returns to the calling app and never to Focal's tabs. Links with
+            // a MIME type are file downloads, which need the full browser.
+            Intent(context, FocalCustomTabActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                data = uri
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
             }
         } else {
             Intent(context, BrowserActivity::class.java).apply {
@@ -75,7 +88,11 @@ class FocalIntentRouterActivity : Activity() {
         super.onCreate(savedInstanceState)
         try {
             if (savedInstanceState == null) {
-                val target = FocalIntentRouting.buildTargetIntent(this, intent)
+                val target = FocalIntentRouting.buildTargetIntent(
+                    context = this,
+                    incoming = intent,
+                    useQuickWindow = FocalSettingsStore(this).read().quickWindowForExternalLinks,
+                )
                 if (target != null) {
                     startActivity(target)
                 }

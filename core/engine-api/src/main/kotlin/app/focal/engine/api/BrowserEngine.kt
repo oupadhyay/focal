@@ -3,8 +3,11 @@ package app.focal.engine.api
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterIsInstance
 import java.net.URI
 import java.util.Locale
 
@@ -368,6 +371,8 @@ sealed interface EngineSessionEvent {
         val contentDisposition: String? = null,
         val refererUrl: String? = null,
         val suggestedFileName: String? = null,
+        /** The tab has shown no page yet, so it stays empty once the download starts. */
+        val isFromEmptyTab: Boolean = false,
     ) : EngineSessionEvent
 
     data class InlineDownloadReady(
@@ -399,6 +404,12 @@ sealed interface EngineSessionEvent {
         val origin: String,
         val cssSelector: String,
     ) : EngineSessionEvent
+
+    /** The page called `window.close()`, or this window turned out to be an ad. */
+    data object CloseWindowRequested : EngineSessionEvent
+
+    /** Focal refused to open a window this page asked for because its address is an ad. */
+    data class PopupBlocked(val domain: String) : EngineSessionEvent
 }
 
 /**
@@ -413,6 +424,65 @@ data class ExternalAppNavigationRequest(
     val hasUserGesture: Boolean,
     val isRedirect: Boolean,
 )
+
+/** One entry of a tab's back/forward list, addressed by its signed distance from the current page. */
+data class NavigationHistoryItem(
+    val offset: Int,
+    val title: String,
+    val url: String,
+)
+
+/**
+ * Blocking page prompt (`alert`, `confirm`, `prompt`, `beforeunload`, HTTP authentication) shown by
+ * the host in Focal's own sheet. The renderer is suspended until exactly one answer is delivered.
+ */
+sealed interface PagePromptRequest {
+    /** Page origin or server host shown to the user. Never page-controlled free text. */
+    val source: String
+
+    /** Answers the prompt negatively. Safe to call more than once. */
+    fun dismiss()
+
+    data class JavaScriptDialog(
+        override val source: String,
+        val kind: Kind,
+        val message: String,
+        val defaultValue: String = "",
+        val onResult: (confirmed: Boolean, text: String?) -> Unit,
+        /** Set once a page keeps opening dialogs. Stops them until the next page load. */
+        val onBlockFurther: (() -> Unit)? = null,
+    ) : PagePromptRequest {
+        enum class Kind { ALERT, CONFIRM, PROMPT, BEFORE_UNLOAD }
+
+        override fun dismiss() = onResult(false, null)
+    }
+
+    data class HttpAuthentication(
+        override val source: String,
+        val realm: String,
+        val isSecure: Boolean,
+        val onResult: (username: String, password: String) -> Unit,
+        val onCancel: () -> Unit,
+    ) : PagePromptRequest {
+        override fun dismiss() = onCancel()
+    }
+}
+
+/**
+ * Window-level services a foreground tab needs from its host. Attached only while the tab is on
+ * screen, so background tabs can never take over the display or block on a prompt nobody can see.
+ */
+interface EngineSessionUiHost {
+    /** Shows [view] over the whole window. Call [requestExit] to leave (back gesture, tab switch). */
+    fun onEnterFullscreen(view: View, requestExit: () -> Unit)
+
+    /** The fullscreen content is wider than it is tall ([landscape]) or the reverse. */
+    fun onFullscreenOrientationHint(landscape: Boolean) {}
+
+    fun onExitFullscreen()
+
+    fun onPagePrompt(request: PagePromptRequest)
+}
 
 /**
  * Dual-seam Browser Engine abstraction (`System WebView` in v1 -> `Mozilla GeckoView` in Phase 2).
@@ -451,6 +521,11 @@ interface BrowserEngine {
     /** Wipes ephemeral cookies, `localStorage`, IndexedDB, and HTTP cache for Private Aperture `◎`. */
     fun clearEphemeralData()
 
+    /** Deletes cookies and stored data for one site only. */
+    fun clearSiteData(domain: String, isPrivate: Boolean, onDone: () -> Unit = {}) {
+        onDone()
+    }
+
     /** Wipes in-memory HTTPS-First HTTP-only fallback exceptions across regular and private sessions. */
     fun clearHttpsFirstExceptions() {}
 
@@ -465,6 +540,13 @@ interface EngineSession {
     val telemetry: StateFlow<EngineTelemetryState>
         get() = kotlinx.coroutines.flow.MutableStateFlow(EngineTelemetryState())
     val events: SharedFlow<EngineSessionEvent>
+
+    /**
+     * Downloads for the tab's host, each delivered once. Unlike [events], these wait for a collector:
+     * a file link from another app can answer before the new tab is on screen.
+     */
+    val downloadRequests: Flow<EngineSessionEvent.DownloadRequested>
+        get() = events.filterIsInstance()
 
     fun loadUrl(url: String, headers: Map<String, String> = emptyMap())
     fun reload()
@@ -533,6 +615,27 @@ interface EngineSession {
     fun getHistoryForwardPreview(): Bitmap? = null
 
     fun getCookieHeader(url: String): String? = null
+
+    /** Attaches fullscreen and prompt services while this session is the visible tab. */
+    fun setUiHost(host: EngineSessionUiHost?) {}
+
+    /** Calls [onReady] on the main thread once the page is ready to draw its current content. */
+    fun whenReadyToDraw(onReady: () -> Unit) = onReady()
+
+    /**
+     * Enables real `window.open()` / `target="_blank"` windows. [handler] adopts the new session as
+     * a tab. While `null`, such links open in this session, as before.
+     */
+    fun setPopupWindowHandler(handler: ((popup: EngineSession) -> Unit)?) {}
+
+    /** Snapshot of the back/forward list, oldest first. The current page has `offset == 0`. */
+    fun getNavigationHistory(): List<NavigationHistoryItem> = emptyList()
+
+    fun goToHistoryOffset(offset: Int): Boolean = when {
+        offset < 0 -> goBack()
+        offset > 0 -> goForward()
+        else -> false
+    }
 
     fun setForegroundActive(active: Boolean) {}
     fun saveNavigationState(): Bundle? = null

@@ -3,9 +3,12 @@ package app.focal.feature.reader
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,29 +32,42 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -85,6 +101,7 @@ import app.focal.design.SwitzerBody
 import app.focal.design.consumeClicks
 import app.focal.design.focalSheetEntrance
 import app.focal.design.shaders.SmokedGlassBox
+import app.focal.engine.api.NavigationHistoryItem
 import app.focal.engine.api.OriginOverrides
 import app.focal.engine.api.PageTranslationPhase
 import app.focal.engine.api.PageTranslationStatus
@@ -92,6 +109,7 @@ import app.focal.engine.api.ReadableDocument
 import app.focal.engine.api.ReaderBlock
 import app.focal.engine.api.ReaderBlockKind
 import app.focal.engine.api.SiteThemeMode
+import kotlinx.coroutines.delay
 
 enum class PageMenuTab {
     MENU,
@@ -117,12 +135,20 @@ fun ReaderModeView(
     initialPreferences: ReaderPreferences = ReaderPreferences(),
     autoReaderEnabled: Boolean = false,
     canPersistForDomain: Boolean = true,
+    isPrivate: Boolean = false,
     onPreferencesChanged: (ReaderPreferences) -> Unit = {},
     onToggleAutoReader: (Boolean) -> Unit = {},
+    onCopyMarkdown: ((String) -> Unit)? = null,
     onCloseReader: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val typography = FocalTheme.typography
+    val context = LocalContext.current
+    val speechScope = rememberCoroutineScope()
+    val speech = remember(document, isPrivate) {
+        ReaderSpeechController(context, speechScope, document, isPrivate)
+    }
+    DisposableEffect(speech) { onDispose { speech.release() } }
     var selectedTheme by remember(siteDomain, initialPreferences.theme.id) {
         mutableStateOf(initialPreferences.theme)
     }
@@ -162,6 +188,8 @@ fun ReaderModeView(
         modifier = modifier
             .fillMaxSize()
             .background(selectedTheme.background)
+            // Taps between controls must not reach the page behind Reader.
+            .consumeClicks()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
             .navigationBarsPadding(),
     ) {
@@ -219,6 +247,12 @@ fun ReaderModeView(
                             )
                         }
                     }
+
+                    onCopyMarkdown?.let { onCopy ->
+                        ReaderCopyButton(theme = selectedTheme) { onCopy(ReaderMarkdown.format(document)) }
+                    }
+
+                    ReaderListenPill(speech = speech, theme = selectedTheme)
 
                     Row(
                         modifier = Modifier
@@ -303,7 +337,7 @@ fun ReaderModeView(
                         },
                     )
                     ReaderControlChip(
-                        label = String.format("%.2f×", lineHeightRatio),
+                        label = String.format("%.1f×", lineHeightRatio),
                         theme = selectedTheme,
                         onClick = {
                             val nextRatio = when {
@@ -329,8 +363,28 @@ fun ReaderModeView(
         val lineHeightSp = (fontSizeSp * lineHeightRatio).sp
         val blocks = document.effectiveBlocks
 
+        val listState = rememberLazyListState()
+        val spokenBlock = speech.currentBlock
+        val firstBlockItem = if (document.byline.isNullOrBlank()) 1 else 2
+        LaunchedEffect(spokenBlock) {
+            val target = when {
+                spokenBlock >= 0 -> spokenBlock + firstBlockItem
+                spokenBlock == ReaderSpeechChunk.TITLE_BLOCK -> 0
+                else -> return@LaunchedEffect
+            }
+            // Leave the page still while the spoken block is already fully visible.
+            val layout = listState.layoutInfo
+            val isVisible = layout.visibleItemsInfo.any { item ->
+                item.index == target &&
+                    item.offset >= 0 &&
+                    item.offset + item.size <= layout.viewportEndOffset
+            }
+            if (!isVisible) listState.animateScrollToItem(target)
+        }
+
         // Article Body (virtualized LazyColumn with distinct semantic typography)
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
@@ -378,18 +432,98 @@ fun ReaderModeView(
             ) { index, block ->
                 val prevKind = blocks.getOrNull(index - 1)?.kind
                 val nextKind = blocks.getOrNull(index + 1)?.kind
-                ReaderBlockItem(
-                    block = block,
-                    index = index,
-                    previousKind = prevKind,
-                    nextKind = nextKind,
-                    bodyFontFamily = bodyFontFamily,
-                    fontSizeSp = fontSizeSp,
-                    lineHeightSp = lineHeightSp,
-                    theme = selectedTheme,
-                )
+                val isSpoken = index == spokenBlock
+                Box(
+                    modifier = if (isSpoken) {
+                        Modifier
+                            .drawBehind {
+                                // Drawn outside the text column so the text itself never moves.
+                                val outset = 10.dp.toPx()
+                                drawRoundRect(
+                                    color = selectedTheme.primaryInk.copy(alpha = 0.07f),
+                                    topLeft = Offset(-outset, 0f),
+                                    size = Size(size.width + outset * 2f, size.height),
+                                    cornerRadius = CornerRadius(12.dp.toPx()),
+                                )
+                            }
+                            .testTag("reader_spoken_block")
+                    } else {
+                        Modifier
+                    },
+                ) {
+                    ReaderBlockItem(
+                        block = block,
+                        index = index,
+                        previousKind = prevKind,
+                        nextKind = nextKind,
+                        bodyFontFamily = bodyFontFamily,
+                        fontSizeSp = fontSizeSp,
+                        lineHeightSp = lineHeightSp,
+                        theme = selectedTheme,
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ReaderCopyButton(theme: ReaderPaperThemeColors, onCopy: () -> Unit) {
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_600L)
+            copied = false
+        }
+    }
+    Icon(
+        imageVector = if (copied) FocalGlyphs.Check else FocalGlyphs.Copy,
+        contentDescription = if (copied) "Copied" else "Copy article as Markdown",
+        tint = theme.primaryInk,
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(theme.primaryInk.copy(alpha = 0.08f))
+            .clickable(role = Role.Button) {
+                onCopy()
+                copied = true
+            }
+            .padding(7.dp)
+            .size(13.dp)
+            .testTag("reader_copy_markdown"),
+    )
+}
+
+@Composable
+private fun ReaderListenPill(speech: ReaderSpeechController, theme: ReaderPaperThemeColors) {
+    val isActive = speech.state == ReaderSpeechState.SPEAKING || speech.state == ReaderSpeechState.STARTING
+    val ink = if (isActive) theme.background else theme.primaryInk
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (isActive) theme.primaryInk else theme.primaryInk.copy(alpha = 0.08f))
+            .clickable(role = Role.Button, onClick = speech::toggle)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("reader_listen_pill"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = if (isActive) FocalGlyphs.Pause else FocalGlyphs.Play,
+            contentDescription = null,
+            tint = ink,
+            modifier = Modifier.size(12.dp),
+        )
+        Text(
+            text = when (speech.state) {
+                ReaderSpeechState.IDLE -> "Listen"
+                ReaderSpeechState.STARTING, ReaderSpeechState.SPEAKING -> "Pause"
+                ReaderSpeechState.PAUSED -> "Resume"
+                ReaderSpeechState.UNAVAILABLE -> "No voice"
+            },
+            style = FocalTheme.typography.controlPillLabel,
+            color = ink,
+            maxLines = 1,
+        )
     }
 }
 
@@ -594,6 +728,12 @@ fun PageMenuAndSiteOverridesSheet(
     appTheme: AppChromeTheme = AppChromeTheme.DARK,
     translationStatus: PageTranslationStatus = PageTranslationStatus(),
     isCurrentPageBookmarked: Boolean = false,
+    isLoading: Boolean = false,
+    onStopLoading: () -> Unit = {},
+    historyProvider: () -> List<NavigationHistoryItem> = { emptyList() },
+    onGoToHistoryOffset: (Int) -> Unit = {},
+    onAddToHomeScreen: (() -> Unit)? = null,
+    onClearSiteData: (() -> Unit)? = null,
     initialTab: PageMenuTab = PageMenuTab.MENU,
     currentTab: PageMenuTab? = null,
     onTabChange: ((PageMenuTab) -> Unit)? = null,
@@ -707,17 +847,25 @@ fun PageMenuAndSiteOverridesSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        HeaderIconButton(
+                        HistoryIconButton(
                             icon = FocalGlyphs.ArrowLeft,
                             contentDescription = "Back",
                             enabled = canGoBack,
                             onClick = onGoBack,
+                            historyProvider = {
+                                historyProvider().filter { it.offset < 0 }.sortedByDescending { it.offset }
+                            },
+                            onSelectOffset = onGoToHistoryOffset,
                         )
-                        HeaderIconButton(
+                        HistoryIconButton(
                             icon = FocalGlyphs.ArrowRight,
                             contentDescription = "Forward",
                             enabled = canGoForward,
                             onClick = onGoForward,
+                            historyProvider = {
+                                historyProvider().filter { it.offset > 0 }.sortedBy { it.offset }
+                            },
+                            onSelectOffset = onGoToHistoryOffset,
                         )
                     }
 
@@ -749,10 +897,10 @@ fun PageMenuAndSiteOverridesSheet(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         HeaderIconButton(
-                            icon = FocalGlyphs.Reload,
-                            contentDescription = "Reload",
+                            icon = if (isLoading) FocalGlyphs.Close else FocalGlyphs.Reload,
+                            contentDescription = if (isLoading) "Stop loading" else "Reload",
                             enabled = hasActivePage,
-                            onClick = onReload,
+                            onClick = if (isLoading) onStopLoading else onReload,
                         )
                     }
                 }
@@ -962,6 +1110,17 @@ fun PageMenuAndSiteOverridesSheet(
                                     showChevron = true,
                                     onClick = onFindInPage,
                                 )
+                                if (onAddToHomeScreen != null) {
+                                    FocalHairlineDivider()
+                                    FocalMenuRow(
+                                        title = "Add to Home Screen",
+                                        icon = FocalGlyphs.Smartphone,
+                                        enabled = hasActivePage,
+                                        showChevron = true,
+                                        onClick = onAddToHomeScreen,
+                                        modifier = Modifier.testTag("page_menu_add_to_home_row"),
+                                    )
+                                }
                                 FocalHairlineDivider()
                                 FocalMenuRow(
                                     title = "Hide Elements",
@@ -1277,6 +1436,10 @@ fun PageMenuAndSiteOverridesSheet(
                                 }
                             }
 
+                            if (onClearSiteData != null && domain.isNotBlank()) {
+                                ClearSiteDataCard(domain = domain, onClearSiteData = onClearSiteData)
+                            }
+
                             // Global App Chrome Theme Card (Tab Switcher, Bookmarks & Menus — defaults to Dark)
                             FocalGroupedCard {
                                 Column(
@@ -1368,19 +1531,130 @@ fun PageMenuAndSiteOverridesSheet(
     }
 }
 
+/** Two taps are needed, because signing out of a site cannot be undone. */
+@Composable
+private fun ClearSiteDataCard(domain: String, onClearSiteData: () -> Unit) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+    var isArmed by remember(domain) { mutableStateOf(false) }
+    LaunchedEffect(isArmed) {
+        if (isArmed) {
+            delay(4_000L)
+            isArmed = false
+        }
+    }
+    FocalGroupedCard {
+        FocalMenuRow(
+            title = "Clear Site Data",
+            subtitle = if (isArmed) "This signs you out of $domain" else "Cookies and storage for this site",
+            icon = FocalGlyphs.Trash,
+            onClick = {
+                if (isArmed) {
+                    isArmed = false
+                    onClearSiteData()
+                } else {
+                    isArmed = true
+                }
+            },
+            modifier = Modifier.testTag("site_settings_clear_data_row"),
+            trailingContent = {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (isArmed) colors.surfacePillActive else colors.inkPrimary.copy(alpha = 0.08f))
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = if (isArmed) "Confirm" else "Clear",
+                        style = typography.controlPillLabel,
+                        color = if (isArmed) colors.inkOnPillActive else colors.inkPrimary,
+                    )
+                }
+            },
+        )
+    }
+}
+
+/** Back or Forward button. A long press lists the pages in that direction, nearest first. */
+@Composable
+private fun HistoryIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    historyProvider: () -> List<NavigationHistoryItem>,
+    onSelectOffset: (Int) -> Unit,
+) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+    val haptics = LocalHapticFeedback.current
+    var entries by remember { mutableStateOf<List<NavigationHistoryItem>>(emptyList()) }
+    Box {
+        HeaderIconButton(
+            icon = icon,
+            contentDescription = contentDescription,
+            enabled = enabled,
+            onClick = onClick,
+            onLongClickLabel = "$contentDescription history",
+            onLongClick = {
+                entries = historyProvider().take(MAX_HISTORY_MENU_ITEMS)
+                if (entries.isNotEmpty()) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            },
+        )
+        DropdownMenu(
+            expanded = entries.isNotEmpty(),
+            onDismissRequest = { entries = emptyList() },
+            containerColor = colors.effectiveSheetGlass.copy(alpha = 1f),
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(0.75.dp, colors.borderSpecular),
+            shadowElevation = 12.dp,
+            modifier = Modifier.widthIn(max = 300.dp).testTag("page_menu_history_list"),
+        ) {
+            entries.forEach { item ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = item.title.ifBlank { item.url },
+                            style = typography.controlPillLabel,
+                            color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    onClick = {
+                        entries = emptyList()
+                        onSelectOffset(item.offset)
+                    },
+                )
+            }
+        }
+    }
+}
+
+private const val MAX_HISTORY_MENU_ITEMS = 12
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HeaderIconButton(
     icon: ImageVector,
     contentDescription: String,
     enabled: Boolean,
     onClick: () -> Unit,
+    onLongClickLabel: String? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = FocalTheme.colors
     Box(
         modifier = Modifier
             .size(44.dp)
             .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .combinedClickable(
+                enabled = enabled,
+                role = Role.Button,
+                onLongClickLabel = onLongClickLabel,
+                onLongClick = onLongClick,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

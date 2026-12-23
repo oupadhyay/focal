@@ -137,6 +137,7 @@ class FocalSettingsStoreTest {
         val store = FocalSettingsStore(prefs)
 
         assertEquals(FocalBrowserSettings(), store.read())
+        assertFalse("Suggestions must stay opt-in", store.read().searchSuggestionsEnabled)
 
         val updated = FocalBrowserSettings(
             searchEngine = SearchEnginePreset.KAGI,
@@ -152,6 +153,9 @@ class FocalSettingsStoreTest {
             autoUpdateFilterListsEnabled = false,
             httpsFirstEnabled = false,
             tabSwitcherViewMode = TabSwitcherViewMode.GRID,
+            searchSuggestionsEnabled = true,
+            hideAiSearchAnswers = true,
+            quickWindowForExternalLinks = true,
         )
         store.write(updated)
         val restored = store.read()
@@ -163,6 +167,18 @@ class FocalSettingsStoreTest {
 
         store.write(restored.copy(tabSwitcherViewMode = TabSwitcherViewMode.LIST))
         assertEquals(TabSwitcherViewMode.LIST, store.read().tabSwitcherViewMode)
+    }
+
+    @Test
+    fun hideAiSearchAnswers_usesTheEnginesOwnAddressAndLeavesOthersUnchanged() {
+        fun url(engine: SearchEnginePreset) =
+            FocalBrowserSettings(searchEngine = engine, hideAiSearchAnswers = true).buildSearchUrl("a b")
+
+        assertEquals("https://noai.duckduckgo.com/?q=a+b", url(SearchEnginePreset.DUCKDUCKGO))
+        assertEquals("https://www.google.com/search?udm=14&q=a+b", url(SearchEnginePreset.GOOGLE))
+        assertEquals("https://noai.search.brave.com/search?q=a+b", url(SearchEnginePreset.BRAVE))
+        assertEquals("https://kagi.com/search?q=a+b", url(SearchEnginePreset.KAGI))
+        assertEquals("https://www.google.com/search?udm=50&q=a+b", url(SearchEnginePreset.GOOGLE_AI))
     }
 
     @Test

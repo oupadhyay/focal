@@ -6,12 +6,16 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
+import android.webkit.CookieManager
+import android.webkit.WebStorage
 import androidx.webkit.ProfileStore
+import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewFeature
 import app.focal.adblock.AdblockController
 import app.focal.engine.api.BrowserEngine
 import app.focal.engine.api.EngineSession
+import app.focal.engine.api.OriginKeyNormalizer
 import app.focal.engine.api.OriginOverrideLookup
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -90,6 +94,7 @@ class WebViewBrowserEngine(
             cosmeticCssCache = sharedCosmeticCssCache,
             httpOnlyHostCache = if (isPrivate) privateHttpOnlyHostCache else regularHttpOnlyHostCache,
             originOverrideLookup = if (isPrivate) privateOriginOverrideLookup else regularOriginOverrideLookup,
+            popupSessionFactory = { createSession(isPrivate, spaceId) as WebViewSession },
         )
 
         activeSessions[session.sessionId] = session
@@ -192,6 +197,36 @@ class WebViewBrowserEngine(
         onClearEphemeralData()
         runOnMainSyncOrPost {
             wipeEphemeralProfilesOnMain()
+        }
+    }
+
+    @SuppressLint("RequiresFeature")
+    override fun clearSiteData(domain: String, isPrivate: Boolean, onDone: () -> Unit) {
+        val host = OriginKeyNormalizer.normalize(domain)
+        if (host.isEmpty()) {
+            onDone()
+            return
+        }
+        runOnMainSyncOrPost {
+            val privateProfile = if (isPrivate && warmPool.isFeatureSupportedCached(WebViewFeature.MULTI_PROFILE)) {
+                runCatching { ProfileStore.getInstance().getProfile(WebViewSession.EPHEMERAL_PROFILE_NAME) }.getOrNull()
+            } else {
+                null
+            }
+            if (isPrivate && privateProfile == null) {
+                // Without profile support private tabs store nothing, and the global storage
+                // belongs to regular tabs.
+                onDone()
+                return@runOnMainSyncOrPost
+            }
+            val storage = privateProfile?.webStorage ?: WebStorage.getInstance()
+            val cookies = privateProfile?.cookieManager ?: CookieManager.getInstance()
+            val deletedBySite = warmPool.isFeatureSupportedCached(WebViewFeature.DELETE_BROWSING_DATA) &&
+                runCatching { WebStorageCompat.deleteBrowsingDataForSite(storage, host, onDone) }.isSuccess
+            if (!deletedBySite) {
+                SiteDataCleaner.clearWithLegacyApis(host = host, storage = storage, cookies = cookies)
+                onDone()
+            }
         }
     }
 

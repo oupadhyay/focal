@@ -52,6 +52,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -256,11 +257,33 @@ fun SearchSheet(
         }
     }
 
-    val hasLiveSuggestions =
-        localSuggestionResult.suggestions.isNotEmpty() || localSuggestionResult.inlineAutocomplete != null
+    // Opt-in search engine suggestions (strictly disabled in Private Aperture ◎)
+    val webQuery = textFieldValue.text.takeIf { text ->
+        browserSettings.searchSuggestionsEnabled &&
+            !isPrivateAperture &&
+            activeSite == null &&
+            inlineAnswer == null &&
+            text != initialQuery &&
+            WebSearchSuggestions.isEligibleQuery(text)
+    }?.trim()
+    var webSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(webQuery, browserSettings.searchEngine) {
+        if (webQuery == null) {
+            webSuggestions = emptyList()
+        } else {
+            delay(WebSearchSuggestions.DEBOUNCE_MS)
+            webSuggestions = WebSearchSuggestions.fetch(browserSettings.searchEngine, webQuery)
+        }
+    }
+    val visibleWebSuggestions = if (webQuery == null) emptyList() else webSuggestions
+
+    val hasLiveSuggestions = localSuggestionResult.suggestions.isNotEmpty() ||
+        localSuggestionResult.inlineAutocomplete != null ||
+        visibleWebSuggestions.isNotEmpty()
     val lastNonEmptySuggestions = remember { SuggestionSnapshotHolder() }
     if (hasLiveSuggestions) {
         lastNonEmptySuggestions.value = localSuggestionResult
+        lastNonEmptySuggestions.webSuggestions = visibleWebSuggestions
     }
     val showQuickPins = displayedPins.isNotEmpty() &&
         !hasLiveSuggestions &&
@@ -564,6 +587,15 @@ fun SearchSheet(
                     }
                     LocalSuggestionsCard(
                         result = snapshot,
+                        webSuggestions = lastNonEmptySuggestions.webSuggestions,
+                        onSearch = { query ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onNavigateToUrl(browserSettings.buildSearchUrl(query), isPrivateAperture)
+                        },
+                        onFillQuery = { query ->
+                            val text = "$query "
+                            textFieldValue = TextFieldValue(text = text, selection = TextRange(text.length))
+                        },
                         allowNetworkFetch = !isPrivateAperture,
                         onOpenUrl = { targetUrl ->
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -984,6 +1016,7 @@ private const val PLAIN_SEARCH_SENTINEL = "__FOCAL_PLAIN_SEARCH_SENTINEL__"
 
 private class SuggestionSnapshotHolder(
     var value: LocalSuggestionResult = LocalSuggestionResult.Empty,
+    var webSuggestions: List<String> = emptyList(),
 )
 
 @Composable
@@ -992,13 +1025,28 @@ private fun LocalSuggestionsCard(
     allowNetworkFetch: Boolean,
     onOpenUrl: (String) -> Unit,
     onSwitchToTab: (String) -> Unit,
+    webSuggestions: List<String> = emptyList(),
+    onSearch: (String) -> Unit = {},
+    onFillQuery: (String) -> Unit = {},
 ) {
     val autocomplete = result.inlineAutocomplete
-    val maxSuggestionRows = if (autocomplete != null) 3 else 4
+    // Local matches give up rows when web suggestions are on, so the card stays above the keyboard.
+    val maxSuggestionRows = when {
+        webSuggestions.isNotEmpty() -> 2
+        autocomplete != null -> 3
+        else -> 4
+    }
     val visibleSuggestions = result.suggestions.take(maxSuggestionRows)
-    if (autocomplete == null && visibleSuggestions.isEmpty()) return
+    if (autocomplete == null && visibleSuggestions.isEmpty() && webSuggestions.isEmpty()) return
 
     FocalGroupedCard {
+        webSuggestions.asReversed().forEachIndexed { index, query ->
+            if (index > 0) FocalHairlineDivider(insetStart = 49.dp)
+            WebSuggestionRow(query = query, onSearch = onSearch, onFillQuery = onFillQuery)
+        }
+        if (webSuggestions.isNotEmpty() && (autocomplete != null || visibleSuggestions.isNotEmpty())) {
+            FocalHairlineDivider(insetStart = 49.dp)
+        }
         if (autocomplete != null) {
             InlineAutocompleteRow(
                 autocomplete = autocomplete,
@@ -1024,6 +1072,56 @@ private fun LocalSuggestionsCard(
                         is LocalSearchSuggestion.HistoryMatch -> onOpenUrl(suggestion.url)
                     }
                 },
+            )
+        }
+    }
+}
+
+@Composable
+private fun WebSuggestionRow(
+    query: String,
+    onSearch: (String) -> Unit,
+    onFillQuery: (String) -> Unit,
+) {
+    val colors = FocalTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clickable { onSearch(query) }
+            .testTag("web_suggestion_row")
+            .padding(start = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
+        Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = FocalGlyphs.Search,
+                contentDescription = null,
+                tint = colors.inkSecondary,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+        Text(
+            text = query,
+            style = FocalTheme.typography.urlDomainPill,
+            color = colors.inkPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .clickable { onFillQuery(query) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = FocalGlyphs.ArrowUp,
+                contentDescription = "Edit $query",
+                tint = colors.inkSecondary,
+                modifier = Modifier.size(15.dp).graphicsLayer { rotationZ = -45f },
             )
         }
     }

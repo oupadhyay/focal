@@ -357,7 +357,9 @@ object FocalDarkReaderEngine {
         javascriptEnabled: Boolean,
     ): Boolean = siteThemeMode == SiteThemeMode.DARK && !javascriptEnabled
 
-    private const val ENGINE_BOOTSTRAP_JS: String = """
+    // Not a `const val`: the compiler would copy this 42 KB script into every builder that uses it.
+    private val ENGINE_BOOTSTRAP_JS: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        """
         if (!window.__focalDarkReader) {
           (function() {
             const BASE_STYLE_ID = '$BASE_STYLE_ID';
@@ -1434,4 +1436,5 @@ object FocalDarkReaderEngine {
           })();
         }
     """
+    }
 }

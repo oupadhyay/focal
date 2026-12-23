@@ -330,6 +330,17 @@ internal fun FocalOverlaySheetRouter(
                         val immutableSearchHistory = remember(searchHistory) {
                             searchHistory.toImmutableList()
                         }
+                        // The current tab is already on screen, so "Switch" must never offer it.
+                        val switchableTabs = remember(
+                            isPrivateAperture,
+                            privateTabs,
+                            immutableAllActiveTabs,
+                            selectedTabId,
+                        ) {
+                            (if (isPrivateAperture) privateTabs else immutableAllActiveTabs)
+                                .filterNot { it.id == selectedTabId }
+                                .toImmutableList()
+                        }
                         SearchSheet(
                             initialQuery = prefillQuery,
                             isPrivateAperture = isPrivateAperture,
@@ -361,7 +372,7 @@ internal fun FocalOverlaySheetRouter(
                             selectInitialQuery = !hasInstantTypedQuery,
                             allowAutoFocus = allowSearchAutoFocus,
                             isNewTabMode = latchedIsNewTabMode,
-                            openTabs = if (isPrivateAperture) privateTabs else immutableAllActiveTabs,
+                            openTabs = switchableTabs,
                             bookmarks = immutableAllBookmarks,
                             historyEntries = immutableSearchHistory,
                             spaces = immutableSpaces,
@@ -520,10 +531,11 @@ internal fun FocalOverlaySheetRouter(
                             onToggleSpaceAutoTidy = { spaceId, enabled ->
                                 sessionVm.setSpaceAutoTidyEnabled(spaceId, enabled)
                             },
+                            searchableTabs = switcherAllTabs.toImmutableList(),
                             onSelectTab = { tabId ->
                                 sessionVm.selectTab(
                                     tabId = tabId,
-                                    activeSpaceTabs = switcherActiveTabs,
+                                    activeSpaceTabs = switcherAllTabs,
                                     captureOutgoingPreview = false,
                                 )
                             },
@@ -634,6 +646,35 @@ internal fun FocalOverlaySheetRouter(
                             appTheme = appChromeTheme,
                             translationStatus = activeSessionState?.translationStatus ?: PageTranslationStatus(),
                             isCurrentPageBookmarked = existingBookmark != null,
+                            isLoading = activeSessionState?.isLoading == true,
+                            onStopLoading = { activeSession?.stopLoading() },
+                            historyProvider = { activeSession?.getNavigationHistory().orEmpty() },
+                            onGoToHistoryOffset = { offset ->
+                                activeSession?.goToHistoryOffset(offset)
+                                sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                            },
+                            onAddToHomeScreen = if (
+                                !isPrivateAperture &&
+                                !activeSessionIsPrivate &&
+                                cleanedCurrentUrl.isNotBlank() &&
+                                FocalHomeScreenShortcut.isSupported(context)
+                            ) {
+                                {
+                                    FocalHomeScreenShortcut.request(
+                                        context = context,
+                                        url = cleanedCurrentUrl,
+                                        title = activeSessionState?.title.orEmpty(),
+                                        favicon = activeSessionState?.favicon,
+                                    )
+                                    sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                                }
+                            } else {
+                                null
+                            },
+                            onClearSiteData = {
+                                sessionVm.clearActiveSiteData()
+                                sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                            },
                             currentTab = pageMenuTab,
                             onTabChange = onPageMenuTabChange,
                             onGoBack = {
@@ -918,6 +959,7 @@ internal fun FocalOverlaySheetRouter(
                                 }
                             },
                             onUpdateAppTheme = onUpdateAppTheme,
+                            onSetDefaultBrowser = rememberDefaultBrowserRequest(),
                             activeAppIcon = activeAppIcon,
                             onSelectAppIcon = { target ->
                                 if (FocalAppIconManager.applyVariant(context, target)) {
@@ -1022,6 +1064,7 @@ internal fun FocalOverlaySheetRouter(
                             initialPreferences = effectiveReaderPrefs,
                             autoReaderEnabled = effectiveOverrides.autoReaderMode,
                             canPersistForDomain = !activeSessionIsPrivate && currentOrigin.isNotBlank(),
+                            isPrivate = activeSessionIsPrivate,
                             onPreferencesChanged = { updatedPrefs ->
                                 onUpdateReaderPreferences(updatedPrefs)
                                 if (!activeSessionIsPrivate) {
@@ -1040,6 +1083,14 @@ internal fun FocalOverlaySheetRouter(
                                 onMutateSiteOverrides { cur ->
                                     cur.copy(autoReaderMode = enabled)
                                 }
+                            },
+                            onCopyMarkdown = { markdown ->
+                                copyTextToClipboard(
+                                    context = context,
+                                    label = "Article",
+                                    text = markdown,
+                                    isSensitive = activeSessionIsPrivate,
+                                )
                             },
                             onCloseReader = {
                                 if (readerPageUrl.isNotBlank()) {

@@ -1,6 +1,7 @@
 package app.focal.engine.webview
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.os.Build
@@ -9,14 +10,16 @@ import android.os.Looper
 import android.os.Process
 import android.webkit.WebSettings
 import android.webkit.WebView
-import androidx.webkit.OutcomeReceiverCompat
 import androidx.webkit.PrefetchException
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewOutcomeReceiver
 import androidx.webkit.WebViewStartUpConfig
+import androidx.webkit.WebViewStartUpResult
+import androidx.webkit.WebViewStartupException
 import app.focal.engine.api.SiteThemeMode
 import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
@@ -46,10 +49,10 @@ class WarmWebViewPool(
     private val prefetchCallbackExecutor = Executor { command -> command.run() }
 
     @androidx.annotation.OptIn(Profile.ExperimentalUrlPrefetch::class)
-    private val noopPrefetchReceiver: OutcomeReceiverCompat<Void?, PrefetchException> by lazy(
+    private val noopPrefetchReceiver: WebViewOutcomeReceiver<Void?, PrefetchException> by lazy(
         LazyThreadSafetyMode.NONE,
     ) {
-        object : OutcomeReceiverCompat<Void?, PrefetchException> {
+        object : WebViewOutcomeReceiver<Void?, PrefetchException> {
             override fun onResult(result: Void?) = Unit
             override fun onError(error: PrefetchException) = Unit
         }
@@ -82,7 +85,6 @@ class WarmWebViewPool(
      * short delay past Frame 1, keeping 0ms of synchronous Chromium initialization or CPU contention
      * off the main thread during initial `FocusEvent` and `SearchSheet` / IME launch.
      */
-    @androidx.annotation.OptIn(WebViewCompat.ExperimentalAsyncStartUp::class)
     fun scheduleBackgroundProviderWarmup(onWarmupComplete: (() -> Unit)? = null) {
         if (shutDown.get() || providerWarmed.get()) return
         if (!providerWarmupScheduled.compareAndSet(false, true)) return
@@ -121,10 +123,16 @@ class WarmWebViewPool(
                 val config = WebViewStartUpConfig.Builder(executor)
                     .setShouldRunUiThreadStartUpTasks(false)
                     .build()
-                WebViewCompat.startUpWebView(config) {
-                    // Background Chromium package & native binary warmup finished with zero UI-thread stall.
-                    finishWarmup(true)
-                }
+                WebViewCompat.startUpWebView(
+                    appContext,
+                    config,
+                    object : WebViewOutcomeReceiver<WebViewStartUpResult, WebViewStartupException> {
+                        // Background Chromium package & native binary warmup finished with zero UI-thread stall.
+                        override fun onResult(result: WebViewStartUpResult) = finishWarmup(true)
+
+                        override fun onError(error: WebViewStartupException) = finishWarmup(false)
+                    },
+                )
             } catch (_: Throwable) {
                 // Headless JVM / older WebView APKs fall back cleanly to on-demand WebView creation
                 finishWarmup(false)
@@ -151,6 +159,8 @@ class WarmWebViewPool(
                 val store = ProfileStore.getInstance()
                 val profile = store.getProfile(Profile.DEFAULT_PROFILE_NAME)
                     ?: store.getOrCreateProfile(Profile.DEFAULT_PROFILE_NAME)
+                // PrefetchCache replaces this call but needs a newer WebView than PROFILE_URL_PREFETCH.
+                @Suppress("DEPRECATION")
                 profile.prefetchUrlAsync(
                     trimmed,
                     null,
@@ -329,10 +339,7 @@ class WarmWebViewPool(
     }
 
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
-    @androidx.annotation.OptIn(
-        WebSettingsCompat.ExperimentalBackForwardCache::class,
-        WebSettingsCompat.ExperimentalSpeculativeLoading::class,
-    )
+    @androidx.annotation.OptIn(WebSettingsCompat.ExperimentalSpeculativeLoading::class)
     private fun createConfiguredWebView(
         wrapper: MutableContextWrapper,
         isPrivate: Boolean = false,
@@ -376,8 +383,9 @@ class WarmWebViewPool(
                     runCatching { WebSettingsCompat.setSafeBrowsingEnabled(this, false) }
                 }
 
-                // Disable Chromium BFCache so navigated-away documents do not pin frozen
-                // renderer heaps in memory across mobile sessions.
+                // BFCache starts disabled so pooled, background and private tabs never pin frozen
+                // renderer heaps. WebViewSession enables it for the visible regular tab only
+                // (see setBackForwardCacheActive).
                 if (isFeatureSupportedCached(WebViewFeature.BACK_FORWARD_CACHE)) {
                     runCatching { WebSettingsCompat.setBackForwardCacheEnabled(this, false) }
                 }
@@ -403,6 +411,43 @@ class WarmWebViewPool(
         }
     }
 
+    /** Pages the visible tab may keep frozen for instant back/forward. `0` on low-memory devices. */
+    internal val backForwardCachePageLimit: Int by lazy(LazyThreadSafetyMode.NONE) {
+        val activityManager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memory = ActivityManager.MemoryInfo()
+        val totalBytes = runCatching {
+            activityManager?.getMemoryInfo(memory)
+            memory.totalMem
+        }.getOrDefault(0L)
+        backForwardCachePageLimit(
+            isLowRamDevice = activityManager?.isLowRamDevice != false,
+            totalMemoryBytes = totalBytes,
+        )
+    }
+
+    /**
+     * Turns the back/forward cache on or off for one [WebView]. Turning it off also drops the
+     * pages it holds. Returns whether the cache is on afterwards.
+     */
+    @SuppressLint("RequiresFeature")
+    @androidx.annotation.OptIn(WebSettingsCompat.ExperimentalBackForwardCacheSettings::class)
+    internal fun setBackForwardCacheActive(settings: WebSettings, active: Boolean): Boolean {
+        if (!isFeatureSupportedCached(WebViewFeature.BACK_FORWARD_CACHE)) return false
+        val enable = active && backForwardCachePageLimit > 0
+        return runCatching {
+            if (WebSettingsCompat.getBackForwardCacheEnabled(settings) != enable) {
+                WebSettingsCompat.setBackForwardCacheEnabled(settings, enable)
+            }
+            if (enable && isFeatureSupportedCached(WebViewFeature.BACK_FORWARD_CACHE_SETTINGS)) {
+                WebSettingsCompat.getBackForwardCacheSettings(settings).apply {
+                    maxPagesInCache = backForwardCachePageLimit
+                    timeoutSeconds = BACK_FORWARD_CACHE_TIMEOUT_SECONDS
+                }
+            }
+            enable
+        }.getOrDefault(false)
+    }
+
     fun shutdown() {
         if (shutDown.compareAndSet(false, true)) {
             poolGeneration.incrementAndGet()
@@ -423,5 +468,13 @@ class WarmWebViewPool(
         private const val INITIAL_WARMUP_DELAY_MS = 250L
         private const val REPLENISH_WARMUP_DELAY_MS = 400L
         private const val MAX_ACTIVE_SESSIONS_FOR_STANDBY = 2
+        private const val BACK_FORWARD_CACHE_TIMEOUT_SECONDS = 180L
+        private const val BYTES_PER_GIB = 1024L * 1024L * 1024L
+
+        internal fun backForwardCachePageLimit(isLowRamDevice: Boolean, totalMemoryBytes: Long): Int = when {
+            isLowRamDevice || totalMemoryBytes < 3L * BYTES_PER_GIB -> 0
+            totalMemoryBytes < 7L * BYTES_PER_GIB -> 1
+            else -> 2
+        }
     }
 }

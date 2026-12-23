@@ -224,6 +224,46 @@ internal fun SearchEngineSubPage(
             }
         }
     }
+
+    SearchSuggestionsCard(settings = settings, onUpdateSettings = onUpdateSettings)
+}
+
+@Composable
+private fun SearchSuggestionsCard(
+    settings: FocalBrowserSettings,
+    onUpdateSettings: (FocalBrowserSettings) -> Unit,
+) {
+    val supported = settings.searchEngine != SearchEnginePreset.PERPLEXITY &&
+        settings.searchEngine != SearchEnginePreset.CUSTOM
+    FocalGroupedCard {
+        FocalToggleRow(
+            title = "Search Suggestions",
+            subtitle = if (supported) {
+                "Sends what you type to ${settings.searchEngine.displayName}. Never in private tabs."
+            } else {
+                "Not available for ${settings.searchEngine.displayName}"
+            },
+            icon = FocalGlyphs.Search,
+            checked = supported && settings.searchSuggestionsEnabled,
+            enabled = supported,
+            onCheckedChange = { onUpdateSettings(settings.copy(searchSuggestionsEnabled = it)) },
+            modifier = Modifier.testTag("settings_search_suggestions"),
+        )
+        val canHideAi = settings.searchEngine.noAiUrlTemplate != null
+        FocalToggleRow(
+            title = "Hide AI Answers",
+            subtitle = when {
+                !canHideAi -> "Not available for ${settings.searchEngine.displayName}"
+                settings.searchEngine == SearchEnginePreset.GOOGLE -> "Opens Google's Web results, which show links only"
+                else -> "Uses ${settings.searchEngine.displayName}'s page without AI answers"
+            },
+            icon = FocalGlyphs.Sparkles,
+            checked = canHideAi && settings.hideAiSearchAnswers,
+            enabled = canHideAi,
+            onCheckedChange = { onUpdateSettings(settings.copy(hideAiSearchAnswers = it)) },
+            modifier = Modifier.testTag("settings_hide_ai_answers"),
+        )
+    }
 }
 
 @Composable
@@ -496,6 +536,14 @@ internal fun AppearanceSubPage(
                     }
                 }
             }
+            FocalToggleRow(
+                title = "Quick Window",
+                subtitle = "Opens links from other apps without adding a tab",
+                icon = FocalGlyphs.Smartphone,
+                checked = settings.quickWindowForExternalLinks,
+                onCheckedChange = { onUpdateSettings(settings.copy(quickWindowForExternalLinks = it)) },
+                modifier = Modifier.testTag("settings_quick_window"),
+            )
         }
     }
 

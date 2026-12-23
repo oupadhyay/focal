@@ -357,6 +357,15 @@ $FOCAL_BLOB_DOWNLOAD_HOOK_JS
       }
     }, { once: true });
 
+    // A page restored from the back/forward cache keeps its DOM but does not run this script
+    // again, so its reader, language and draft state has to be reported once more.
+    window.addEventListener('pageshow', function(e) {
+      if (!e || !e.isTrusted || !e.persisted) return;
+      postBridge({ type: 'doc_start', url: location.href, frameId: FRAME_ID });
+      if (window.__focalFormDirty) postBridge({ type: 'form_dirty', dirty: true });
+      runDeferredScan();
+    });
+
     window.__focalFormDirty = false;
     function checkEditable(el) {
       if (!el) return false;
@@ -466,6 +475,18 @@ $FOCAL_BLOB_DOWNLOAD_HOOK_JS
 })();
 """
 }
+
+/** Size of the fullscreen video. An embedded player in a cross-origin frame counts as widescreen. */
+internal const val FOCAL_FULLSCREEN_SIZE_JS = """
+(function() {
+  const el = document.fullscreenElement || document.webkitFullscreenElement;
+  if (!el) return '';
+  if (el.tagName === 'IFRAME') return '16x9';
+  const video = el.tagName === 'VIDEO' ? el : el.querySelector('video');
+  if (video && video.videoWidth) return video.videoWidth + 'x' + video.videoHeight;
+  return el.querySelector('iframe') ? '16x9' : '';
+})();
+"""
 
 internal const val FOCAL_INDEX_PARAGRAPHS_JS = """
 (function() {
