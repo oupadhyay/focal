@@ -198,12 +198,23 @@ class WebViewBlobDownloadSupportTest {
         assertFalse(assembler.hasPendingTransfer(id))
     }
 
+    /** Cloudflare's bot check failed far more often when these were plain functions. */
+    @Test
+    fun `hook never replaces a browser function with a plain function`() {
+        val replaced = Regex("""(createObjectURL|revokeObjectURL|prototype\.click|window\.open) = (\w+)""")
+            .findAll(FOCAL_BLOB_DOWNLOAD_HOOK_JS)
+            .map { it.groupValues[2] }
+            .toList()
+        assertEquals(List(4) { "wrapNative" }, replaced)
+        assertTrue("location.hostname === 'challenges.cloudflare.com'" in buildDocumentStartBootstrapJs("token"))
+    }
+
     @Test
     fun `FOCAL_BLOB_DOWNLOAD_HOOK_JS hooks createObjectURL, revokeObjectURL, anchor click, and window open`() {
         assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("OrigURL.createObjectURL"))
         assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("OrigURL.revokeObjectURL"))
         assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("HTMLAnchorElement.prototype.click"))
-        assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("window.open = function"))
+        assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("window.open = wrapNative("))
         assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("readAsDataURL"))
         assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("handleExportBlob"))
         assertTrue(FOCAL_BLOB_DOWNLOAD_HOOK_JS.contains("function clearTrackedBlobs()"))

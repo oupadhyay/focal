@@ -386,6 +386,14 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
   const origWindowOpen = typeof window.open === 'function' ? window.open : null;
   const origAtob = typeof window.atob === 'function' ? window.atob : null;
 
+  // Pages that check for bots (Cloudflare) and some sites reject replaced browser functions. A Proxy
+  // keeps the original name, length and "[native code]" text.
+  function wrapNative(original, handler) {
+    return new Proxy(original, {
+      apply: function(target, self, args) { return handler(self, args); }
+    });
+  }
+
   const FRAME_ID = Math.random().toString(36).slice(2) + '_' + Date.now().toString(36);
   const BLOB_CHUNK_BYTES = 393216;
   const MAX_BLOB_BYTES = 67108864;
@@ -471,21 +479,23 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
 
   if (origCreateObjectURL && OrigURL) {
     try {
-      OrigURL.createObjectURL = function(obj) {
-        const url = origCreateObjectURL.apply(this, arguments);
+      OrigURL.createObjectURL = wrapNative(origCreateObjectURL, function(self, args) {
+        const obj = args[0];
+        const url = Reflect.apply(origCreateObjectURL, self, args);
         try {
           if (typeof url === 'string' && url.indexOf('blob:') === 0 && OrigBlob && obj instanceof OrigBlob) {
             trackBlob(url, obj);
           }
         } catch (_) {}
         return url;
-      };
+      });
     } catch (_) {}
   }
 
   if (origRevokeObjectURL && OrigURL) {
     try {
-      OrigURL.revokeObjectURL = function(url) {
+      OrigURL.revokeObjectURL = wrapNative(origRevokeObjectURL, function(self, args) {
+        const url = args[0];
         if (typeof url === 'string' && blobMap.has(url)) {
           const targetUrl = url;
           origSetTimeout(function() {
@@ -502,8 +512,8 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
           }, 5000);
           return;
         }
-        return origRevokeObjectURL.apply(this, arguments);
-      };
+        return Reflect.apply(origRevokeObjectURL, self, args);
+      });
     } catch (_) {}
   }
 
@@ -548,10 +558,10 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
 
   if (origAnchorClick) {
     try {
-      HTMLAnchorElement.prototype.click = function() {
-        try { prepareAnchorForDownload(this); } catch (_) {}
-        return origAnchorClick.apply(this, arguments);
-      };
+      HTMLAnchorElement.prototype.click = wrapNative(origAnchorClick, function(self, args) {
+        try { prepareAnchorForDownload(self); } catch (_) {}
+        return Reflect.apply(origAnchorClick, self, args);
+      });
     } catch (_) {}
   }
 
@@ -566,7 +576,8 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
 
   if (origWindowOpen && origAnchorClick) {
     try {
-      window.open = function(rawUrl) {
+      window.open = wrapNative(origWindowOpen, function(self, args) {
+        const rawUrl = args[0];
         try {
           if (typeof rawUrl === 'string' && (rawUrl.indexOf('blob:') === 0 || rawUrl.indexOf('data:application/pdf') === 0)) {
             const entry = rawUrl.indexOf('blob:') === 0 ? blobMap.get(rawUrl) : null;
@@ -590,8 +601,8 @@ internal const val FOCAL_BLOB_DOWNLOAD_HOOK_JS: String = """
             }
           }
         } catch (_) {}
-        return origWindowOpen.apply(this, arguments);
-      };
+        return Reflect.apply(origWindowOpen, self, args);
+      });
     } catch (_) {}
   }
 

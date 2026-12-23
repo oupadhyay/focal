@@ -259,6 +259,8 @@ internal fun buildDocumentStartBootstrapJs(sessionToken: String): String {
   if (!bridge) return;
   try { delete window.focalBridge; } catch (_) {}
   if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
+  // Cloudflare's bot check. It has nothing to download, and changed functions can fail the check.
+  if (location.hostname === 'challenges.cloudflare.com') return;
   const TOKEN = $quotedToken;
 
   function postBridge(payload) {

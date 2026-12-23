@@ -149,8 +149,6 @@ class WebViewSession internal constructor(
         // per-session secret token injected only via document-start script.
         val ALLOWED_BRIDGE_ORIGIN_RULES: Set<String> = setOf("*")
 
-        private const val DESKTOP_USER_AGENT =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
         private const val HISTORY_PREVIEW_MAX_WIDTH_PX = WebViewSnapshotHelper.HISTORY_PREVIEW_MAX_WIDTH_PX
         private const val HISTORY_SNAPSHOT_DEDUP_WINDOW_MS = 400L
         private const val COSMETIC_CSS_CACHE_MAX_ENTRIES = 128
@@ -2563,7 +2561,7 @@ class WebViewSession internal constructor(
     )
 
     private fun resolveDesiredUserAgent(desktopSite: Boolean): String =
-        if (desktopSite) DESKTOP_USER_AGENT else defaultMobileUserAgent
+        if (desktopSite) BrowserIdentity.desktopUserAgent(defaultMobileUserAgent) else defaultMobileUserAgent
 
     private fun resolveOverridesForUrl(url: String?): OriginOverrides? {
         val origin = OriginKeyNormalizer.normalizeFromUrl(url)
@@ -2779,7 +2777,7 @@ class WebViewSession internal constructor(
         var uaChanged = false
         if (settings.userAgentString != desiredUa) {
             uaChanged = true
-            settings.userAgentString = desiredUa
+            BrowserIdentity.apply(settings, desiredUa, overrides.desktopSite, pool::isFeatureSupportedCached)
         }
         if (pool.isFeatureSupportedCached(WebViewFeature.ALGORITHMIC_DARKENING)) {
             runCatching {

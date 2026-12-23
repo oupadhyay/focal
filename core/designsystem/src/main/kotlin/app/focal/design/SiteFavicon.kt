@@ -95,7 +95,7 @@ object FaviconCache {
     private const val READ_TIMEOUT_MS = 3_500
     private const val MAX_REDIRECT_HOPS = 4
     private const val FAVICON_USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36"
 
     private data class CachedIcon(
         val bitmap: Bitmap,

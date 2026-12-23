@@ -367,6 +367,12 @@ class WarmWebViewPool(
                 @Suppress("DEPRECATION")
                 allowUniversalAccessFromFileURLs = false
                 mediaPlaybackRequiresUserGesture = true
+                BrowserIdentity.apply(
+                    settings = this,
+                    userAgent = BrowserIdentity.mobileUserAgent(userAgentString.orEmpty()),
+                    desktop = false,
+                    isSupported = ::isFeatureSupportedCached,
+                )
                 useWideViewPort = true
                 loadWithOverviewMode = true
                 builtInZoomControls = true
