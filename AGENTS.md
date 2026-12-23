@@ -11,6 +11,7 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
   - `v0.3.1`: Adaptive Material You / Light / Dark native `RemoteViews` widgets (4×1 `FocalQuickLaunchWidget` + 4×2 `FocalPinnedSitesWidget`) and 6 pure-vector alternate app icons with upgrade-safe `.BrowserActivity` / `.MainActivity` `<activity-alias>` switching.
   - `v0.3.2`: Per-site Light/Dark theme applied at document start (`FocalDarkReaderEngine.buildDocumentStartScript`, no white flash on reload; `onPageCommitVisible` injection stays as the fallback) and widget layouts without empty space (single-pill 4×1, equal-width pinned tiles on 4×2).
   - `v0.3.3`: Fullscreen video, real `window.open()` tabs, HTTP sign-in and Smoked Glass page dialogs, back/forward page cache, tab search, opt-in search suggestions, Reader Listen and Markdown copy, Quick Window, Hide AI Answers, and downloads from links opened by other apps. List and test results: `docs/plans/2026-12-22-browser-essentials.md`.
+- **Prepared, not published:** `v0.4.0` on `feat/v0.4.0`: snoozed tabs, automatic picture-in-picture, settings search, page menu customization, private signing key (switch still off), and the fixes in `docs/plans/2026-12-23-v0.4.0-reliability-and-features.md`.
 
 ## Owner Product Preferences & Deferred Scope
 - **Visual identity:** Achromatic Optical Smoked Glass. Do **not** add site-color chrome tinting (per-site web theming is strictly `Auto / Light / Dark`).
@@ -44,12 +45,15 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
    - **Robolectric Room teardown race:** Always touch `db.openHelper.writableDatabase` *before* constructing `BrowserSessionViewModel`. In `@After` / `finally`, cancel `viewModelScope`, poll `Job.isCompleted` while pumping `ShadowLooper.idleMainLooper()`, then call `db.close()` — otherwise in-flight Room `TransactionExecutor` calls leak `UncaughtExceptionsBeforeTest` into subsequent Compose tests.
    - **Compose modal scrims:** Render backdrop dismiss scrims as a **sibling `Box`** behind `SmokedGlassBox` (never wrap `SmokedGlassBox` inside a `.clickable()` parent `Box`, whose `mergeDescendants = true` swallows non-clickable descendant `testTag`s).
    - **Pure-JVM `:core:designsystem` tests:** `:core:designsystem` runs pure JUnit without Robolectric; avoid eager top-level Android `Paint`/`Path`/`Color` static `<clinit>` fields on classes invoked by pure-JVM tests.
+   - **Values that change must not go into `compositionLocalOf`:** Provide a `State` and write it in a `SideEffect`, as `FocalTheme` does. Otherwise Compose can keep closed tabs and their WebViews in memory (`FocalThemeRetentionTest`).
 6. **Page Prompts, Downloads & Page Cache:**
    - Blocking page prompts (dialogs, HTTP sign-in) go through `EngineSessionUiHost` and `PagePromptQueue`, never through `EngineSession.events`. Every prompt must be answered exactly once, or the page freezes.
    - Hosts collect downloads from `EngineSession.downloadRequests`. `events` has no replay and drops anything sent before the host collects.
    - The back/forward page cache is on only for the visible regular tab. Never enable it for private tabs.
    - Search Suggestions stay opt-in and never run in private tabs. Private Reader Listen uses on-device voices only.
    - Keep `android:taskAffinity=""` on `.FocalIntentRouterActivity`. Without it, Back from a Quick Window returns to Focal instead of the calling app.
+   - Every `WebChromeClient` must return `DefaultVideoPoster.provide()`. WebView's own default can block all page loads in the app.
+   - Raise `NativeAdblockController.ENGINE_CACHE_VERSION` when built-in filter rules change. Never add a built-in hiding rule that is broader than EasyList: check it on real sites first.
 7. **Snoozed Tabs, Page Menu & Settings Search:**
    - A snoozed tab is a `tab_metadata` row with `isArchived = 1` and `snoozedUntilEpochMs` set (Room v8). Queries and deletes for tidied tabs must exclude it. Private tabs cannot be snoozed.
    - In the `pendingLaunchMode` effect, call `onLaunchModeConsumed()` after any suspending work. It restarts the effect and cancels what is still running.
