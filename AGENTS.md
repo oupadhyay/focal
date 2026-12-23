@@ -4,12 +4,13 @@ Operational invariants, owner product preferences, and CI/release guardrails for
 Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than relying on assumptions.
 
 ## Current Baseline (`main`)
-- **Latest published release:** `v0.3.2` (`gradle.properties` is the single source of truth for `focal.versionName`; `versionCode = 100 + git rev-list --count HEAD` in `app/build.gradle.kts`).
+- **Latest published release:** `v0.3.3` (`gradle.properties` is the single source of truth for `focal.versionName`; `versionCode = 100 + git rev-list --count HEAD` in `app/build.gradle.kts`).
 - **Key recent milestones already shipped:**
   - `v0.2.7`–`v0.2.9`: Minimal Android Custom Tabs (`FocalIntentRouterActivity` → `FocalCustomTabActivity`), HTTPS-First mode, RAM-scaled live WebView LRU (no tab reloads on switch), external intent burst dedup (`ORN-758`).
   - `v0.3.0`: Persistent `OriginOverrideRepository` + Room `v6 → v7` (`MIGRATION_6_7`), per-site `Auto / Light / Dark` web theme (`SiteThemeMode`), Reader Mode semantic blocks + display typography, Tab Switcher `Stack / Grid / List` views + animated Concept 2 header.
   - `v0.3.1`: Adaptive Material You / Light / Dark native `RemoteViews` widgets (4×1 `FocalQuickLaunchWidget` + 4×2 `FocalPinnedSitesWidget`) and 6 pure-vector alternate app icons with upgrade-safe `.BrowserActivity` / `.MainActivity` `<activity-alias>` switching.
   - `v0.3.2`: Per-site Light/Dark theme applied at document start (`FocalDarkReaderEngine.buildDocumentStartScript`, no white flash on reload; `onPageCommitVisible` injection stays as the fallback) and widget layouts without empty space (single-pill 4×1, equal-width pinned tiles on 4×2).
+  - `v0.3.3`: Fullscreen video, real `window.open()` tabs, HTTP sign-in and Smoked Glass page dialogs, back/forward page cache, tab search, opt-in search suggestions, Reader Listen and Markdown copy, Quick Window, Hide AI Answers, and downloads from links opened by other apps. List and test results: `docs/plans/2026-12-22-browser-essentials.md`.
 
 ## Owner Product Preferences & Deferred Scope
 - **Visual identity:** Achromatic Optical Smoked Glass. Do **not** add site-color chrome tinting (per-site web theming is strictly `Auto / Light / Dark`).
@@ -43,6 +44,12 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
    - **Robolectric Room teardown race:** Always touch `db.openHelper.writableDatabase` *before* constructing `BrowserSessionViewModel`. In `@After` / `finally`, cancel `viewModelScope`, poll `Job.isCompleted` while pumping `ShadowLooper.idleMainLooper()`, then call `db.close()` — otherwise in-flight Room `TransactionExecutor` calls leak `UncaughtExceptionsBeforeTest` into subsequent Compose tests.
    - **Compose modal scrims:** Render backdrop dismiss scrims as a **sibling `Box`** behind `SmokedGlassBox` (never wrap `SmokedGlassBox` inside a `.clickable()` parent `Box`, whose `mergeDescendants = true` swallows non-clickable descendant `testTag`s).
    - **Pure-JVM `:core:designsystem` tests:** `:core:designsystem` runs pure JUnit without Robolectric; avoid eager top-level Android `Paint`/`Path`/`Color` static `<clinit>` fields on classes invoked by pure-JVM tests.
+6. **Page Prompts, Downloads & Page Cache:**
+   - Blocking page prompts (dialogs, HTTP sign-in) go through `EngineSessionUiHost` and `PagePromptQueue`, never through `EngineSession.events`. Every prompt must be answered exactly once, or the page freezes.
+   - Hosts collect downloads from `EngineSession.downloadRequests`. `events` has no replay and drops anything sent before the host collects.
+   - The back/forward page cache is on only for the visible regular tab. Never enable it for private tabs.
+   - Search Suggestions stay opt-in and never run in private tabs. Private Reader Listen uses on-device voices only.
+   - Keep `android:taskAffinity=""` on `.FocalIntentRouterActivity`. Without it, Back from a Quick Window returns to Focal instead of the calling app.
 
 ## Local Verification, CI & Release Guardrails
 - **Canonical local verification gate** (zero compiler warnings tolerated; `:app:assembleRelease` requires Rust `cargo-ndk` + Android NDK and is built in CI):
