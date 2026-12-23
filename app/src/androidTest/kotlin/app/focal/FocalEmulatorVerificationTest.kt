@@ -1872,8 +1872,11 @@ class FocalEmulatorVerificationTest {
             waitUntil("decodeURI must be normal again after the page has loaded") {
                 eval(probe) == "\"false,A,function\""
             }
+            // Saved like Site Settings does it, because each page load reads the saved choice again
             instrumentation.runOnMainSync {
-                session.setSiteOverrides(OriginOverrides(origin = "wall-allowed.focal.test", blockAdsAndTrackers = false))
+                session.setSiteOverrides(
+                    app.originOverrideRepository.update("wall-allowed.focal.test") { it.copy(blockAdsAndTrackers = false) },
+                )
             }
             load("wall-allowed.focal.test", adWallPage)
             assertEquals("the loader runs when blocking is off", "\"true,A,function\"", eval(probe))
