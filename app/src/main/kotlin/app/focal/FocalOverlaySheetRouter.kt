@@ -1,6 +1,7 @@
 package app.focal
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -228,6 +229,7 @@ internal fun FocalOverlaySheetRouter(
                         ActiveOverlaySheet.Search -> "search"
                         ActiveOverlaySheet.Bookmarks -> "bookmarks"
                         ActiveOverlaySheet.TabSwitcher -> "tab_switcher"
+                        ActiveOverlaySheet.SnoozeTab -> "snooze_tab"
                         ActiveOverlaySheet.PageMenu -> "page_menu"
                         ActiveOverlaySheet.History -> "history"
                         ActiveOverlaySheet.Downloads -> "downloads"
@@ -501,6 +503,9 @@ internal fun FocalOverlaySheetRouter(
                             val retentionStart = System.currentTimeMillis() - TabMetadataEntity.ARCHIVE_RETENTION_MS
                             databaseProvider().tabMetadataDao().observeArchivedTabs(retentionStart)
                         }.collectAsStateWithLifecycle(initialValue = emptyList())
+                        val snoozedTabs by remember(databaseProvider) {
+                            databaseProvider().tabMetadataDao().observeSnoozedTabs()
+                        }.collectAsStateWithLifecycle(initialValue = emptyList())
                         val immutableArchivedTabs = remember(archivedTabs) {
                             archivedTabs.toImmutableList()
                         }
@@ -512,6 +517,8 @@ internal fun FocalOverlaySheetRouter(
                         TabSwitcherSheet(
                             activeTabs = switcherActiveTabs,
                             archivedTabs = immutableArchivedTabs,
+                            snoozedTabs = snoozedTabs.toImmutableList(),
+                            formatSnoozeTime = { epochMs -> SnoozeOptions.formatWakeTime(context, epochMs) },
                             selectedTabId = liveSelectedTabId,
                             spaces = immutableSpaces,
                             activeSpaceId = liveActiveSpaceId,
@@ -602,6 +609,26 @@ internal fun FocalOverlaySheetRouter(
                             onChangeViewMode = { nextMode ->
                                 onUpdateBrowserSettings(browserSettings.copy(tabSwitcherViewMode = nextMode))
                             },
+                        )
+                    }
+
+                    ActiveOverlaySheet.SnoozeTab -> {
+                        SnoozeTabSheet(
+                            pageTitle = activeSessionState?.title?.ifBlank { null } ?: activeSessionState?.domain ?: "this tab",
+                            onSnoozeUntil = { epochMs ->
+                                sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
+                                if (selectedTabId != null &&
+                                    sessionVm.snoozeTab(selectedTabId, immutableActiveTabs, epochMs)
+                                ) {
+                                    Toast.makeText(
+                                        context,
+                                        "Tab returns ${SnoozeOptions.formatWakeTime(context, epochMs)}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    SnoozedTabsWorker.requestNotificationPermission(activity)
+                                }
+                            },
+                            onDismiss = { sessionVm.setOverlaySheet(ActiveOverlaySheet.None) },
                         )
                     }
 
@@ -778,6 +805,14 @@ internal fun FocalOverlaySheetRouter(
                                 null
                             },
                             pairedDevicesCount = syncUiState.peerDevices.size,
+                            menuLayout = browserSettings.pageMenuLayout,
+                            onSnoozeTab = if (
+                                !isPrivateAperture && !activeSessionIsPrivate && cleanedCurrentUrl.isNotBlank()
+                            ) {
+                                { sessionVm.setOverlaySheet(ActiveOverlaySheet.SnoozeTab) }
+                            } else {
+                                null
+                            },
                             onOpenHistory = {
                                 sessionVm.setOverlaySheet(ActiveOverlaySheet.History)
                             },

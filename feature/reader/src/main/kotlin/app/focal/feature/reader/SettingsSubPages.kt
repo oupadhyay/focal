@@ -61,6 +61,7 @@ import app.focal.design.FocalTheme
 import app.focal.design.FocalToggleRow
 import app.focal.design.SearchEnginePreset
 import app.focal.design.SpaceAmbientPalette
+import app.focal.design.highlightWhenSearched
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -275,6 +276,7 @@ internal fun AppearanceSubPage(
     onUpdateAppTheme: (AppChromeTheme) -> Unit,
     onToggleSpaceAutoTidy: (spaceId: String, enabled: Boolean) -> Unit,
     onOpenSpacesManager: (() -> Unit)? = null,
+    onOpenPageMenuSettings: () -> Unit = {},
     activeAppIcon: FocalAppIconVariant = FocalAppIconVariant.OBSIDIAN,
     onSelectAppIcon: ((FocalAppIconVariant) -> Unit)? = null,
 ) {
@@ -285,6 +287,7 @@ internal fun AppearanceSubPage(
         FocalGroupedCard {
             Column(
                 modifier = Modifier
+                    .highlightWhenSearched("App Theme")
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -361,6 +364,7 @@ internal fun AppearanceSubPage(
 
             Column(
                 modifier = Modifier
+                    .highlightWhenSearched("Tab View")
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -463,6 +467,7 @@ internal fun AppearanceSubPage(
 
             Column(
                 modifier = Modifier
+                    .highlightWhenSearched("Open Links in Apps")
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -544,6 +549,28 @@ internal fun AppearanceSubPage(
                 onCheckedChange = { onUpdateSettings(settings.copy(quickWindowForExternalLinks = it)) },
                 modifier = Modifier.testTag("settings_quick_window"),
             )
+
+            FocalHairlineDivider()
+
+            FocalToggleRow(
+                title = "Automatic Picture-in-Picture",
+                subtitle = "Keeps a fullscreen video playing when you leave",
+                icon = FocalGlyphs.Pip,
+                checked = settings.autoPictureInPicture,
+                onCheckedChange = { onUpdateSettings(settings.copy(autoPictureInPicture = it)) },
+                modifier = Modifier.testTag("settings_auto_pip"),
+            )
+
+            FocalHairlineDivider()
+
+            FocalMenuRow(
+                title = "Page Menu",
+                subtitle = "Choose and reorder its actions",
+                icon = FocalGlyphs.List,
+                showChevron = true,
+                onClick = onOpenPageMenuSettings,
+                modifier = Modifier.testTag("settings_row_page_menu"),
+            )
         }
     }
 
@@ -567,6 +594,7 @@ internal fun AppearanceSubPage(
             FocalGroupedCard {
                 Column(
                     modifier = Modifier
+                        .highlightWhenSearched("Auto-Tidy by Category")
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1388,6 +1416,7 @@ internal fun AboutSubPage(
 
                 Row(
                     modifier = Modifier
+                        .highlightWhenSearched("Auto-Check for Updates")
                         .fillMaxWidth()
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -1444,7 +1473,9 @@ internal fun SettingsSectionGroup(
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .highlightWhenSearched(title)
+            .fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(

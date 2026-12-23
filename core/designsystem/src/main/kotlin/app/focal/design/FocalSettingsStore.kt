@@ -142,6 +142,9 @@ data class FocalBrowserSettings(
     val hideAiSearchAnswers: Boolean = false,
     /** Opens links from other apps in a separate window that adds no tab and no history entry. */
     val quickWindowForExternalLinks: Boolean = false,
+    /** Keeps a playing fullscreen video in a small window when the user leaves Focal. */
+    val autoPictureInPicture: Boolean = true,
+    val pageMenuLayout: PageMenuLayout = PageMenuLayout(),
 ) {
     /**
      * Resolves the effective `%s` search URL template, falling back cleanly to
@@ -252,6 +255,11 @@ class FocalSettingsStore internal constructor(
                 KEY_QUICK_WINDOW,
                 defaults.quickWindowForExternalLinks,
             ),
+            autoPictureInPicture = prefs.getBoolean(KEY_AUTO_PIP, defaults.autoPictureInPicture),
+            pageMenuLayout = PageMenuLayout.decode(
+                order = prefs.getString(KEY_PAGE_MENU_ORDER, null),
+                hidden = prefs.getString(KEY_PAGE_MENU_HIDDEN, null),
+            ),
         )
     }
 
@@ -273,6 +281,9 @@ class FocalSettingsStore internal constructor(
             .putBoolean(KEY_SEARCH_SUGGESTIONS, settings.searchSuggestionsEnabled)
             .putBoolean(KEY_HIDE_AI_ANSWERS, settings.hideAiSearchAnswers)
             .putBoolean(KEY_QUICK_WINDOW, settings.quickWindowForExternalLinks)
+            .putBoolean(KEY_AUTO_PIP, settings.autoPictureInPicture)
+            .putString(KEY_PAGE_MENU_ORDER, settings.pageMenuLayout.encodeOrder())
+            .putString(KEY_PAGE_MENU_HIDDEN, settings.pageMenuLayout.encodeHidden())
             .apply()
     }
 
@@ -294,5 +305,8 @@ class FocalSettingsStore internal constructor(
         private const val KEY_SEARCH_SUGGESTIONS = "search_suggestions_enabled"
         private const val KEY_HIDE_AI_ANSWERS = "hide_ai_search_answers"
         private const val KEY_QUICK_WINDOW = "quick_window_for_external_links"
+        private const val KEY_AUTO_PIP = "auto_picture_in_picture"
+        private const val KEY_PAGE_MENU_ORDER = "page_menu_order"
+        private const val KEY_PAGE_MENU_HIDDEN = "page_menu_hidden"
     }
 }

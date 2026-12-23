@@ -8,6 +8,9 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -58,6 +61,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -154,6 +158,111 @@ class TabSwitcherCloseUndoAndPreviewRegressionTest {
         ShadowLooper.idleMainLooper()
         Thread.sleep(60L)
         database.close()
+    }
+
+    @Test
+    fun snoozeTab_closesTheTabStoresItAndWakesItOnlyWhenDue() {
+        val dao = database.tabMetadataDao()
+        val tabs = runBlocking { dao.getAllActiveTabsOnce() }
+        val wakeAt = System.currentTimeMillis() + 3_600_000L
+
+        assertTrue(vm.snoozeTab("tab-222", tabs, wakeAt))
+        assertFalse("A closed tab cannot be snoozed twice", vm.snoozeTab("tab-222", tabs, wakeAt))
+        awaitDb { dao.nextSnoozeWakeTime() == wakeAt && dao.getAllActiveTabsOnce().none { it.id == "tab-222" } }
+
+        val snoozed = runBlocking { dao.observeSnoozedTabs().first().single() }
+        assertEquals("https://rsvp.222.place/", snoozed.url)
+        assertEquals("personal", snoozed.spaceId)
+        runBlocking {
+            assertEquals(2, dao.getAllActiveTabsOnce().size)
+            assertTrue("Snoozed tabs are not tidied tabs", dao.observeArchivedTabs(0L).first().isEmpty())
+            assertEquals(0, dao.deleteAllArchivedTabs())
+            assertEquals(0, dao.purgeExpiredArchives(Long.MAX_VALUE))
+
+            assertTrue(dao.wakeDueSnoozedTabs(wakeAt - 1L).isEmpty())
+            assertEquals(snoozed.id, dao.wakeDueSnoozedTabs(wakeAt).single().id)
+            assertTrue("A tab wakes once", dao.wakeDueSnoozedTabs(wakeAt).isEmpty())
+            assertNull(dao.nextSnoozeWakeTime())
+            assertTrue(dao.getAllActiveTabsOnce().any { it.id == snoozed.id && it.snoozedUntilEpochMs == null })
+        }
+    }
+
+    @Test
+    fun snoozeTab_refusesPrivateTabs() {
+        vm.enterPrivateApertureAndSyncTab(emptyList())
+        vm.openUrlInTab("https://example.com/", privateMode = true)
+        val privateId = checkNotNull(vm.selectedTabId.value)
+        assertFalse(vm.snoozeTab(privateId, emptyList(), System.currentTimeMillis() + 60_000L))
+        assertNull(runBlocking { database.tabMetadataDao().nextSnoozeWakeTime() })
+    }
+
+    private fun awaitDb(condition: suspend () -> Boolean) {
+        val deadlineNs = System.nanoTime() + 5_000_000_000L
+        while (!runBlocking { condition() }) {
+            assertTrue("Timed out waiting for the database", System.nanoTime() < deadlineNs)
+            ShadowLooper.idleMainLooper()
+            Thread.sleep(10L)
+        }
+    }
+
+    /** Clearing the launch request used to cancel the tab lookup, so the notification opened Search. */
+    @Test
+    fun rootCoordinator_snoozeNotificationOpensItsTab() {
+        var launchMode by mutableStateOf<String?>(FocalQuickLaunchWidget.LAUNCH_MODE_TAB_PREFIX + "tab-s")
+        val appContext = ApplicationProvider.getApplicationContext<Application>()
+        val adblock = NativeAdblockController(autoLoadNativeLibrary = false)
+        val filterMgr = AdblockFilterListManager(
+            context = appContext,
+            adblockController = adblock,
+            datCacheFile = File(tempFolder.root, "filters.dat"),
+        )
+        val summarizer = object : LocalSummarizer {
+            override fun detectActiveBackend() = LocalSummarizerBackend.LOCAL_SALIENT_EXTRACTOR
+            override suspend fun summarizeAndGround(
+                pageTitle: String,
+                paragraphs: List<IndexedParagraph>,
+                targetBullets: Int,
+            ) = GroundedPageSummary(pageTitle, persistentListOf(), LocalSummarizerBackend.LOCAL_SALIENT_EXTRACTOR, 0L)
+        }
+        val cloudStore = InMemoryCloudAiSettingsStore()
+        val cloudAssistant = CloudPageAssistant()
+        val cloudConn = CloudAiConnectionManager()
+
+        composeRule.setContent {
+            FocalRootCoordinator(
+                activity = composeRule.activity,
+                sessionVm = vm,
+                adblockControllerProvider = { adblock },
+                adblockFilterListManagerProvider = { filterMgr },
+                databaseProvider = { database },
+                localSummarizerProvider = { summarizer },
+                cloudAiStoreProvider = { cloudStore },
+                cloudPageAssistantProvider = { cloudAssistant },
+                cloudAiConnectionManagerProvider = { cloudConn },
+                syncManagerProvider = { syncManager },
+                getSyncManagerIfInitialized = { null },
+                hasPersistedSyncPrefs = { false },
+                onStartInteractiveServicesAfterFirstFrame = {},
+                onComposeFirstFrameRendered = {},
+                skipFirstFrameDeferral = true,
+                isAppInForeground = true,
+                isInPictureInPictureMode = false,
+                externalIntentUri = null,
+                onExternalUriConsumed = {},
+                pendingLaunchMode = launchMode,
+                onLaunchModeConsumed = { launchMode = null },
+                instantPendingInput = null,
+                onInstantPendingInputConsumed = {},
+                allowSearchAutoFocus = false,
+                onEnterSystemPip = {},
+                onRegisterHardwareKeyboardHandler = {},
+                onSyncKeyboardTextInputFocus = {},
+                onSyncStopSecurityState = { _, _ -> },
+            )
+        }
+
+        awaitDb { vm.selectedTabId.value == "tab-s" && launchMode == null }
+        assertEquals(ActiveOverlaySheet.None, vm.overlaySheet.value)
     }
 
     @Test

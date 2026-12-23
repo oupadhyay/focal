@@ -476,8 +476,8 @@ interface EngineSessionUiHost {
     /** Shows [view] over the whole window. Call [requestExit] to leave (back gesture, tab switch). */
     fun onEnterFullscreen(view: View, requestExit: () -> Unit)
 
-    /** The fullscreen content is wider than it is tall ([landscape]) or the reverse. */
-    fun onFullscreenOrientationHint(landscape: Boolean) {}
+    /** Size of the fullscreen video in its own pixels. Not called for fullscreen content without video. */
+    fun onFullscreenVideoSize(width: Int, height: Int) {}
 
     fun onExitFullscreen()
 

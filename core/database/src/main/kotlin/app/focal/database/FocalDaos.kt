@@ -151,6 +151,7 @@ interface TabMetadataDao {
         """
         SELECT * FROM tab_metadata
         WHERE isArchived = 1
+          AND snoozedUntilEpochMs IS NULL
           AND (archivedAtEpochMs IS NULL OR archivedAtEpochMs >= :sinceEpochMs)
         ORDER BY archivedAtEpochMs DESC
         """,
@@ -200,11 +201,29 @@ interface TabMetadataDao {
         UPDATE tab_metadata
         SET isArchived = 0,
             archivedAtEpochMs = NULL,
+            snoozedUntilEpochMs = NULL,
             lastActiveEpochMs = :nowEpochMs
         WHERE id = :tabId
         """,
     )
     suspend fun restoreArchivedTab(tabId: String, nowEpochMs: Long)
+
+    @Query("SELECT * FROM tab_metadata WHERE snoozedUntilEpochMs IS NOT NULL ORDER BY snoozedUntilEpochMs ASC")
+    fun observeSnoozedTabs(): Flow<List<TabMetadataEntity>>
+
+    @Query("SELECT MIN(snoozedUntilEpochMs) FROM tab_metadata")
+    suspend fun nextSnoozeWakeTime(): Long?
+
+    @Query("SELECT * FROM tab_metadata WHERE snoozedUntilEpochMs <= :nowEpochMs ORDER BY snoozedUntilEpochMs ASC")
+    suspend fun findDueSnoozedTabs(nowEpochMs: Long): List<TabMetadataEntity>
+
+    /** Reopens every tab whose snooze has ended. One transaction, so two callers never return the same tab. */
+    @Transaction
+    suspend fun wakeDueSnoozedTabs(nowEpochMs: Long): List<TabMetadataEntity> {
+        val due = findDueSnoozedTabs(nowEpochMs)
+        due.forEach { restoreArchivedTab(it.id, nowEpochMs) }
+        return due
+    }
 
     @Query(
         """
@@ -254,19 +273,20 @@ interface TabMetadataDao {
     )
     suspend fun reassignSpace(fromSpaceId: String, targetSpaceId: String)
 
-    @Query("SELECT id FROM tab_metadata WHERE isArchived = 1")
+    @Query("SELECT id FROM tab_metadata WHERE isArchived = 1 AND snoozedUntilEpochMs IS NULL")
     suspend fun getArchivedTabIdsOnce(): List<String>
 
     @Query("DELETE FROM tab_metadata WHERE id = :tabId AND isArchived = 1")
     suspend fun deleteArchivedTab(tabId: String): Int
 
-    @Query("DELETE FROM tab_metadata WHERE isArchived = 1")
+    @Query("DELETE FROM tab_metadata WHERE isArchived = 1 AND snoozedUntilEpochMs IS NULL")
     suspend fun deleteAllArchivedTabs(): Int
 
     @Query(
         """
         DELETE FROM tab_metadata
         WHERE isArchived = 1
+          AND snoozedUntilEpochMs IS NULL
           AND archivedAtEpochMs IS NOT NULL
           AND archivedAtEpochMs < :olderThanEpochMs
         """,

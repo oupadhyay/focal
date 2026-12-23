@@ -192,13 +192,13 @@ class FocalDatabaseSchemaTest {
     }
 
     @Test
-    fun allMigrations_exposesAllSixOrderedVersionStepsIncludingV6ToV7() {
+    fun allMigrations_coverEveryVersionStepInOrder() {
         assertEquals(6, FocalDatabase.MIGRATION_6_7.startVersion)
         assertEquals(7, FocalDatabase.MIGRATION_6_7.endVersion)
 
         val steps = FocalDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
         assertEquals(
-            listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7),
+            listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8),
             steps,
         )
     }

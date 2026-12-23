@@ -19,6 +19,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
 
 /**
  * Single-activity host for Focal.
@@ -37,6 +38,7 @@ class BrowserActivity : ComponentActivity() {
     private var pendingExternalUriValue: String? = null
     private var pendingLaunchModeValue: String? = null
     private var isInPipModeValue: Boolean = false
+    private var autoPipAspect: Rational? = null
     private var isAppInForegroundValue: Boolean = true
 
     @Volatile
@@ -128,7 +130,8 @@ class BrowserActivity : ComponentActivity() {
 
         val useInstantNativeLaunchShell = savedInstanceState == null &&
             initialLaunchUrl == null &&
-            pendingLaunchModeValue != FocalQuickLaunchWidget.LAUNCH_MODE_PRIVATE
+            pendingLaunchModeValue != FocalQuickLaunchWidget.LAUNCH_MODE_PRIVATE &&
+            pendingLaunchModeValue?.startsWith(FocalQuickLaunchWidget.LAUNCH_MODE_TAB_PREFIX) != true
 
         if (useInstantNativeLaunchShell) {
             val shell = FocalInstantLaunchShellView(
@@ -264,6 +267,7 @@ class BrowserActivity : ComponentActivity() {
                 runCatching { reportFullyDrawn() }
             },
             onEnterSystemPip = ::enterBrowserPipMode,
+            onSetAutoPip = ::setAutoPip,
             onRegisterHardwareKeyboardHandler = { handler ->
                 hardwareKeyboardHandler = handler
             },
@@ -387,19 +391,62 @@ class BrowserActivity : ComponentActivity() {
         newConfig: Configuration,
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        // Closing the small window stops the activity first. Expanding it keeps the activity started.
+        if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            sessionVm.pauseActiveMedia()
+        }
         isInPipModeValue = isInPictureInPictureMode
         composeHostBridge?.isInPipMode = isInPictureInPictureMode
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 12 and later start picture-in-picture themselves (setAutoEnterEnabled).
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && autoPipAspect != null) enterBrowserPipMode()
+    }
+
+    /**
+     * Turns automatic picture-in-picture on for a playing fullscreen video of this size, or off when
+     * either value is 0.
+     */
+    private fun setAutoPip(videoWidth: Int, videoHeight: Int) {
+        val aspect = pipAspectRatio(videoWidth, videoHeight)
+        if (aspect == autoPipAspect) return
+        autoPipAspect = aspect
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val params = PictureInPictureParams.Builder().setAutoEnterEnabled(aspect != null)
+        if (aspect != null) params.setAspectRatio(aspect)
+        try {
+            setPictureInPictureParams(params.build())
+        } catch (_: IllegalStateException) {
+            // This device or window does not support picture-in-picture
+        }
     }
 
     private fun enterBrowserPipMode() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val params = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(16, 9))
+                .setAspectRatio(autoPipAspect ?: Rational(16, 9))
                 .build()
             try {
                 enterPictureInPictureMode(params)
             } catch (_: IllegalStateException) {
                 // Device or window configuration may disallow PiP
+            }
+        }
+    }
+
+    internal companion object {
+        /** Android rejects windows wider than 2.39:1 or taller than 1:2.39. */
+        private const val MAX_PIP_ASPECT = 2.39f
+
+        fun pipAspectRatio(width: Int, height: Int): Rational? {
+            if (width <= 0 || height <= 0) return null
+            val ratio = width.toFloat() / height
+            return when {
+                ratio > MAX_PIP_ASPECT -> Rational(239, 100)
+                ratio < 1f / MAX_PIP_ASPECT -> Rational(100, 239)
+                else -> Rational(width, height)
             }
         }
     }

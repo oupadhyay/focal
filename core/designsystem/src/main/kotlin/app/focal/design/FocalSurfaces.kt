@@ -1,7 +1,10 @@
 package app.focal.design
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
@@ -18,12 +21,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 /**
  * Concentric sheet & surface geometry tokens modeled after Lens and YAB:
@@ -54,6 +62,31 @@ object FocalGeometry {
     val TileShape = RoundedCornerShape(18.dp)
     val InputPillShape = RoundedCornerShape(20.dp)
 }
+
+/** Title of the settings row that a search result points at. That row scrolls into view and glows once. */
+val LocalHighlightedRowTitle = staticCompositionLocalOf<String?> { null }
+
+/** Marks a row that settings search can point at. Does nothing unless [title] is the current target. */
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.highlightWhenSearched(title: String): Modifier {
+    if (LocalHighlightedRowTitle.current != title) return this
+    val ink = FocalTheme.colors.inkPrimary
+    val requester = remember { BringIntoViewRequester() }
+    val glow = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        delay(HIGHLIGHT_SCROLL_DELAY_MS)
+        requester.bringIntoView()
+        glow.animateTo(1f, tween(durationMillis = 220))
+        glow.animateTo(0f, tween(durationMillis = 900, delayMillis = 350))
+    }
+    return this
+        .bringIntoViewRequester(requester)
+        .drawBehind { drawRect(ink.copy(alpha = 0.12f * glow.value)) }
+}
+
+/** Lets the page transition finish first, so the scroll position is final. */
+private const val HIGHLIGHT_SCROLL_DELAY_MS = 220L
 
 @Composable
 fun FocalSheetGrabber(modifier: Modifier = Modifier) {
@@ -207,6 +240,7 @@ fun FocalToggleRow(
 
     Row(
         modifier = modifier
+            .highlightWhenSearched(title)
             .fillMaxWidth()
             .heightIn(min = 50.dp)
             .toggleable(
@@ -298,6 +332,7 @@ fun FocalMenuRow(
 
     Row(
         modifier = modifier
+            .highlightWhenSearched(title)
             .fillMaxWidth()
             .heightIn(min = 50.dp)
             .then(

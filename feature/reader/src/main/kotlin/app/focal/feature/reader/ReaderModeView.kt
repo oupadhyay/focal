@@ -94,6 +94,9 @@ import app.focal.design.FocalSheetGrabber
 import app.focal.design.FocalSwitch
 import app.focal.design.FocalTheme
 import app.focal.design.FocalToggleRow
+import app.focal.design.PageMenuAction
+import app.focal.design.PageMenuCard
+import app.focal.design.PageMenuLayout
 import app.focal.design.ReaderPaperPalette
 import app.focal.design.ReaderPaperThemeColors
 import app.focal.design.SiteFavicon
@@ -709,6 +712,42 @@ private fun ReaderControlChip(
     }
 }
 
+/** Rows that work without a loaded page. */
+private val ACTIONS_WITHOUT_PAGE = setOf(
+    PageMenuAction.BOOKMARKS,
+    PageMenuAction.HISTORY,
+    PageMenuAction.DOWNLOADS,
+    PageMenuAction.SETTINGS,
+)
+
+internal val PageMenuAction.icon: ImageVector
+    get() = when (this) {
+        PageMenuAction.BOOKMARKS -> FocalGlyphs.Bookmark
+        PageMenuAction.READER_MODE -> FocalGlyphs.Reader
+        PageMenuAction.TRANSLATE -> FocalGlyphs.Translate
+        PageMenuAction.DESKTOP_SITE -> FocalGlyphs.Desktop
+        PageMenuAction.SUMMARIZE -> FocalGlyphs.Sparkles
+        PageMenuAction.FIND_IN_PAGE -> FocalGlyphs.Search
+        PageMenuAction.HIDE_ELEMENTS -> FocalGlyphs.EyeOff
+        PageMenuAction.SAVE_AS_PDF -> FocalGlyphs.Print
+        PageMenuAction.FULL_PAGE_SCREENSHOT -> FocalGlyphs.Image
+        PageMenuAction.HISTORY -> FocalGlyphs.Clock
+        PageMenuAction.DOWNLOADS -> FocalGlyphs.Download
+        PageMenuAction.SETTINGS -> FocalGlyphs.Sliders
+        PageMenuAction.SNOOZE_TAB -> FocalGlyphs.Moon
+        PageMenuAction.ADD_TO_HOME_SCREEN -> FocalGlyphs.Smartphone
+    }
+
+private val PageMenuAction.rowTestTag: String?
+    get() = when (this) {
+        PageMenuAction.SUMMARIZE -> "page_menu_summarize_row"
+        PageMenuAction.SAVE_AS_PDF -> "page_menu_print_pdf_row"
+        PageMenuAction.FULL_PAGE_SCREENSHOT -> "page_menu_full_screenshot_row"
+        PageMenuAction.ADD_TO_HOME_SCREEN -> "page_menu_add_to_home_row"
+        PageMenuAction.SNOOZE_TAB -> "page_menu_snooze_row"
+        else -> null
+    }
+
 /**
  * Screen 08 · Refined Lens/YAB-grade Page Menu & Live Per-Site Settings Smoked Glass Sheet.
  *
@@ -733,6 +772,8 @@ fun PageMenuAndSiteOverridesSheet(
     historyProvider: () -> List<NavigationHistoryItem> = { emptyList() },
     onGoToHistoryOffset: (Int) -> Unit = {},
     onAddToHomeScreen: (() -> Unit)? = null,
+    menuLayout: PageMenuLayout = PageMenuLayout(),
+    onSnoozeTab: (() -> Unit)? = null,
     onClearSiteData: (() -> Unit)? = null,
     initialTab: PageMenuTab = PageMenuTab.MENU,
     currentTab: PageMenuTab? = null,
@@ -937,6 +978,76 @@ fun PageMenuAndSiteOverridesSheet(
                     }
                 }
 
+                val isActionAvailable: (PageMenuAction) -> Boolean = { action ->
+                    when (action) {
+                        PageMenuAction.SAVE_AS_PDF -> onPrintOrSavePdf != null
+                        PageMenuAction.FULL_PAGE_SCREENSHOT -> onCaptureFullPageScreenshot != null
+                        PageMenuAction.SNOOZE_TAB -> onSnoozeTab != null
+                        PageMenuAction.ADD_TO_HOME_SCREEN -> onAddToHomeScreen != null
+                        else -> true
+                    }
+                }
+                val actionRow: @Composable (PageMenuAction) -> Unit = { action ->
+                    when (action) {
+                        PageMenuAction.TRANSLATE -> FocalMenuRow(
+                            title = when (translationStatus.phase) {
+                                PageTranslationPhase.ORIGINAL -> action.title
+                                PageTranslationPhase.DOWNLOADING_MODEL -> "Downloading Language…"
+                                PageTranslationPhase.TRANSLATING -> "Translating Page…"
+                                PageTranslationPhase.TRANSLATED -> "Show Original"
+                                PageTranslationPhase.FAILED -> action.title
+                            },
+                            icon = action.icon,
+                            trailingLabel = when (translationStatus.phase) {
+                                PageTranslationPhase.ORIGINAL -> null
+                                PageTranslationPhase.DOWNLOADING_MODEL -> "Cancel"
+                                PageTranslationPhase.TRANSLATING -> "Cancel"
+                                PageTranslationPhase.TRANSLATED -> "Translated"
+                                PageTranslationPhase.FAILED -> "Retry"
+                            },
+                            enabled = hasActivePage,
+                            showChevron = translationStatus.phase == PageTranslationPhase.ORIGINAL,
+                            onClick = onTranslatePage,
+                        )
+
+                        PageMenuAction.DESKTOP_SITE -> FocalToggleRow(
+                            title = action.title,
+                            icon = action.icon,
+                            checked = overrides.desktopSite,
+                            onCheckedChange = {
+                                mutateOverrides { cur -> cur.copy(desktopSite = it) }
+                            },
+                        )
+
+                        else -> FocalMenuRow(
+                            title = action.title,
+                            subtitle = "or pinch in".takeIf { action == PageMenuAction.SUMMARIZE },
+                            icon = action.icon,
+                            trailingLabel = "${overrides.hiddenCssSelectors.size} hidden".takeIf {
+                                action == PageMenuAction.HIDE_ELEMENTS && overrides.hiddenCssSelectors.isNotEmpty()
+                            },
+                            enabled = hasActivePage || action in ACTIONS_WITHOUT_PAGE,
+                            showChevron = true,
+                            onClick = when (action) {
+                                PageMenuAction.BOOKMARKS -> onOpenBookmarks
+                                PageMenuAction.READER_MODE -> onOpenReaderMode
+                                PageMenuAction.SUMMARIZE -> onSummarizePage
+                                PageMenuAction.FIND_IN_PAGE -> onFindInPage
+                                PageMenuAction.HIDE_ELEMENTS -> onToggleElementZapper
+                                PageMenuAction.SAVE_AS_PDF -> onPrintOrSavePdf
+                                PageMenuAction.FULL_PAGE_SCREENSHOT -> onCaptureFullPageScreenshot
+                                PageMenuAction.HISTORY -> onOpenHistory
+                                PageMenuAction.DOWNLOADS -> onOpenDownloads
+                                PageMenuAction.SETTINGS -> onOpenGlobalSettings
+                                PageMenuAction.SNOOZE_TAB -> onSnoozeTab
+                                PageMenuAction.ADD_TO_HOME_SCREEN -> onAddToHomeScreen
+                                PageMenuAction.TRANSLATE, PageMenuAction.DESKTOP_SITE -> null
+                            },
+                            modifier = action.rowTestTag?.let { Modifier.testTag(it) } ?: Modifier,
+                        )
+                    }
+                }
+
                 AnimatedContent(
                     targetState = activeTab,
                     modifier = Modifier
@@ -1014,172 +1125,53 @@ fun PageMenuAndSiteOverridesSheet(
                                 )
                             }
 
+                            val pageActions = menuLayout.visibleActions(PageMenuCard.PAGE)
+                            val showOpenInApp = hasActivePage && !openInAppLabel.isNullOrBlank()
+                            val showSendTab = hasActivePage && !isPrivateAperture && onSendTabToPairedDevices != null
                             // Primary Grouped Card with 0.5dp Inset Dividers (YAB / Lens style)
-                            FocalGroupedCard {
-                                if (hasActivePage && !openInAppLabel.isNullOrBlank()) {
-                                    FocalMenuRow(
-                                        title = openInAppLabel,
-                                        icon = FocalGlyphs.ExternalArrow,
-                                        enabled = true,
-                                        showChevron = true,
-                                        onClick = onOpenInApp,
-                                    )
-                                    FocalHairlineDivider()
+                            if (pageActions.isNotEmpty() || showOpenInApp || showSendTab) {
+                                FocalGroupedCard {
+                                    if (hasActivePage && !openInAppLabel.isNullOrBlank()) {
+                                        FocalMenuRow(
+                                            title = openInAppLabel,
+                                            icon = FocalGlyphs.ExternalArrow,
+                                            enabled = true,
+                                            showChevron = true,
+                                            onClick = onOpenInApp,
+                                        )
+                                        if (showSendTab || pageActions.isNotEmpty()) FocalHairlineDivider()
+                                    }
+                                    if (hasActivePage && !isPrivateAperture && onSendTabToPairedDevices != null) {
+                                        FocalMenuRow(
+                                            title = "Send Tab to Devices",
+                                            subtitle = if (pairedDevicesCount > 0) {
+                                                "$pairedDevicesCount paired device${if (pairedDevicesCount == 1) "" else "s"}"
+                                            } else {
+                                                "Send to paired E2EE sync room"
+                                            },
+                                            icon = FocalGlyphs.Send,
+                                            enabled = true,
+                                            showChevron = true,
+                                            onClick = onSendTabToPairedDevices,
+                                            modifier = Modifier.testTag("page_menu_send_tab_row"),
+                                        )
+                                        if (pageActions.isNotEmpty()) FocalHairlineDivider()
+                                    }
+                                    pageActions.forEachIndexed { index, action ->
+                                        if (index > 0) FocalHairlineDivider()
+                                        actionRow(action)
+                                    }
                                 }
-                                if (hasActivePage && !isPrivateAperture && onSendTabToPairedDevices != null) {
-                                    FocalMenuRow(
-                                        title = "Send Tab to Devices",
-                                        subtitle = if (pairedDevicesCount > 0) {
-                                            "$pairedDevicesCount paired device${if (pairedDevicesCount == 1) "" else "s"}"
-                                        } else {
-                                            "Send to paired E2EE sync room"
-                                        },
-                                        icon = FocalGlyphs.Send,
-                                        enabled = true,
-                                        showChevron = true,
-                                        onClick = onSendTabToPairedDevices,
-                                        modifier = Modifier.testTag("page_menu_send_tab_row"),
-                                    )
-                                    FocalHairlineDivider()
-                                }
-                                FocalMenuRow(
-                                    title = "Bookmarks",
-                                    icon = FocalGlyphs.Bookmark,
-                                    enabled = true,
-                                    showChevron = true,
-                                    onClick = onOpenBookmarks,
-                                )
-                                FocalHairlineDivider()
-                                FocalMenuRow(
-                                    title = "Reader Mode",
-                                    icon = FocalGlyphs.Reader,
-                                    enabled = hasActivePage,
-                                    showChevron = true,
-                                    onClick = onOpenReaderMode,
-                                )
-                                FocalHairlineDivider()
-                                val translateRowTitle = when (translationStatus.phase) {
-                                    PageTranslationPhase.ORIGINAL -> "Translate Page"
-                                    PageTranslationPhase.DOWNLOADING_MODEL -> "Downloading Language…"
-                                    PageTranslationPhase.TRANSLATING -> "Translating Page…"
-                                    PageTranslationPhase.TRANSLATED -> "Show Original"
-                                    PageTranslationPhase.FAILED -> "Translate Page"
-                                }
-                                val translateTrailing = when (translationStatus.phase) {
-                                    PageTranslationPhase.ORIGINAL -> null
-                                    PageTranslationPhase.DOWNLOADING_MODEL -> "Cancel"
-                                    PageTranslationPhase.TRANSLATING -> "Cancel"
-                                    PageTranslationPhase.TRANSLATED -> "Translated"
-                                    PageTranslationPhase.FAILED -> "Retry"
-                                }
-                                FocalMenuRow(
-                                    title = translateRowTitle,
-                                    icon = FocalGlyphs.Translate,
-                                    trailingLabel = translateTrailing,
-                                    enabled = hasActivePage,
-                                    showChevron = translationStatus.phase == PageTranslationPhase.ORIGINAL,
-                                    onClick = onTranslatePage,
-                                )
-                                FocalHairlineDivider()
-                                FocalToggleRow(
-                                    title = "Desktop Site",
-                                    icon = FocalGlyphs.Desktop,
-                                    checked = overrides.desktopSite,
-                                    onCheckedChange = {
-                                        mutateOverrides { cur -> cur.copy(desktopSite = it) }
-                                    },
-                                )
-                                FocalHairlineDivider()
-                                FocalMenuRow(
-                                    title = "Summarize Page",
-                                    subtitle = "or pinch in",
-                                    icon = FocalGlyphs.Sparkles,
-                                    enabled = hasActivePage,
-                                    showChevron = true,
-                                    onClick = onSummarizePage,
-                                    modifier = Modifier.testTag("page_menu_summarize_row"),
-                                )
                             }
 
                             // Utility & Browser Tools Card
                             FocalGroupedCard {
-                                FocalMenuRow(
-                                    title = "Find in Page",
-                                    icon = FocalGlyphs.Search,
-                                    enabled = hasActivePage,
-                                    showChevron = true,
-                                    onClick = onFindInPage,
-                                )
-                                FocalHairlineDivider()
-                                FocalMenuRow(
-                                    title = "Hide Elements",
-                                    icon = FocalGlyphs.EyeOff,
-                                    trailingLabel = if (overrides.hiddenCssSelectors.isNotEmpty()) {
-                                        "${overrides.hiddenCssSelectors.size} hidden"
-                                    } else {
-                                        null
-                                    },
-                                    enabled = hasActivePage,
-                                    showChevron = true,
-                                    onClick = onToggleElementZapper,
-                                )
-                                if (onPrintOrSavePdf != null) {
-                                    FocalHairlineDivider()
-                                    FocalMenuRow(
-                                        title = "Save as PDF / Print",
-                                        icon = FocalGlyphs.Print,
-                                        enabled = hasActivePage,
-                                        showChevron = true,
-                                        onClick = onPrintOrSavePdf,
-                                        modifier = Modifier.testTag("page_menu_print_pdf_row"),
-                                    )
-                                }
-                                if (onCaptureFullPageScreenshot != null) {
-                                    FocalHairlineDivider()
-                                    FocalMenuRow(
-                                        title = "Full-Page Screenshot",
-                                        icon = FocalGlyphs.Image,
-                                        enabled = hasActivePage,
-                                        showChevron = true,
-                                        onClick = onCaptureFullPageScreenshot,
-                                        modifier = Modifier.testTag("page_menu_full_screenshot_row"),
-                                    )
-                                }
-                                FocalHairlineDivider()
-                                FocalMenuRow(
-                                    title = "History",
-                                    icon = FocalGlyphs.Clock,
-                                    enabled = true,
-                                    showChevron = true,
-                                    onClick = onOpenHistory,
-                                )
-                                FocalHairlineDivider()
-                                FocalMenuRow(
-                                    title = "Downloads",
-                                    icon = FocalGlyphs.Download,
-                                    enabled = true,
-                                    showChevron = true,
-                                    onClick = onOpenDownloads,
-                                )
-                                FocalHairlineDivider()
-                                FocalMenuRow(
-                                    title = "Settings",
-                                    icon = FocalGlyphs.Sliders,
-                                    enabled = true,
-                                    showChevron = true,
-                                    onClick = onOpenGlobalSettings,
-                                )
-                                if (onAddToHomeScreen != null) {
-                                    FocalHairlineDivider()
-                                    FocalMenuRow(
-                                        title = "Add to Home Screen",
-                                        icon = FocalGlyphs.Smartphone,
-                                        enabled = hasActivePage,
-                                        showChevron = true,
-                                        onClick = onAddToHomeScreen,
-                                        modifier = Modifier.testTag("page_menu_add_to_home_row"),
-                                    )
-                                }
+                                menuLayout.visibleActions(PageMenuCard.TOOLS)
+                                    .filter(isActionAvailable)
+                                    .forEachIndexed { index, action ->
+                                        if (index > 0) FocalHairlineDivider()
+                                        actionRow(action)
+                                    }
                             }
                         }
                     } else {

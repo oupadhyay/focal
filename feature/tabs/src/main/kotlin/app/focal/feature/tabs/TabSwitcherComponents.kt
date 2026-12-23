@@ -281,6 +281,98 @@ internal fun TidiedTabsTray(
     }
 }
 
+/** Snoozed tabs with their return time. Tapping one brings it back now. */
+@Composable
+internal fun SnoozedTabsTray(
+    visible: Boolean,
+    snoozedTabs: ImmutableList<TabMetadataEntity>,
+    formatSnoozeTime: (epochMs: Long) -> String,
+    onOpenNow: (String) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    val colors = FocalTheme.colors
+    val typography = FocalTheme.typography
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(150)) +
+            expandVertically(animationSpec = FocalMotion.menuSubtabSpring()),
+        exit = fadeOut(animationSpec = tween(115)) +
+            shrinkVertically(animationSpec = FocalMotion.menuSubtabSpring()),
+    ) {
+        Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+            FocalGroupedCard {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Tap a tab to open it now",
+                        style = typography.captionMetadata,
+                        color = colors.inkFaint,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                    snoozedTabs.forEach { tab ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .testTag("tab_switcher_snoozed_${tab.id}")
+                                    .clickable(role = Role.Button) { onOpenNow(tab.id) }
+                                    .padding(vertical = 4.dp, horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SiteFavicon(
+                                    urlOrDomain = tab.url.ifBlank { tab.domain },
+                                    allowNetworkFetch = true,
+                                    size = 16.dp,
+                                    cornerRadius = 4.dp,
+                                )
+                                Text(
+                                    text = tab.title.ifBlank { tab.domain },
+                                    style = typography.captionMetadata,
+                                    color = colors.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = tab.snoozedUntilEpochMs?.let(formatSnoozeTime).orEmpty(),
+                                    style = typography.captionMetadata.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.inkPrimary,
+                                    maxLines = 1,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) { onDelete(tab.id) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = FocalGlyphs.Close,
+                                    contentDescription = "Delete snoozed tab",
+                                    tint = colors.inkFaint,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun OtherDevicesTabsTray(
     visible: Boolean,

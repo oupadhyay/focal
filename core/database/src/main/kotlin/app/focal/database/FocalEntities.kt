@@ -69,6 +69,8 @@ data class TabMetadataEntity(
     val archivedAtEpochMs: Long? = null,
     val scrollYRatio: Float = 0f,
     val blockedTrackersCount: Int = 0,
+    /** When a snoozed tab returns. Snoozed tabs also have [isArchived] set, so no list shows them as open. */
+    val snoozedUntilEpochMs: Long? = null,
 ) {
     /** Remaining milliseconds before 24h auto-archive (`Long.MAX_VALUE` if draft-protected). */
     fun remainingTtlMs(nowEpochMs: Long, ttlWindowMs: Long = AUTO_ARCHIVE_WINDOW_MS): Long {

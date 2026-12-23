@@ -147,6 +147,8 @@ fun TabSwitcherSheet(
     onRestoreArchivedTab: (String) -> Unit,
     onDeleteArchivedTab: (String) -> Unit = {},
     onClearAllArchivedTabs: () -> Unit = {},
+    snoozedTabs: ImmutableList<TabMetadataEntity> = persistentListOf(),
+    formatSnoozeTime: (epochMs: Long) -> String = { "" },
     onOpenPeerTab: ((url: String) -> Unit)? = null,
     onOpenSyncSettings: (() -> Unit)? = null,
     onOpenBookmarks: () -> Unit = {},
@@ -397,6 +399,7 @@ fun TabSwitcherSheet(
 
     var archiveExpanded by remember(activeSpaceId, isPrivateAperture) { mutableStateOf(false) }
     var otherDevicesExpanded by remember(activeSpaceId, isPrivateAperture) { mutableStateOf(false) }
+    var snoozedExpanded by remember(activeSpaceId, isPrivateAperture) { mutableStateOf(false) }
     val totalPeerTabsCount = remember(peerDevices, isPrivateAperture) {
         if (isPrivateAperture) 0 else peerDevices.sumOf { it.tabs.size }
     }
@@ -437,7 +440,8 @@ fun TabSwitcherSheet(
                 val canToggleActiveSpaceTidy = !isPrivateAperture && activeSpace != null && onToggleSpaceAutoTidy != null
                 val canCloseAllPrivate = isPrivateAperture && effectivePrivateTabs.isNotEmpty()
                 val hasOtherDeviceTabs = !isPrivateAperture && totalPeerTabsCount > 0 && onOpenPeerTab != null
-                val showContextualSubRow = !isPrivateAperture && (archivedTabs.isNotEmpty() || hasOtherDeviceTabs)
+                val showContextualSubRow = !isPrivateAperture &&
+                    (archivedTabs.isNotEmpty() || snoozedTabs.isNotEmpty() || hasOtherDeviceTabs)
 
                 Row(
                     modifier = Modifier
@@ -609,7 +613,10 @@ fun TabSwitcherSheet(
                                     .clickable(enabled = !isDraggingNow) {
                                         val next = !archiveExpanded
                                         archiveExpanded = next
-                                        if (next) otherDevicesExpanded = false
+                                        if (next) {
+                                            otherDevicesExpanded = false
+                                            snoozedExpanded = false
+                                        }
                                     }
                                     .padding(horizontal = 11.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -634,6 +641,43 @@ fun TabSwitcherSheet(
                                 )
                             }
                         }
+                        if (snoozedTabs.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfacePillSubtle)
+                                    .testTag("tab_switcher_snoozed_toggle")
+                                    .clickable(enabled = !isDraggingNow) {
+                                        val next = !snoozedExpanded
+                                        snoozedExpanded = next
+                                        if (next) {
+                                            archiveExpanded = false
+                                            otherDevicesExpanded = false
+                                        }
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = FocalGlyphs.Moon,
+                                    contentDescription = null,
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = "Snoozed (${snoozedTabs.size})",
+                                    style = typography.captionMetadata,
+                                    color = colors.inkSecondary,
+                                )
+                                Icon(
+                                    imageVector = if (snoozedExpanded) FocalGlyphs.ChevronDown else FocalGlyphs.ChevronRight,
+                                    contentDescription = null,
+                                    tint = colors.inkFaint,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
                         if (hasOtherDeviceTabs) {
                             Row(
                                 modifier = Modifier
@@ -649,7 +693,10 @@ fun TabSwitcherSheet(
                                     .clickable(enabled = !isDraggingNow) {
                                         val next = !otherDevicesExpanded
                                         otherDevicesExpanded = next
-                                        if (next) archiveExpanded = false
+                                        if (next) {
+                                            archiveExpanded = false
+                                            snoozedExpanded = false
+                                        }
                                     }
                                     .padding(horizontal = 11.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -700,6 +747,10 @@ fun TabSwitcherSheet(
                         }
                     }
 
+                    LaunchedEffect(snoozedTabs.isEmpty()) {
+                        if (snoozedTabs.isEmpty()) snoozedExpanded = false
+                    }
+
                     LaunchedEffect(totalPeerTabsCount == 0) {
                         if (totalPeerTabsCount == 0) {
                             otherDevicesExpanded = false
@@ -720,6 +771,14 @@ fun TabSwitcherSheet(
                         },
                         onDeleteArchivedTab = onDeleteArchivedTab,
                         onClearAllArchivedTabs = onClearAllArchivedTabs,
+                    )
+
+                    SnoozedTabsTray(
+                        visible = !isDraggingNow && snoozedExpanded && snoozedTabs.isNotEmpty(),
+                        snoozedTabs = snoozedTabs,
+                        formatSnoozeTime = formatSnoozeTime,
+                        onOpenNow = onRestoreArchivedTab,
+                        onDelete = onDeleteArchivedTab,
                     )
 
                     if (onOpenPeerTab != null) {

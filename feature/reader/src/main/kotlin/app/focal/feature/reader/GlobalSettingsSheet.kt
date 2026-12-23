@@ -38,6 +38,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +48,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +57,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +77,7 @@ import app.focal.design.FocalTheme
 import app.focal.design.GestureLeaseOwner
 import app.focal.design.GestureLeaseToken
 import app.focal.design.LocalGestureLeaseController
+import app.focal.design.LocalHighlightedRowTitle
 import app.focal.design.consumeClicks
 import app.focal.design.focalSheetEntrance
 import app.focal.design.shaders.SmokedGlassBox
@@ -122,6 +126,7 @@ enum class SettingsSubPage(
     SearchEngine("Search Engine", parent = Root),
     Appearance("Appearance", parent = Root),
     SpacesManager("Spaces", parent = Appearance),
+    PageMenu("Page Menu", parent = Appearance),
     SyncAndDevices("Sync & Devices", parent = Root),
     Ai("AI", parent = Root),
     AiEngine("Engine", parent = Ai),
@@ -218,7 +223,11 @@ fun GlobalSettingsSheet(
     } else {
         rawSubPage
     }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var highlightedRowTitle by remember { mutableStateOf<String?>(null) }
+    val focusManager = LocalFocusManager.current
     val navigateSubPage: (SettingsSubPage) -> Unit = { target ->
+        highlightedRowTitle = null
         val safeTarget = if (!syncEnabled && target == SettingsSubPage.SyncAndDevices) {
             SettingsSubPage.Root
         } else {
@@ -451,6 +460,9 @@ fun GlobalSettingsSheet(
                         .weight(1f, fill = false),
                     label = "FocalSettingsSubPage",
                 ) { page ->
+                    CompositionLocalProvider(
+                        LocalHighlightedRowTitle provides highlightedRowTitle.takeIf { page != SettingsSubPage.Root },
+                    ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -459,7 +471,25 @@ fun GlobalSettingsSheet(
                     ) {
                         when (page) {
                             SettingsSubPage.Root -> {
-                                SettingsRootHub(
+                                SettingsSearchField(query = searchQuery, onQueryChange = { searchQuery = it })
+                                if (searchQuery.isNotBlank()) {
+                                    SettingsSearchResults(
+                                        query = searchQuery,
+                                        isAvailable = { entry ->
+                                            when (entry.title) {
+                                                "Manage Spaces" -> onCreateSpace != null
+                                                "Auto-Tidy by Category" -> spaces.isNotEmpty()
+                                                "App Icon" -> onSelectAppIcon != null
+                                                else -> true
+                                            }
+                                        },
+                                        onOpen = { entry ->
+                                            focusManager.clearFocus()
+                                            navigateSubPage(entry.page)
+                                            highlightedRowTitle = entry.title
+                                        },
+                                    )
+                                } else SettingsRootHub(
                                     settings = settings,
                                     appTheme = appTheme,
                                     currentVersionName = currentVersionName,
@@ -494,9 +524,14 @@ fun GlobalSettingsSheet(
                                     } else {
                                         null
                                     },
+                                    onOpenPageMenuSettings = { navigateSubPage(SettingsSubPage.PageMenu) },
                                     activeAppIcon = activeAppIcon,
                                     onSelectAppIcon = onSelectAppIcon,
                                 )
+                            }
+
+                            SettingsSubPage.PageMenu -> {
+                                PageMenuSettingsSubPage(settings = settings, onUpdateSettings = onUpdateSettings)
                             }
 
                             SettingsSubPage.SpacesManager -> {
@@ -622,6 +657,7 @@ fun GlobalSettingsSheet(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }

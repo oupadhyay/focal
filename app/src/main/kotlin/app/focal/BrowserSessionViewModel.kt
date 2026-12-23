@@ -76,6 +76,7 @@ sealed interface ActiveOverlaySheet {
     data object Search : ActiveOverlaySheet
     data object Bookmarks : ActiveOverlaySheet
     data object TabSwitcher : ActiveOverlaySheet
+    data object SnoozeTab : ActiveOverlaySheet
     data object PageMenu : ActiveOverlaySheet
     data object History : ActiveOverlaySheet
     data object Downloads : ActiveOverlaySheet
@@ -136,6 +137,7 @@ class BrowserSessionViewModel private constructor(
     private val originOverrideRepositoryProvider: () -> OriginOverrideRepository? = { null },
     private val initialOverrideHydrationTimeoutMs: Long = OriginOverrideRepository.DEFAULT_HYDRATION_TIMEOUT_MS,
     private val onPinnedSitesChanged: () -> Unit = {},
+    private val onSnoozeScheduleChanged: suspend () -> Unit = {},
 ) : ViewModel() {
 
     constructor(
@@ -152,6 +154,7 @@ class BrowserSessionViewModel private constructor(
         originOverrideRepository: OriginOverrideRepository? = null,
         initialOverrideHydrationTimeoutMs: Long = OriginOverrideRepository.DEFAULT_HYDRATION_TIMEOUT_MS,
         onPinnedSitesChanged: () -> Unit = {},
+        onSnoozeScheduleChanged: suspend () -> Unit = {},
     ) : this(
         browserEngineProvider = { browserEngine },
         databaseProvider = { database },
@@ -168,6 +171,7 @@ class BrowserSessionViewModel private constructor(
         originOverrideRepositoryProvider = { originOverrideRepository },
         initialOverrideHydrationTimeoutMs = initialOverrideHydrationTimeoutMs,
         onPinnedSitesChanged = onPinnedSitesChanged,
+        onSnoozeScheduleChanged = onSnoozeScheduleChanged,
     )
 
     private val browserEngine: BrowserEngine
@@ -676,6 +680,7 @@ class BrowserSessionViewModel private constructor(
             }
         } else {
             connectivityObserver?.startObserving()
+            wakeDueSnoozedTabs()
             if (_lastClosedTab.value != null && monotonicClockMs() >= lastClosedTabExpiresAtMs) {
                 dismissUndoCloseTab()
             }
@@ -1358,6 +1363,63 @@ class BrowserSessionViewModel private constructor(
                     tabId = tabId,
                     nowEpochMs = now,
                 )
+            }
+        }
+    }
+
+    /**
+     * Closes a regular tab and stores it as snoozed until [untilEpochMs]. Private tabs exist only in
+     * memory, so they cannot be snoozed.
+     *
+     * The stored row gets a new id, like Undo Close Tab, so a late page update from the closing
+     * session cannot reopen it.
+     */
+    fun snoozeTab(tabId: String, activeSpaceTabs: List<TabMetadataEntity>, untilEpochMs: Long): Boolean {
+        if (closedTabIdSet.contains(tabId)) return false
+        if (synchronized(privateTabLock) { privateTabMap.containsKey(tabId) }) return false
+        val session = getSession(tabId)
+        if (session?.isPrivate == true) return false
+        val live = session?.state?.value
+        val stored = activeSpaceTabs.firstOrNull { it.id == tabId }
+        val url = live?.url?.takeIf { it.isNotBlank() && it != "about:blank" }
+            ?: stored?.url?.takeIf { it.isNotBlank() && it != "about:blank" }
+            ?: return false
+        val now = System.currentTimeMillis()
+        val domain = extractCleanDomain(url)
+        val snoozed = TabMetadataEntity(
+            id = UUID.randomUUID().toString(),
+            spaceId = tabSpaceIds[tabId] ?: stored?.spaceId ?: _activeSpaceId.value,
+            url = url,
+            domain = domain,
+            title = live?.title?.takeIf { it.isNotBlank() } ?: stored?.title?.takeIf { it.isNotBlank() } ?: domain,
+            lastActiveEpochMs = now,
+            createdAtEpochMs = stored?.createdAtEpochMs ?: now,
+            isArchived = true,
+            archivedAtEpochMs = now,
+            snoozedUntilEpochMs = untilEpochMs,
+        )
+        // Store first, so a crash in between can leave a duplicate but never lose the tab.
+        viewModelScope.launch(tabDbDispatcher) {
+            tabDbMutex.withLock { database.tabMetadataDao().upsertTab(snoozed) }
+            runCatching { onSnoozeScheduleChanged() }
+        }
+        closeTab(tabId, activeSpaceTabs, offerUndo = false)
+        return true
+    }
+
+    /** Used when the user closes the picture-in-picture window. */
+    fun pauseActiveMedia() {
+        FocalMediaBridge.dispatchTogglePlayPause(play = false, targetTabId = _selectedTabId.value)
+    }
+
+    /** Reopens tabs whose snooze ended while Android held back the background job. */
+    private fun wakeDueSnoozedTabs() {
+        viewModelScope.launch(tabDbDispatcher) {
+            if (deferBackgroundObservers) delay(SNOOZE_CHECK_DELAY_MS)
+            try {
+                tabDbMutex.withLock { database.tabMetadataDao().wakeDueSnoozedTabs(System.currentTimeMillis()) }
+            } catch (_: IllegalStateException) {
+                // The database closed while this waited. The background job wakes the tabs instead.
             }
         }
     }
@@ -2855,6 +2917,9 @@ class BrowserSessionViewModel private constructor(
         private const val MAX_HIBERNATED_STATES = 10
         private const val UNDO_CLOSE_TAB_TIMEOUT_MS = 4_500L
         private const val POPUP_DISPOSE_DELAY_MS = 250L
+
+        /** Keeps the snoozed-tab check away from the first frames of a cold start. */
+        private const val SNOOZE_CHECK_DELAY_MS = 1_500L
         internal const val EXTERNAL_INTENT_DEDUP_WINDOW_MS = 2_000L
         private const val LATE_HYDRATION_FOLLOWUP_TIMEOUT_MS = 5_000L
         private const val RENDERER_CRASH_LOOP_WINDOW_MS = 60_000L
@@ -2936,6 +3001,7 @@ class BrowserSessionViewModel private constructor(
                         hasOtherForegroundHost = { app.hasForegroundCustomTab },
                         originOverrideRepositoryProvider = { app.originOverrideRepository },
                         onPinnedSitesChanged = { FocalWidgets.requestPinnedSitesRefresh(app) },
+                        onSnoozeScheduleChanged = { SnoozedTabsWorker.reschedule(app, app.database) },
                     ) as T
                 }
             }

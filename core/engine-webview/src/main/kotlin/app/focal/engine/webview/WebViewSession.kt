@@ -158,12 +158,12 @@ class WebViewSession internal constructor(
         private const val FULLSCREEN_SHAPE_ATTEMPTS = 8
         private const val FULLSCREEN_SHAPE_RETRY_MS = 120L
 
-        /** `"1920x1080"` from [FOCAL_FULLSCREEN_SIZE_JS] to landscape, portrait or unknown. */
-        internal fun parseFullscreenLandscape(rawJsResult: String?): Boolean? {
+        /** `"1920x1080"` from [FOCAL_FULLSCREEN_SIZE_JS] to width and height, or `null` if unknown. */
+        internal fun parseFullscreenVideoSize(rawJsResult: String?): Pair<Int, Int>? {
             val parts = rawJsResult?.trim('"')?.split('x') ?: return null
             val width = parts.getOrNull(0)?.toIntOrNull() ?: return null
             val height = parts.getOrNull(1)?.toIntOrNull() ?: return null
-            return if (width <= 0 || height <= 0) null else width > height
+            return if (width <= 0 || height <= 0) null else width to height
         }
 
         // Keep paused live tabs bound to Focal's own process priority (not WAIVED) so briefly
@@ -1933,9 +1933,9 @@ class WebViewSession internal constructor(
                 if (disposed.get() || fullscreenCallback !== callback) return
                 webView.evaluateJavascript(FOCAL_FULLSCREEN_SIZE_JS) { raw ->
                     if (fullscreenCallback !== callback) return@evaluateJavascript
-                    val landscape = parseFullscreenLandscape(raw)
-                    if (landscape != null) {
-                        uiHost?.onFullscreenOrientationHint(landscape)
+                    val size = parseFullscreenVideoSize(raw)
+                    if (size != null) {
+                        uiHost?.onFullscreenVideoSize(size.first, size.second)
                     } else if (attemptsLeft > 1) {
                         mainHandler.postDelayed(
                             { readFullscreenShape(callback, attemptsLeft - 1) },

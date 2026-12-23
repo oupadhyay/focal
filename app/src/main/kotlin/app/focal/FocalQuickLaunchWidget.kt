@@ -29,6 +29,9 @@ class FocalQuickLaunchWidget : AppWidgetProvider() {
         const val LAUNCH_MODE_SEARCH = "search"
         const val LAUNCH_MODE_PRIVATE = "private"
 
+        /** Followed by a tab id. Used by snoozed-tab notifications. */
+        const val LAUNCH_MODE_TAB_PREFIX = "tab:"
+
         internal fun searchRequestCode(appWidgetId: Int): Int = 1000 + appWidgetId * 2
 
         internal fun privateRequestCode(appWidgetId: Int): Int = 1001 + appWidgetId * 2

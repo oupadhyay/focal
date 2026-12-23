@@ -33,8 +33,11 @@ internal class PageUiHostState : EngineSessionUiHost {
 
     var fullscreen by mutableStateOf<Fullscreen?>(null)
         private set
-    var fullscreenLandscape by mutableStateOf<Boolean?>(null)
+    /** Width and height of the fullscreen video. `null` for fullscreen content without a video. */
+    var fullscreenVideoSize by mutableStateOf<Pair<Int, Int>?>(null)
         private set
+    val fullscreenLandscape: Boolean?
+        get() = fullscreenVideoSize?.let { (width, height) -> width > height }
     var prompt by mutableStateOf<PagePromptRequest?>(null)
         private set
 
@@ -42,17 +45,17 @@ internal class PageUiHostState : EngineSessionUiHost {
         get() = prompt != null || fullscreen != null
 
     override fun onEnterFullscreen(view: View, requestExit: () -> Unit) {
-        fullscreenLandscape = null
+        fullscreenVideoSize = null
         fullscreen = Fullscreen(view, requestExit)
     }
 
-    override fun onFullscreenOrientationHint(landscape: Boolean) {
-        if (fullscreen != null) fullscreenLandscape = landscape
+    override fun onFullscreenVideoSize(width: Int, height: Int) {
+        if (fullscreen != null) fullscreenVideoSize = width to height
     }
 
     override fun onExitFullscreen() {
         fullscreen = null
-        fullscreenLandscape = null
+        fullscreenVideoSize = null
     }
 
     override fun onPagePrompt(request: PagePromptRequest) {

@@ -180,6 +180,7 @@ internal fun attachFocalComposeContent(
     skipFirstFrameDeferral: Boolean,
     onComposeFirstFrameRendered: () -> Unit,
     onEnterSystemPip: () -> Unit,
+    onSetAutoPip: (videoWidth: Int, videoHeight: Int) -> Unit,
     onRegisterHardwareKeyboardHandler: (((FocalKeyboardAction) -> Boolean)?) -> Unit,
     onSyncKeyboardTextInputFocus: (Boolean) -> Unit,
 ): ComposeView {
@@ -218,6 +219,7 @@ internal fun attachFocalComposeContent(
                 onInstantPendingInputConsumed = { bridge.instantPendingInput = null },
                 allowSearchAutoFocus = bridge.allowSearchAutoFocus,
                 onEnterSystemPip = onEnterSystemPip,
+                onSetAutoPip = onSetAutoPip,
                 onRegisterHardwareKeyboardHandler = onRegisterHardwareKeyboardHandler,
                 onSyncKeyboardTextInputFocus = onSyncKeyboardTextInputFocus,
                 onSyncStopSecurityState = { biometricEnabled, regularTabs ->
@@ -264,6 +266,7 @@ internal fun FocalRootCoordinator(
     onInstantPendingInputConsumed: () -> Unit,
     allowSearchAutoFocus: Boolean,
     onEnterSystemPip: () -> Unit,
+    onSetAutoPip: (videoWidth: Int, videoHeight: Int) -> Unit = { _, _ -> },
     onRegisterHardwareKeyboardHandler: (((FocalKeyboardAction) -> Boolean)?) -> Unit,
     onSyncKeyboardTextInputFocus: (Boolean) -> Unit,
     onSyncStopSecurityState: (biometricEnabled: Boolean, regularTabs: List<TabMetadataEntity>) -> Unit,
@@ -1116,6 +1119,12 @@ internal fun FocalRootCoordinator(
     val latestRequestPrivateAperture by rememberUpdatedState(requestPrivateAperture)
     LaunchedEffect(pendingLaunchMode) {
         val mode = pendingLaunchMode ?: return@LaunchedEffect
+        // Clearing the mode restarts this effect, which cancels it at the next suspension point.
+        if (mode.startsWith(FocalQuickLaunchWidget.LAUNCH_MODE_TAB_PREFIX)) {
+            val tabId = mode.removePrefix(FocalQuickLaunchWidget.LAUNCH_MODE_TAB_PREFIX)
+            val openTabs = withContext(Dispatchers.IO) { databaseProvider().tabMetadataDao().getAllActiveTabsOnce() }
+            if (openTabs.any { it.id == tabId }) sessionVm.selectTab(tabId, openTabs)
+        }
         onLaunchModeConsumed()
         when (mode) {
             FocalQuickLaunchWidget.LAUNCH_MODE_SEARCH -> {
@@ -3219,6 +3228,16 @@ internal fun FocalRootCoordinator(
                         )
                     }
 
+                    val autoPipSize = pageUiHost.fullscreenVideoSize?.takeIf {
+                        browserSettings.autoPictureInPicture &&
+                            !isPrivateAperture &&
+                            activeSession?.isPrivate != true &&
+                            // Players inside another site's frame do not report their state.
+                            activeSessionState?.activeMedia?.isPlaying != false
+                    }
+                    LaunchedEffect(autoPipSize) {
+                        onSetAutoPip(autoPipSize?.first ?: 0, autoPipSize?.second ?: 0)
+                    }
                     PageFullscreenLayer(
                         activity = activity,
                         state = pageUiHost,

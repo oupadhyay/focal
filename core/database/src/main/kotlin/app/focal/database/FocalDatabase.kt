@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         HistoryEntryEntity::class,
         DownloadRecordEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class FocalDatabase : RoomDatabase() {
@@ -288,6 +288,13 @@ abstract class FocalDatabase : RoomDatabase() {
             }
         }
 
+        /** Adds the return time of snoozed tabs without touching existing tabs. */
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tab_metadata ADD COLUMN snoozedUntilEpochMs INTEGER")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
@@ -295,6 +302,7 @@ abstract class FocalDatabase : RoomDatabase() {
             MIGRATION_4_5,
             MIGRATION_5_6,
             MIGRATION_6_7,
+            MIGRATION_7_8,
         )
 
         @Volatile

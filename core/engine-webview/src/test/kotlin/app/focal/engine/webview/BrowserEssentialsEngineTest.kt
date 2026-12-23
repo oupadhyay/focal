@@ -36,10 +36,10 @@ class BrowserEssentialsEngineTest {
 
     @Test
     fun fullscreenShapeIsReadFromTheVideoSize() {
-        assertEquals(true, WebViewSession.parseFullscreenLandscape("\"1920x1080\""))
-        assertEquals(false, WebViewSession.parseFullscreenLandscape("\"1080x1920\""))
-        assertNull(WebViewSession.parseFullscreenLandscape("\"0x0\""))
-        assertNull(WebViewSession.parseFullscreenLandscape("null"))
-        assertNull(WebViewSession.parseFullscreenLandscape(null))
+        assertEquals(1920 to 1080, WebViewSession.parseFullscreenVideoSize("\"1920x1080\""))
+        assertEquals(1080 to 1920, WebViewSession.parseFullscreenVideoSize("\"1080x1920\""))
+        assertNull(WebViewSession.parseFullscreenVideoSize("\"0x0\""))
+        assertNull(WebViewSession.parseFullscreenVideoSize("null"))
+        assertNull(WebViewSession.parseFullscreenVideoSize(null))
     }
 }

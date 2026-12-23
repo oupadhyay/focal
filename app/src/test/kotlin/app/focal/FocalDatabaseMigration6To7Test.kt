@@ -207,10 +207,10 @@ class FocalDatabaseMigration6To7Test {
         try {
             val writable = db.openHelper.writableDatabase
 
-            // Verify user_version == 7
+            // Verify user_version is the current version
             writable.query("PRAGMA user_version").use { cursor ->
                 assertTrue(cursor.moveToFirst())
-                assertEquals(7, cursor.getInt(0))
+                assertEquals(8, cursor.getInt(0))
             }
 
             // Verify PRAGMA table_info(origin_overrides) has siteThemeMode with DEFAULT 'AUTO' and no forceDarkWebSurface
@@ -344,6 +344,7 @@ class FocalDatabaseMigration6To7Test {
             assertEquals(false, db.spaceDao().getSpaceByIdOnce("work")?.autoTidyEnabled)
             assertEquals(1, db.bookmarkDao().getAllBookmarksOnce().size)
             assertEquals("tab-1", db.tabMetadataDao().getAllActiveTabsOnce().single().id)
+            assertEquals(null, db.tabMetadataDao().getAllActiveTabsOnce().single().snoozedUntilEpochMs)
             assertEquals("hist-1", db.historyDao().observeRecentHistory().first().single().id)
             assertEquals("dl-1", db.downloadRecordDao().observeRecentDownloads().first().single().id)
         } finally {
@@ -368,7 +369,7 @@ class FocalDatabaseMigration6To7Test {
             val writable = db.openHelper.writableDatabase
             writable.query("PRAGMA user_version").use { cursor ->
                 assertTrue(cursor.moveToFirst())
-                assertEquals(7, cursor.getInt(0))
+                assertEquals(8, cursor.getInt(0))
             }
             assertTrue(db.originOverrideDao().getAllOverridesOnce().isEmpty())
         } finally {
