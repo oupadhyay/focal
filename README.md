@@ -8,11 +8,11 @@
 
 ## Verified Benchmarks (Android 16 KVM Head-to-Head)
 
-Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal** (runtime metrics measured on `v0.2.8`; APK size is the `v0.3.3` arm64 release, `9.96 MiB` / `10,444,858` bytes; System WebView 133, RAM-scaled 4-tab live cap on 4 GB RAM, `RGB_565` previews, adblock & cookie shield ON), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
+Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal** (runtime metrics measured on `v0.2.8`; APK size is the `v0.4.0` arm64 release, `10.02 MiB` / `10,510,195` bytes; System WebView 133, RAM-scaled 4-tab live cap on 4 GB RAM, `RGB_565` previews, adblock & cookie shield ON), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
 
 | Metric | **Focal** | Chrome 133 | Brave 1.100 | Firefox 161 |
 | :--- | :---: | :---: | :---: | :---: |
-| **APK Size (`arm64-v8a`)** | **9.96 MiB** (#1) | ~210 MB | 203 MB | 131 MB |
+| **APK Size (`arm64-v8a`)** | **10.02 MiB** (#1) | ~210 MB | 203 MB | 131 MB |
 | **Cold Launch (`TTID`, 5-trial median)** | **532 ms** (#1) | 1,107 ms | 729 ms | 959 ms |
 | **8-Tab Total RAM (`PSS`, incl. WebView)** | **389 MB** (#1) | 680 MB | 785 MB | 918 MB |
 | **Warm Tab Open (median of 5 sites)** | **356 ms** (#1) | 1,020 ms | 1,213 ms | 789 ms |
