@@ -66,6 +66,9 @@ class DefaultVideoPosterTest {
             main.execute(guard::onPosterRequested)
 
             assertTrue("the pool must run again", laterPageLoaded.await(10, TimeUnit.SECONDS))
+            // The last reader can still be waking up while another thread runs the later page
+            pool.shutdown()
+            assertTrue("every reader must finish", pool.awaitTermination(10, TimeUnit.SECONDS))
             assertEquals(videos, finishedReaders.get())
             assertTrue(interruptedReaders.get() >= poolSize)
         } finally {
