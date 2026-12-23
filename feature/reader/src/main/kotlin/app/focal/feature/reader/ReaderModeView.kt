@@ -1110,17 +1110,6 @@ fun PageMenuAndSiteOverridesSheet(
                                     showChevron = true,
                                     onClick = onFindInPage,
                                 )
-                                if (onAddToHomeScreen != null) {
-                                    FocalHairlineDivider()
-                                    FocalMenuRow(
-                                        title = "Add to Home Screen",
-                                        icon = FocalGlyphs.Smartphone,
-                                        enabled = hasActivePage,
-                                        showChevron = true,
-                                        onClick = onAddToHomeScreen,
-                                        modifier = Modifier.testTag("page_menu_add_to_home_row"),
-                                    )
-                                }
                                 FocalHairlineDivider()
                                 FocalMenuRow(
                                     title = "Hide Elements",
@@ -1180,6 +1169,17 @@ fun PageMenuAndSiteOverridesSheet(
                                     showChevron = true,
                                     onClick = onOpenGlobalSettings,
                                 )
+                                if (onAddToHomeScreen != null) {
+                                    FocalHairlineDivider()
+                                    FocalMenuRow(
+                                        title = "Add to Home Screen",
+                                        icon = FocalGlyphs.Smartphone,
+                                        enabled = hasActivePage,
+                                        showChevron = true,
+                                        onClick = onAddToHomeScreen,
+                                        modifier = Modifier.testTag("page_menu_add_to_home_row"),
+                                    )
+                                }
                             }
                         }
                     } else {
