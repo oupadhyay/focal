@@ -1352,8 +1352,8 @@ class WebViewSession internal constructor(
                     it.copy(blockedTrackersInSession = maxOf(it.blockedTrackersInSession, nextCount))
                 }
 
-                // Returns static singleton 200 empty WebResourceResponse (zero allocations per blocked tracker!)
-                return AdblockWebResponses.toWebResourceResponse(decision)
+                // Shared response objects: no allocation for each blocked request
+                return AdblockWebResponses.toWebResourceResponse(decision, resourceType)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {

@@ -41,6 +41,18 @@ class AdblockControllerTest {
         assertEquals(0, AdblockWebResponses.EMPTY_RESPONSE_BYTES.size)
     }
 
+    /** An empty `200 OK` made nba.com parse nothing as JSON and throw. */
+    @Test
+    fun `blocked requests fail for the page, and blocked frames stay empty`() {
+        assertEquals(403, AdblockWebResponses.blockedStatus(isFrame = false).first)
+        assertEquals(200, AdblockWebResponses.blockedStatus(isFrame = true).first)
+        assertTrue(
+            "with this header, fetch and XHR would report success",
+            AdblockWebResponses.BLOCKED_HEADERS.keys.none { it.equals("Access-Control-Allow-Origin", ignoreCase = true) },
+        )
+        assertEquals("*", AdblockWebResponses.SURROGATE_HEADERS["Access-Control-Allow-Origin"])
+    }
+
     @Test
     fun `parseBase64DataUri decodes surrogate redirect payloads accurately`() {
         val parsed = AdblockWebResponses.parseBase64DataUri(
@@ -136,15 +148,15 @@ class AdblockControllerTest {
     }
 
     @Test
-    fun `ENGINE_CACHE_VERSION is 3 and resolves versioned v3 cache filenames`() {
-        assertEquals(3, NativeAdblockController.ENGINE_CACHE_VERSION)
-        assertEquals("focal_adblock_engine_v3.dat", NativeAdblockController.VERSIONED_CACHE_FILENAME)
+    fun `ENGINE_CACHE_VERSION is 4 and resolves versioned v4 cache filenames`() {
+        assertEquals(4, NativeAdblockController.ENGINE_CACHE_VERSION)
+        assertEquals("focal_adblock_engine_v4.dat", NativeAdblockController.VERSIONED_CACHE_FILENAME)
         assertEquals(
-            "focal_adblock_engine_v3.dat",
+            "focal_adblock_engine_v4.dat",
             NativeAdblockController.resolveVersionedCacheFile(File("focal_adblock_engine_v2.dat")).name,
         )
         assertEquals(
-            "focal_adblock_engine_v3.dat",
+            "focal_adblock_engine_v4.dat",
             NativeAdblockController.resolveVersionedCacheFile(File("focal_adblock_engine.dat")).name,
         )
     }
@@ -193,13 +205,13 @@ class AdblockControllerTest {
         val controller = NativeAdblockController(autoLoadNativeLibrary = false)
         try {
             // Third-party CMP scripts blocked when includeCookieBanners = true
-            val onetrust = controller.checkNetworkRequest(
-                requestUrl = "https://cdn.cookielaw.org/scripttemplates/otSDKStub.js",
+            val didomi = controller.checkNetworkRequest(
+                requestUrl = "https://sdk.privacy-center.org/loader.js",
                 sourceUrl = "https://news.example.com/story",
                 resourceType = "script",
                 includeCookieBanners = true,
             )
-            assertTrue(onetrust.matched)
+            assertTrue(didomi.matched)
 
             val cookiebot = controller.checkNetworkRequest(
                 requestUrl = "https://consent.cookiebot.com/uc.js",
@@ -209,10 +221,20 @@ class AdblockControllerTest {
             )
             assertTrue(cookiebot.matched)
 
+            // Sites can wait for the main OneTrust script, so only its banner is hidden
+            assertFalse(
+                controller.checkNetworkRequest(
+                    requestUrl = "https://cdn.cookielaw.org/scripttemplates/otSDKStub.js",
+                    sourceUrl = "https://news.example.com/story",
+                    resourceType = "script",
+                    includeCookieBanners = true,
+                ).matched,
+            )
+
             // Repeated identical blocked request must NOT be cached -> totalBlockedCount increments exactly
             assertTrue(
                 controller.checkNetworkRequest(
-                    requestUrl = "https://cdn.cookielaw.org/scripttemplates/otSDKStub.js",
+                    requestUrl = "https://sdk.privacy-center.org/loader.js",
                     sourceUrl = "https://news.example.com/story",
                     resourceType = "script",
                     includeCookieBanners = true,
@@ -223,7 +245,7 @@ class AdblockControllerTest {
             // Toggling includeCookieBanners = false allows those exact requests without incrementing counter
             assertFalse(
                 controller.checkNetworkRequest(
-                    requestUrl = "https://cdn.cookielaw.org/scripttemplates/otSDKStub.js",
+                    requestUrl = "https://sdk.privacy-center.org/loader.js",
                     sourceUrl = "https://news.example.com/story",
                     resourceType = "script",
                     includeCookieBanners = false,

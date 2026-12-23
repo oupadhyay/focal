@@ -116,10 +116,9 @@ object AdblockWebResponses {
     val EMPTY_RESPONSE_BYTES: ByteArray = ByteArray(0)
 
     /**
-     * Permissive CORS headers on blocked 204 responses so blocked third-party XHR/fetch beacons
-     * fail silently without noisy CORS console exceptions or retry storms on the page main thread.
+     * Permissive CORS headers so a page can read a `$redirect` surrogate from another origin.
      */
-    val CORS_BLOCKED_HEADERS: Map<String, String> = mapOf(
+    val SURROGATE_HEADERS: Map<String, String> = mapOf(
         "Access-Control-Allow-Origin" to "*",
         "Access-Control-Allow-Methods" to "GET, POST, OPTIONS, HEAD",
         "Cache-Control" to "no-store",
@@ -140,40 +139,56 @@ object AdblockWebResponses {
     }
 
     /**
-     * Singleton `200 OK` empty [WebResourceResponse] initialized lazily (`PUBLICATION`) so JVM unit
-     * tests without Android framework mocks can load [AdblockWebResponses] safely while Android
-     * runtime reuses one allocation-free instance for the lifetime of the process.
+     * Status and headers of a blocked request. The request must fail, as it does in other content
+     * blockers: sites handle a failed request, but an empty `200 OK` breaks code that parses the body
+     * (nba.com failed to parse one as JSON). An error status makes scripts, styles and
+     * images fail. Without an `Access-Control-Allow-Origin` header, `fetch` and XHR to another origin
+     * fail with a network error.
+     *
+     * A frame gets an empty page instead, because WebView would show its error page in the ad slot.
      */
-    val BLOCKED_WEB_RESOURCE_RESPONSE: WebResourceResponse by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        WebResourceResponse(
-            "text/plain",
-            "utf-8",
-            200,
-            "OK",
-            CORS_BLOCKED_HEADERS,
-            ZeroAllocationEmptyInputStream,
-        )
+    internal fun blockedStatus(isFrame: Boolean): Pair<Int, String> =
+        if (isFrame) 200 to "OK" else 403 to "Blocked"
+
+    internal val BLOCKED_HEADERS: Map<String, String> = mapOf("Cache-Control" to "no-store")
+
+    /**
+     * Shared blocked responses, created lazily (`PUBLICATION`) so JVM unit tests without Android
+     * framework mocks can load [AdblockWebResponses] while Android reuses one instance of each.
+     */
+    private val blockedResource: WebResourceResponse by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        createBlockedResponse(mimeType = "text/plain", isFrame = false)
+    }
+
+    private val blockedFrame: WebResourceResponse by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        createBlockedResponse(mimeType = "text/html", isFrame = true)
+    }
+
+    private fun createBlockedResponse(mimeType: String, isFrame: Boolean): WebResourceResponse {
+        val (status, reason) = blockedStatus(isFrame)
+        return WebResourceResponse(mimeType, "utf-8", status, reason, BLOCKED_HEADERS, ZeroAllocationEmptyInputStream)
     }
 
     /**
      * Converts a [BlockDecision] into a [WebResourceResponse] for `shouldInterceptRequest`,
      * returning `null` when allowed (`matched == false`) so WebView proceeds with normal network I/O.
      */
-    fun toWebResourceResponse(decision: BlockDecision): WebResourceResponse? {
+    fun toWebResourceResponse(decision: BlockDecision, resourceType: String): WebResourceResponse? {
         if (!decision.matched) return null
 
+        val isFrame =
+            RustAdblockBridge.resourceTypeToCode(resourceType) == RustAdblockBridge.RESOURCE_TYPE_SUBDOCUMENT
+        val blocked = if (isFrame) blockedFrame else blockedResource
         val redirectUri = decision.redirectBody
-        if (redirectUri.isNullOrEmpty()) {
-            return BLOCKED_WEB_RESOURCE_RESPONSE
-        }
+        if (redirectUri.isNullOrEmpty()) return blocked
 
-        val parsed = parseBase64DataUri(redirectUri) ?: return BLOCKED_WEB_RESOURCE_RESPONSE
+        val parsed = parseBase64DataUri(redirectUri) ?: return blocked
         return WebResourceResponse(
             parsed.first,
             "utf-8",
             200,
             "OK",
-            CORS_BLOCKED_HEADERS,
+            SURROGATE_HEADERS,
             ByteArrayInputStream(parsed.second),
         )
     }

@@ -151,9 +151,33 @@ class CookieBannerRemoverScriptsTest {
         assertTrue(script.contains("setProperty('overflow','auto','important')"))
         assertTrue(script.contains("setProperty('position','static','important')"))
         assertTrue(script.contains("setProperty('pointer-events','auto','important')"))
-        assertTrue(script.contains("zi<999"))
-        assertTrue(script.contains("vw*0.85"))
-        assertTrue(script.contains("vh*0.85"))
+        assertTrue(script.contains("isEmptyOverlay(kids[k],999)"))
+        assertTrue(script.contains("(window.innerWidth||1)*0.85"))
+        assertTrue(script.contains("(window.innerHeight||1)*0.85"))
+        assertTrue("the dimmed layer behind a removed dialog must go too", script.contains("if(box)clearBackdrop(box);"))
+    }
+
+    @Test
+    fun `reject labels from real banners are recognized and accept labels are not`() {
+        val script = CookieBannerRemoverScripts.COOKIE_BANNER_REMOVER_JS
+        val pattern = requireNotNull(Regex("var REJECT_RE=/(.+)/i;").find(script)).groupValues[1]
+        val reject = Regex(pattern, RegexOption.IGNORE_CASE)
+        listOf(
+            "Reject additional cookies",
+            "Reject all",
+            "Reject all cookies",
+            "Decline optional cookies",
+            "Reject non-essential cookies",
+            "Refuse",
+            "Only necessary cookies",
+        ).forEach { assertTrue(it, reject.containsMatchIn(it)) }
+        listOf(
+            "Accept additional cookies",
+            "Accept necessary only",
+            "Reject and pay",
+            "Decline the invitation",
+            "Cookies",
+        ).forEach { assertFalse(it, reject.containsMatchIn(it)) }
     }
 
     @Test

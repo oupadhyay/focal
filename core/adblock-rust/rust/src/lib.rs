@@ -116,6 +116,10 @@ pub const STARTER_FILTER_RULES: &[&str] = &[
     "/ads/ad-banner.$image,script,subdocument",
     "/adserver/impression?$image,ping,xmlhttprequest,third-party",
     "/pixel/tracker.gif$image,third-party",
+    // --- Exceptions to the community lists ---
+    // The OneTrust script loads, so its country lookup must work too. Without an answer it never
+    // reports a consent state, and parts of sites that wait for it fail (npr.org audio player).
+    "@@||geolocation.onetrust.com/cookieconsentpub/",
     // --- Pre-Paint Cosmetic Hide Rules (Generic + Attribute Selectors) ---
     "##.ad-slot",
     "##.ad-banner",
@@ -127,8 +131,8 @@ pub const STARTER_FILTER_RULES: &[&str] = &[
     "###ad-leaderboard",
     "###google_ads_frame",
     "##[id^=\"google_ads_iframe\"]",
-    "##[data-ad-slot]",
-    "##[data-ad-client]",
+    // No bare `[data-ad-slot]` or `[data-ad-client]` rule: nba.com puts `data-ad-slot` on the
+    // container of its whole main column. `ins.adsbygoogle` covers the AdSense units.
     "##ins.adsbygoogle",
     "##iframe[src*=\"doubleclick.net\"]",
 ];
@@ -145,15 +149,15 @@ pub const STARTER_FILTER_RULES: &[&str] = &[
 ///   zero `*`, zero attribute-substring selectors) to preserve Focal's 120Hz pre-paint budget.
 pub const COOKIE_STARTER_RULES: &[&str] = &[
     // --- OneTrust / Optanon / CookiePro ($third-party) ---
-    "||cdn.cookielaw.org^$third-party",
+    // `cdn.cookielaw.org` and `cookie-cdn.cookiepro.com` are not here on purpose. Sites can
+    // wait for this script, so EasyList Cookie blocks it only on listed sites. The cosmetic rules
+    // below hide the banner instead.
     "||cdn-ukwest.onetrust.com^$third-party",
     "||cdn-apac.onetrust.com^$third-party",
     "||cdn-emea.onetrust.com^$third-party",
     "||cdn.onetrust.com^$third-party",
-    "||geolocation.onetrust.com^$third-party",
     "||privacyportal.onetrust.com^$third-party",
     "||optanon.blob.core.windows.net^$third-party",
-    "||cookie-cdn.cookiepro.com^$third-party",
     "||cookiepro.blob.core.windows.net^$third-party",
     // --- Cookiebot ($third-party) ---
     "||consent.cookiebot.com^$third-party",
@@ -1431,11 +1435,6 @@ mod tests {
 
         let third_party_cmp_requests = [
             (
-                "https://cdn.cookielaw.org/scripttemplates/otSDKStub.js",
-                "https://news.example.com/article",
-                "script",
-            ),
-            (
                 "https://cdn-ukwest.onetrust.com/scripttemplates/202601.1.0/otBannerSdk.js",
                 "https://shop.example.co.uk/",
                 "script",
@@ -1496,6 +1495,35 @@ mod tests {
                 "Expected third-party CMP request {req} to be allowed when include_cookie_banners=false"
             );
         }
+
+        // A page can put ad attributes on its main container (nba.com), so they hide nothing alone
+        let pre_paint_css = engine.cosmetic_css_for_url_with_options("https://www.nba.com/", true);
+        assert!(!pre_paint_css.contains("[data-ad-slot]"));
+        assert!(!pre_paint_css.contains("[data-ad-client]"));
+        assert!(pre_paint_css.contains("ins.adsbygoogle"));
+
+        // Sites can wait for the main OneTrust script, so it loads and only its banner is hidden
+        for req in [
+            "https://cdn.cookielaw.org/scripttemplates/otSDKStub.js",
+            "https://cookie-cdn.cookiepro.com/scripttemplates/otSDKStub.js",
+        ] {
+            let decision =
+                engine.check_network_request_with_options(req, "https://news.example.com/", "script", true);
+            assert!(!decision.matched, "{req} must load");
+        }
+        assert!(engine
+            .cosmetic_css_for_url_with_options("https://news.example.com/", true)
+            .contains("#onetrust-consent-sdk"));
+
+        // Its country lookup works even with the EasyList Cookie rule that blocks it
+        let with_list = FocalAdblockEngine::from_rules(&["||geolocation.onetrust.com^$third-party"], true);
+        let lookup = with_list.check_network_request_with_options(
+            "https://geolocation.onetrust.com/cookieconsentpub/v1/geo/location",
+            "https://www.npr.org/",
+            "xhr",
+            true,
+        );
+        assert!(!lookup.matched);
 
         // First-party requests on CMP vendor domains must NEVER be blocked!
         let first_party_cmp_requests = [

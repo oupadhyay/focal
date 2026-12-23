@@ -964,13 +964,14 @@ private fun LinkPeekWebPreview(
                     val reqUri = req.url ?: return null
                     val scheme = reqUri.scheme?.lowercase()
                     if (scheme == "data" || scheme == "blob") return null
+                    val resourceType = inferPeekAdblockResourceType(req)
                     val decision = adblockController.checkNetworkRequest(
                         requestUrl = reqUri.toString(),
                         sourceUrl = cleanUrl,
-                        resourceType = inferPeekAdblockResourceType(req),
+                        resourceType = resourceType,
                         includeCookieBanners = blockCookieBannersRef.get(),
                     )
-                    return AdblockWebResponses.toWebResourceResponse(decision)
+                    return AdblockWebResponses.toWebResourceResponse(decision, resourceType)
                 }
 
                 override fun onRenderProcessGone(

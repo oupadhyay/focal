@@ -67,7 +67,7 @@ class NativeAdblockController(
     /**
      * Bootstraps or refreshes the native engine on [Dispatchers.IO] using Brave's compact `.dat`
      * binary snapshot derived from [cacheFile] with an explicit ruleset version suffix
-     * (e.g. `focal_adblock_engine_v3.dat`):
+     * (e.g. `focal_adblock_engine_v4.dat`):
      * - When the versioned cache file exists and is valid, deserializes the `.dat` snapshot in
      *   `< 5ms` without re-parsing text rules.
      * - When missing, outdated, or corrupt, compiles starter rules off the UI thread, atomically
@@ -258,7 +258,7 @@ class NativeAdblockController(
         includeCookieBanners: Boolean,
     ): WebResourceResponse? {
         val decision = checkNetworkRequest(requestUrl, sourceUrl, resourceType, includeCookieBanners)
-        return AdblockWebResponses.toWebResourceResponse(decision)
+        return AdblockWebResponses.toWebResourceResponse(decision, resourceType)
     }
 
     override fun cosmeticCssForUrl(url: String): String =
@@ -463,7 +463,8 @@ class NativeAdblockController(
     }
 
     companion object {
-        const val ENGINE_CACHE_VERSION: Int = 3
+        /** Raise this when the built-in rules change, or updated apps keep the old rules. */
+        const val ENGINE_CACHE_VERSION: Int = 4
         const val LEGACY_CACHE_FILENAME: String = "focal_adblock_engine.dat"
         const val VERSIONED_CACHE_FILENAME: String = "focal_adblock_engine_v$ENGINE_CACHE_VERSION.dat"
 
@@ -739,15 +740,12 @@ class NativeAdblockController(
 
         /** Pure-Kotlin fallback CMP third-party host set mirroring Rust `COOKIE_STARTER_RULES`. */
         private val FALLBACK_COOKIE_THIRD_PARTY_HOSTS: Set<String> = setOf(
-            "cdn.cookielaw.org",
             "cdn-ukwest.onetrust.com",
             "cdn-apac.onetrust.com",
             "cdn-emea.onetrust.com",
             "cdn.onetrust.com",
-            "geolocation.onetrust.com",
             "privacyportal.onetrust.com",
             "optanon.blob.core.windows.net",
-            "cookie-cdn.cookiepro.com",
             "cookiepro.blob.core.windows.net",
             "consent.cookiebot.com",
             "consentcdn.cookiebot.com",

@@ -72,7 +72,7 @@ var ATTR_RE=/cookie|consent|gdpr|ccpa|privacy[-_ ]?banner|\bcmp\b|cmp[-_]|[-_]cm
 var VOCAB_RE=/\b(?:cookies?|consent(?:ement|imiento)?|gdpr|ccpa|privacy\s+(?:preferences|choices|settings)|tracking\s+technologies|third[- ]party\s+cookies|personal\s+data|we\s+value\s+your\s+privacy|this\s+(?:site|website)\s+uses\s+cookies|datenschutz|einwilligung|zustimmung|privacidad|consenso|privacybeleid|toestemming|voorkeuren)\b|confidentialit[eé]|vie\s+priv[eé]e|pol[ií]tica\s+de\s+cookies|informativa\s+sulla\s+privacy/i;
 var NEG_ACCEPT_RE=/^(?:do\s+not\s+accept|continue\s+without\s+(?:accepting|agreeing))$/i;
 var FORBID_RE=/\b(?:accept|allow|agree|delete|sign\s*out|log\s*out|unsubscribe|manage|settings|customize)\b/i;
-var REJECT_RE=/^(?:deny(?:\s+all)?|reject(?:\s+all|\s+non[- ]?essential(?:\s+cookies)?)?|decline(?:\s+all)?|refuse(?:\s+all)?|opt[- ]?out|no\s*,?\s*thanks?|necessary\s+only|only\s+necessary(?:\s+cookies)?|essential\s+only|only\s+essential(?:\s+cookies)?|strictly\s+necessary(?:\s+only)?|alle\s+ablehnen|ablehnen|tout\s+refuser|refuser|rechazar(?:\s+todo)?|rifiuta(?:\s+tutto)?|weigeren)$/i;
+var REJECT_RE=/^(?:deny(?:\s+all)?|(?:reject|decline|refuse)(?:\s+(?:all|additional|optional|analytics|non[- ]?(?:essential|necessary)))?(?:\s+cookies)?|opt[- ]?out|no\s*,?\s*thanks?|necessary\s+only|only\s+necessary(?:\s+cookies)?|essential\s+only|only\s+essential(?:\s+cookies)?|strictly\s+necessary(?:\s+only)?|alle\s+ablehnen|ablehnen|tout\s+refuser|refuser|rechazar(?:\s+todo)?|rifiuta(?:\s+tutto)?|weigeren)$/i;
 var LOCK_CLS=['onetrust-no-scroll','didomi-popup-open','qc-cmp2-showing','sp-message-open','cky-modal-open','osano-cm-window--open','iubenda-cs-visible','modal-open','no-scroll','noscroll','overflow-hidden'];
 var SKIP={HTML:1,BODY:1,MAIN:1,ARTICLE:1,NAV:1,HEADER:1,SCRIPT:1,STYLE:1,NOSCRIPT:1,LINK:1,META:1,TEMPLATE:1,SVG:1};
 var DELAYS=[50,450,1400,2800];
@@ -106,6 +106,28 @@ function isRejectBtn(b){
   if(FORBID_RE.test(lbl))return false;
   return REJECT_RE.test(lbl);
 }
+function hasVisible(el){
+  var ns=el.querySelectorAll('img,video,canvas,iframe,main,article,input');
+  for(var i=0;i<ns.length&&i<60;i++){if(ns[i].getClientRects().length)return true;}
+  return false;
+}
+function isEmptyOverlay(el,minZ){
+  if(!el||el.nodeType!==1||SKIP[el.tagName])return false;
+  var s=css(el);
+  if(!s||s.display==='none'||s.visibility==='hidden'||s.position!=='fixed')return false;
+  if(minZ){var z=parseInt(s.zIndex,10);if(isNaN(z)||z<minZ)return false;}
+  var r=el.getBoundingClientRect();
+  if(r.width<(window.innerWidth||1)*0.85||r.height<(window.innerHeight||1)*0.85)return false;
+  var t=(typeof el.innerText==='string'?el.innerText:(el.textContent||'')).trim();
+  return t.length===0&&!hasVisible(el);
+}
+/* The dimmed layer is often the parent or a sibling of the dialog that was removed */
+function clearBackdrop(box){
+  for(var n=box,d=0;n&&n!==document.body&&d<4;n=n.parentElement,d++){
+    var p=n.parentElement,ks=p?p.children:[];
+    for(var i=0;i<ks.length&&i<30;i++){if(ks[i]!==box&&isEmptyOverlay(ks[i],0))hideEl(ks[i]);}
+  }
+}
 function unlockScroll(){
   var de=document.documentElement,bd=document.body,tg=[de,bd];
   var dh=Math.max(de?de.scrollHeight:0,bd?bd.scrollHeight:0),sc=dh>(window.innerHeight||0);
@@ -126,22 +148,11 @@ function unlockScroll(){
     }catch(_){}
   }
   if(!bd)return;
-  var vw=window.innerWidth||1,vh=window.innerHeight||1,kids=bd.children;
-  for(var k=0;k<kids.length&&k<60;k++){
-    var ov=kids[k];
-    if(!ov||SKIP[ov.tagName])continue;
-    var os=css(ov);
-    if(!os||os.display==='none'||os.visibility==='hidden'||os.position!=='fixed')continue;
-    var zi=parseInt(os.zIndex,10);
-    if(isNaN(zi)||zi<999)continue;
-    var or=ov.getBoundingClientRect();
-    if(or.width<vw*0.85||or.height<vh*0.85)continue;
-    var ot=(typeof ov.innerText==='string'?ov.innerText:(ov.textContent||'')).trim();
-    if(ot.length===0&&!ov.querySelector('img,video,canvas,iframe,main,article,input'))hideEl(ov);
-  }
+  var kids=bd.children;
+  for(var k=0;k<kids.length&&k<60;k++){if(isEmptyOverlay(kids[k],999))hideEl(kids[k]);}
 }
 function stageC(box){
-  setTimeout(function(){try{if(box&&vis(box))hideEl(box);unlockScroll();}catch(_){}},180);
+  setTimeout(function(){try{if(box&&vis(box))hideEl(box);if(box)clearBackdrop(box);unlockScroll();}catch(_){}},180);
 }
 function stageA(){
   var i,btn,box,hasCmp=false;
