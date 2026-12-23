@@ -88,7 +88,7 @@ internal fun findStalledPosterReaders(): List<Thread> {
     val threads = arrayOfNulls<Thread>(root.activeCount() + THREAD_COUNT_MARGIN)
     val count = root.enumerate(threads, true)
     return threads.take(count).filterNotNull().filter { thread ->
-        thread.name.startsWith(WEBVIEW_WORKER_NAME_PREFIX) && isWaitingInPosterPipe(thread.stackTrace)
+        WEBVIEW_WORKER_NAME_PREFIXES.any(thread.name::startsWith) && isWaitingInPosterPipe(thread.stackTrace)
     }
 }
 
@@ -97,6 +97,7 @@ internal fun isWaitingInPosterPipe(stack: Array<StackTraceElement>): Boolean =
         stack.any { it.className.startsWith("org.chromium.") } &&
         stack.none { it.className.startsWith("app.focal.") }
 
-// Linux keeps 15 characters of "ThreadPoolForegroundWorker"
-private const val WEBVIEW_WORKER_NAME_PREFIX = "ThreadPoolForeg"
+// Linux keeps 15 characters of "ThreadPoolForegroundWorker", or "TaskSchedulerForegroundWorker" in
+// WebView 74, which comes with Android 10
+private val WEBVIEW_WORKER_NAME_PREFIXES = listOf("ThreadPoolForeg", "TaskSchedulerFo")
 private const val THREAD_COUNT_MARGIN = 16
