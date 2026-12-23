@@ -999,8 +999,10 @@ class FocalComposeUiHarnessTest {
 
     @Test
     fun historySheet_groupsByDay_filtersLocally_andOpensSelectedEntry() {
-        val now = System.currentTimeMillis()
-        val dayMs = 24L * 60L * 60L * 1000L
+        // Calendar days, not hours before now: 25 hours ago is not "Yesterday" just after midnight
+        val zone = java.time.ZoneId.systemDefault()
+        val today = java.time.LocalDate.now(zone)
+        fun noonDaysAgo(days: Long) = today.minusDays(days).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
         var openedUrl: String? = null
         val entries = persistentListOf(
             HistoryEntryEntity(
@@ -1008,7 +1010,7 @@ class FocalComposeUiHarnessTest {
                 url = "https://github.com/oupadhyay/focal",
                 domain = "github.com",
                 title = "oupadhyay/focal · Android Browser",
-                visitedAtEpochMs = now - 60_000L,
+                visitedAtEpochMs = today.atStartOfDay(zone).toInstant().toEpochMilli(),
                 visitCount = 5,
             ),
             HistoryEntryEntity(
@@ -1016,7 +1018,7 @@ class FocalComposeUiHarnessTest {
                 url = "https://arstechnica.com/gadgets/",
                 domain = "arstechnica.com",
                 title = "Ars Technica Gadgets",
-                visitedAtEpochMs = now - dayMs - 3_600_000L,
+                visitedAtEpochMs = noonDaysAgo(1),
                 visitCount = 2,
             ),
             HistoryEntryEntity(
@@ -1024,7 +1026,7 @@ class FocalComposeUiHarnessTest {
                 url = "https://en.wikipedia.org/wiki/Optical_glass",
                 domain = "en.wikipedia.org",
                 title = "Optical glass — Wikipedia",
-                visitedAtEpochMs = now - 5L * dayMs,
+                visitedAtEpochMs = noonDaysAgo(5),
                 visitCount = 1,
             ),
         )
