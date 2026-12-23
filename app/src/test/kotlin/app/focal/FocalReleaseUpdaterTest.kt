@@ -205,4 +205,25 @@ class FocalReleaseUpdaterTest {
         assertFalse(FocalReleaseVersionMath.areSignerDigestSetsMatching(setOf(certA, certB), setOf(certA)))
         assertFalse(FocalReleaseVersionMath.areSignerDigestSetsMatching(setOf(certA), setOf(certB)))
     }
+
+    @Test
+    fun isUpdateSignerAccepted_trustsOnlyTheInstalledKeyOrOurReleaseKeyWithTheInstalledKeyInItsHistory() {
+        val devKey = "d".repeat(64)
+        val attackerKey = "e".repeat(64)
+        val releaseKey = FocalReleaseVersionMath.RELEASE_SIGNER_SHA256
+        fun accepted(installed: Set<String>, signers: Set<String>, history: Set<String>) =
+            FocalReleaseVersionMath.isUpdateSignerAccepted(installed, signers, history)
+
+        assertTrue("Same key", accepted(setOf(devKey), setOf(devKey), setOf(devKey)))
+        assertTrue("Move to the release key", accepted(setOf(devKey), setOf(releaseKey), setOf(devKey, releaseKey)))
+        assertTrue("After the move", accepted(setOf(releaseKey), setOf(releaseKey), setOf(devKey, releaseKey)))
+
+        // The dev key is public, so an attacker can build a valid history from it to their own key.
+        assertFalse(accepted(setOf(devKey), setOf(attackerKey), setOf(devKey, attackerKey)))
+        assertFalse("Back to the public key", accepted(setOf(releaseKey), setOf(devKey), setOf(devKey)))
+        assertFalse("No history", accepted(setOf(devKey), setOf(releaseKey), setOf(releaseKey)))
+        assertFalse("Unknown installed key", accepted(setOf(attackerKey), setOf(releaseKey), setOf(devKey, releaseKey)))
+        assertFalse("Nothing installed", accepted(emptySet(), setOf(releaseKey), setOf(devKey, releaseKey)))
+        assertFalse("Unsigned", accepted(setOf(devKey), emptySet(), setOf(devKey)))
+    }
 }

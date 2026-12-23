@@ -328,6 +328,8 @@ jobs:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: [android-and-rust, android-emulator-smoke, desktop-extension-and-relay]
     runs-on: ubuntu-24.04
+    # Holds the release signing secrets. Only this job can read them, and it runs no build tools.
+    environment: release
     permissions:
       contents: write
     steps:
@@ -341,12 +343,38 @@ jobs:
         with:
           path: release-artifacts
 
-      - name: Stage release assets and generate SHA256SUMS.txt
+      - name: Stage release assets
         run: |
           mkdir -p release-dist
           cp release-artifacts/focal-android-apk/focal-arm64-v8a.apk release-dist/focal-arm64-v8a.apk
           cp release-artifacts/focal-emulator-apks/app-x86_64-release.apk release-dist/focal-x86_64.apk
           cp release-artifacts/focal-bridge-desktop-extension/focal-bridge-extension.zip release-dist/focal-bridge-extension.zip
+
+      # `focal.signWithReleaseKey` stays false until every user can reach a version whose updater
+      # accepts the new key (see SECURITY.md). Once it is true, a missing secret stops the release.
+      - name: Sign release APKs with the private release key
+        env:
+          FOCAL_RELEASE_KEYSTORE_BASE64: ${{ secrets.FOCAL_RELEASE_KEYSTORE_BASE64 }}
+          FOCAL_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.FOCAL_RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          if ! grep -qE '^focal\.signWithReleaseKey=true[[:space:]]*$' gradle.properties; then
+            echo "focal.signWithReleaseKey is not true. Keeping the dev signature."
+            exit 0
+          fi
+          if [ -z "$FOCAL_RELEASE_KEYSTORE_BASE64" ] || [ -z "$FOCAL_RELEASE_KEYSTORE_PASSWORD" ]; then
+            echo "ERROR: the release signing secrets are missing from the 'release' environment"
+            exit 1
+          fi
+          export FOCAL_RELEASE_KEYSTORE="$RUNNER_TEMP/focal-release.jks"
+          trap 'rm -f "$FOCAL_RELEASE_KEYSTORE"' EXIT
+          (umask 077; base64 -d <<<"$FOCAL_RELEASE_KEYSTORE_BASE64" > "$FOCAL_RELEASE_KEYSTORE")
+          unset FOCAL_RELEASE_KEYSTORE_BASE64
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          export APKSIGNER
+          bash scripts/sign-release.sh release-dist/focal-arm64-v8a.apk release-dist/focal-x86_64.apk
+
+      - name: Generate SHA256SUMS.txt
+        run: |
           (
             cd release-dist
             sha256sum focal-arm64-v8a.apk focal-x86_64.apk focal-bridge-extension.zip > SHA256SUMS.txt

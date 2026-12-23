@@ -50,6 +50,14 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
    - The back/forward page cache is on only for the visible regular tab. Never enable it for private tabs.
    - Search Suggestions stay opt-in and never run in private tabs. Private Reader Listen uses on-device voices only.
    - Keep `android:taskAffinity=""` on `.FocalIntentRouterActivity`. Without it, Back from a Quick Window returns to Focal instead of the calling app.
+7. **Snoozed Tabs, Page Menu & Settings Search:**
+   - A snoozed tab is a `tab_metadata` row with `isArchived = 1` and `snoozedUntilEpochMs` set (Room v8). Queries and deletes for tidied tabs must exclude it. Private tabs cannot be snoozed.
+   - In the `pendingLaunchMode` effect, call `onLaunchModeConsumed()` after any suspending work. It restarts the effect and cancels what is still running.
+   - `PageMenuLayout` decides page menu order. Add new `PageMenuAction` entries at the end of their card, keep their `id` forever, and keep Settings visible without scrolling at Pixel 6 size.
+   - Each `SettingsSearchIndex` title must equal its row title. `SettingsSearchAndPageMenuLayoutComposeTest` checks every entry.
+8. **Release Signing:**
+   - `app/focal-dev.keystore` is public. The private release key is never in the repo; `focal.signWithReleaseKey` turns it on for CI (`scripts/sign-release.sh`, publish job only). Read "Release Signing Key" in `SECURITY.md` before you change that switch.
+   - `FocalReleaseUpdater.getArchivePackageInfo` needs `GET_SIGNATURES` before Android 13. Without it, Android 10 finds no certificates and refuses every update.
 
 ## Local Verification, CI & Release Guardrails
 - **Canonical local verification gate** (zero compiler warnings tolerated; `:app:assembleRelease` requires Rust `cargo-ndk` + Android NDK and is built in CI):

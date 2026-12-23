@@ -17,7 +17,7 @@ Please include:
 When Focal updates itself in-app from GitHub Releases (`FocalReleaseUpdater`):
 - **HTTPS-only transport**: Every API call, asset download, and redirect hop strictly enforces `https://`.
 - **SHA-256 verification**: Downloads are hashed on-the-fly and verified against the release's `SHA256SUMS.txt` manifest before staging.
-- **On-device package & signature check**: Before committing to Android's `PackageInstaller.Session`, Focal inspects the downloaded APK via `PackageManager.getPackageArchiveInfo` to confirm `packageName == "app.focal"`, monotonic `longVersionCode > installedVersionCode`, and a matching signing certificate digest.
+- **On-device package & signature check**: Before committing to Android's `PackageInstaller.Session`, Focal inspects the downloaded APK via `PackageManager.getPackageArchiveInfo` to confirm `packageName == "app.focal"`, monotonic `longVersionCode > installedVersionCode`, and a signing certificate that is either the installed one or the Focal release certificate with the installed one in its signed key history.
 
 ### 2. Zero-Account E2EE Continuity (`Focal Bridge`)
 > *Note: Disabled in `v0.2.0` release builds (`FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED = false`) and deferred in [`TODO.md`](TODO.md).*
@@ -34,6 +34,18 @@ When Focal updates itself in-app from GitHub Releases (`FocalReleaseUpdater`):
 - Private Aperture (`◎`) uses an isolated ephemeral WebView profile (`focal_ephemeral`) with zero Room/disk persistence.
 - **HTTPS-First Mode (default ON)**: Eligible `http://` GET navigations (excluding `localhost`, `.localhost`, `.local`, single-label hosts, private/loopback/link-local/CGNAT IPs, and non-80 ports) are opportunistically upgraded to `https://` in [`HttpsFirstPolicy.kt`](core/engine-webview/src/main/kotlin/app/focal/engine/webview/HttpsFirstPolicy.kt) and [`WebViewSession.kt`](core/engine-webview/src/main/kotlin/app/focal/engine/webview/WebViewSession.kt). On connection/TLS/SSL error, 3 s timeout, or redirect-back loop, Focal silently falls back to the original `http://` URL (never on `OFFLINE`, `DNS_FAILURE`, or `ERR_NETWORK_CHANGED`) and remembers the host strictly in RAM (256-entry LRU, 1 h TTL, isolated between regular and Private Aperture sessions, wiped on exit and Clear Browsing Data). Originally `https://` URLs remain strictly fail-closed and **never** downgrade or bypass TLS errors.
 - `android:usesCleartextTraffic="true"` is enabled solely for user-initiated web browsing inside WebView (`http://` links, HTTPS-First fallbacks on HTTP-only hosts, `localhost`/LAN devices, and captive portals) and user-initiated downloads. Every first-party control-plane client (`FocalReleaseUpdater`, `AdblockFilterListManager`, `UrlConnectionCloudTransport`, and `SyncRelaySessionManager`) enforces `https://` / `wss://` in code with automatic redirect following disabled, and `FaviconCache` blocks `https://` → `http://` redirect downgrades.
+
+---
+
+## Release Signing Key
+
+Releases up to and including `v0.4.0` are signed with the public dev keystore described below. Anyone can sign an APK with that key, so it proves nothing about who built an APK. Focal is moving to a private release key:
+
+- **SHA-256 fingerprint of the release certificate**: `eafb09527274364b0270e90045982330d298d0a769a1bd9443cabb49003826ab`
+- **Key history**: `app/focal-release.lineage` is a public file, signed by both keys, that lets Android install a release-key APK over a dev-key APK and keep its data. After that, Android refuses APKs signed with the dev key.
+- **Order**: the updater in versions before `v0.4.0` refuses any change of certificate. `v0.4.0` still uses the dev key but accepts the new one. Set `focal.signWithReleaseKey=true` in `gradle.properties` only in a later release. A person who skips `v0.4.0` must install the newer APK from GitHub once by hand; Android keeps their data.
+- **Storage**: the private key and its password are secrets (`FOCAL_RELEASE_KEYSTORE_BASE64`, `FOCAL_RELEASE_KEYSTORE_PASSWORD`) of the `release` GitHub environment. Only the publish job reads them. That job runs `scripts/sign-release.sh` and no build tools.
+- **Never go back**: after one release with the new key, do not publish a dev-signed APK again. Installed copies would refuse it.
 
 ---
 

@@ -62,6 +62,9 @@ object FocalReleaseVersionMath {
     const val DEFAULT_AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1_000L
     const val MAX_APK_DOWNLOAD_BYTES: Long = 150L * 1024L * 1024L
 
+    /** SHA-256 of the private release signing certificate that replaces the public development key. */
+    const val RELEASE_SIGNER_SHA256 = "eafb09527274364b0270e90045982330d298d0a769a1bd9443cabb49003826ab"
+
     val ALLOWED_RELEASE_HOSTS: Set<String> = setOf(
         "github.com",
         "api.github.com",
@@ -142,6 +145,24 @@ object FocalReleaseVersionMath {
     ): Boolean {
         if (installedSigners.isEmpty() || archiveSigners.isEmpty()) return false
         return installedSigners == archiveSigners
+    }
+
+    /**
+     * Accepts an update signed with the installed key, or one moved to [RELEASE_SIGNER_SHA256] whose
+     * signed key history contains the installed key.
+     *
+     * The old dev key is public, so anyone can build a valid key history that starts with it. Android
+     * accepts such an APK over a dev-signed install. Only this exact new certificate is trusted here.
+     */
+    fun isUpdateSignerAccepted(
+        installedSigners: Set<String>,
+        archiveSigners: Set<String>,
+        archiveSignerHistory: Set<String>,
+    ): Boolean {
+        if (areSignerDigestSetsMatching(installedSigners, archiveSigners)) return true
+        return archiveSigners == setOf(RELEASE_SIGNER_SHA256) &&
+            installedSigners.size == 1 &&
+            archiveSignerHistory.containsAll(installedSigners)
     }
 
     fun selectBestApkAsset(
@@ -783,7 +804,7 @@ object FocalReleaseUpdater {
         throw IllegalStateException("Too many redirects while fetching update")
     }
 
-    private fun verifyApkMatchesInstalledFocal(context: Context, apkFile: File): String? {
+    internal fun verifyApkMatchesInstalledFocal(context: Context, apkFile: File): String? {
         val archiveInfo = getArchivePackageInfo(context, apkFile)
             ?: return "Downloaded APK could not be parsed"
         if (archiveInfo.packageName != context.packageName) {
@@ -807,7 +828,8 @@ object FocalReleaseUpdater {
         if (installedCerts.isEmpty() || archiveCerts.isEmpty()) {
             return "Unable to verify update signing certificate"
         }
-        if (!FocalReleaseVersionMath.areSignerDigestSetsMatching(installedCerts, archiveCerts)) {
+        val archiveHistory = extractSignerDigests(archiveInfo, includePastSigners = true)
+        if (!FocalReleaseVersionMath.isUpdateSignerAccepted(installedCerts, archiveCerts, archiveHistory)) {
             return "Update signing certificate does not match installed Focal build"
         }
         return null
@@ -828,23 +850,30 @@ object FocalReleaseUpdater {
     }
 
     private fun getArchivePackageInfo(context: Context, apkFile: File): PackageInfo? {
-        val flags = PackageManager.GET_SIGNING_CERTIFICATES
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.packageManager.getPackageArchiveInfo(
                     apkFile.absolutePath,
-                    PackageManager.PackageInfoFlags.of(flags.toLong()),
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
                 )
             } else {
+                // Android 10 reads no certificates from an APK file unless GET_SIGNATURES is also set.
                 @Suppress("DEPRECATION")
-                context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, flags)
+                context.packageManager.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES,
+                )
             }
         }.getOrNull()
     }
 
-    private fun extractSignerDigests(info: PackageInfo?): Set<String> {
+    private fun extractSignerDigests(info: PackageInfo?, includePastSigners: Boolean = false): Set<String> {
         val signingInfo = info?.signingInfo ?: return emptySet()
-        val signatures = signingInfo.apkContentsSigners
+        val signatures = if (includePastSigners) {
+            signingInfo.signingCertificateHistory
+        } else {
+            signingInfo.apkContentsSigners
+        }
         if (signatures.isNullOrEmpty()) return emptySet()
         return signatures.mapTo(LinkedHashSet()) { sig ->
             MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).toLowerHex()
