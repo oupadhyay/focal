@@ -135,6 +135,8 @@ pub const STARTER_FILTER_RULES: &[&str] = &[
     // container of its whole main column. `ins.adsbygoogle` covers the AdSense units.
     "##ins.adsbygoogle",
     "##iframe[src*=\"doubleclick.net\"]",
+    // EasyList hides the ad in this box but leaves its close button on the page.
+    "techcrunch.com##.wp-block-group--ads-footer",
 ];
 
 /// Curated, high-precision Consent Management Platform (CMP) & cookie-banner filter rules.
