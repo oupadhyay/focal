@@ -1756,6 +1756,119 @@ class FocalEmulatorVerificationTest {
         }
     }
 
+    /**
+     * Uses a real WebView session for two media problems found on real sites:
+     * - Many frames with a `<video>` without a poster blocked every WebView worker thread, and no page
+     *   could load until the app restarted.
+     * - Silent autoplay videos were shown as "now playing", and a site's own speed control was undone.
+     */
+    @Test
+    fun zz_videoFramesDoNotBlockPageLoads_andOnlyAudibleMediaIsReported() {
+        val app = composeRule.activity.application as FocalApplication
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val rootGroup = composeRule.activity.window.decorView as android.view.ViewGroup
+        val sessionRef = AtomicReference<WebViewSession?>()
+        val loadedUrls = LinkedBlockingQueue<String>()
+        val eventScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        fun load(host: String, body: String) {
+            loadedUrls.clear()
+            instrumentation.runOnMainSync {
+                sessionRef.get()!!.webView
+                    .loadDataWithBaseURL("https://$host/", "<!doctype html>$body", "text/html", "UTF-8", null)
+            }
+            val deadline = SystemClock.uptimeMillis() + 15_000L
+            while (true) {
+                val remaining = (deadline - SystemClock.uptimeMillis()).coerceAtLeast(1L)
+                val url = loadedUrls.poll(remaining, TimeUnit.MILLISECONDS)
+                assertNotNull("$host did not load", url)
+                if (url!!.contains(host)) return
+            }
+        }
+
+        fun eval(script: String): String {
+            val result = LinkedBlockingQueue<String>()
+            instrumentation.runOnMainSync {
+                sessionRef.get()!!.webView.evaluateJavascript(script) { result.offer(it.orEmpty()) }
+            }
+            return requireNotNull(result.poll(10, TimeUnit.SECONDS)) { "evaluateJavascript timed out" }
+        }
+
+        fun waitUntil(message: String, condition: () -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + 10_000L
+            while (!condition()) {
+                assertTrue(message, SystemClock.uptimeMillis() < deadline)
+                SystemClock.sleep(50L)
+            }
+        }
+
+        try {
+            instrumentation.runOnMainSync {
+                val created = app.browserEngine.createSession(isPrivate = false) as WebViewSession
+                sessionRef.set(created)
+                created.webView.settings.mediaPlaybackRequiresUserGesture = false
+                eventScope.launch {
+                    created.events.collect { if (it is EngineSessionEvent.PageLoaded) loadedUrls.offer(it.url) }
+                }
+                rootGroup.addView(
+                    created.webView,
+                    android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            }
+
+            // 1. More poster requests at once than WebView has worker threads. A response from the
+            // asset loader needs a worker too, so it only arrives if the workers are free again.
+            val frame = "<iframe srcdoc='<video preload=none width=80></video>' width=90 height=60></iframe>"
+            load("video-frames.focal.test", "<title>Frames</title>" + frame.repeat(24))
+            load("after-frames.focal.test", "<title>After</title><p>Loaded</p>")
+            eval(
+                "window.probeState='';fetch('https://appassets.androidplatform.net/missing')" +
+                    ".then(()=>{probeState='done'},()=>{probeState='done'});0",
+            )
+            waitUntil("WebView worker threads are blocked") { eval("window.probeState") == "\"done\"" }
+
+            // 2. A silent looping sound is not playback until the page unmutes it
+            load("media.focal.test", "<title>Media</title><p>Media</p>")
+            eval(
+                """
+                (function() {
+                  var rate = 8000, n = rate * 2, b = new Uint8Array(44 + n).fill(128);
+                  var v = new DataView(b.buffer), t = function(o, s) { for (var i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i); };
+                  t(0, 'RIFF'); v.setUint32(4, 36 + n, true); t(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+                  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate, true);
+                  v.setUint16(32, 1, true); v.setUint16(34, 8, true); t(36, 'data'); v.setUint32(40, n, true);
+                  var a = document.createElement('audio');
+                  a.id = 'a'; a.loop = true; a.muted = true;
+                  a.src = URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+                  document.body.appendChild(a);
+                  a.play();
+                })();
+                """.trimIndent(),
+            )
+            waitUntil("test sound did not start") { eval("!a.paused && a.currentTime > 0.2") == "true" }
+            val session = sessionRef.get()!!
+            assertEquals("a muted element is not playback", null, session.state.value.activeMedia)
+
+            eval("a.muted = false")
+            waitUntil("an unmuted element is playback") { session.state.value.activeMedia?.isPlaying == true }
+
+            eval("a.playbackRate = 1.5")
+            waitUntil("the site's own speed must be reported") { session.state.value.activeMedia?.playbackRate == 1.5f }
+            assertEquals("the site's own speed must stay", "1.5", eval("a.playbackRate"))
+        } finally {
+            eventScope.cancel()
+            instrumentation.runOnMainSync {
+                sessionRef.get()?.let { session ->
+                    runCatching { rootGroup.removeView(session.webView) }
+                    session.dispose()
+                }
+            }
+        }
+    }
+
     private fun captureEmulatorScreenshot(fileName: String) {
         composeRule.waitForIdle()
         val uiAutomation = InstrumentationRegistry.getInstrumentation().uiAutomation

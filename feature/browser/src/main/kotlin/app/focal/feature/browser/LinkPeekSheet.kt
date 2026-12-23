@@ -1,10 +1,12 @@
 package app.focal.feature.browser
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -81,6 +83,7 @@ import app.focal.design.consumeClicks
 import app.focal.design.focalSheetEntrance
 import app.focal.design.shaders.SmokedGlassBox
 import app.focal.engine.api.EngineSession
+import app.focal.engine.webview.DefaultVideoPoster
 import app.focal.engine.webview.OAuthUrlDetector
 import app.focal.engine.webview.WebEngineSurface
 import app.focal.engine.webview.WebViewSession
@@ -934,6 +937,9 @@ private fun LinkPeekWebPreview(
                 (peekCookieManager ?: CookieManager.getInstance()).setAcceptThirdPartyCookies(this, false)
             }
 
+            webChromeClient = object : WebChromeClient() {
+                override fun getDefaultVideoPoster(): Bitmap = DefaultVideoPoster.provide()
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,

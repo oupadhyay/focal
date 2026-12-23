@@ -204,19 +204,25 @@ internal fun buildSetPlaybackRateJs(clampedRate: Float): String = """
 })();
 """.trimIndent()
 
-internal fun buildSetMediaPlayingJs(playing: Boolean): String {
-    val cmd = if (playing) "m.play().catch(function(){});" else "m.pause();"
-    return """
+/** Play resumes only the element Focal last reported. Pause stops everything that can make sound. */
+internal fun buildSetMediaPlayingJs(playing: Boolean): String = """
 (function() {
-  const media = document.querySelectorAll('video, audio');
-  media.forEach(function(m) { $cmd });
+  const last = window.__focalActiveMedia;
+  const active = last && last.isConnected ? last : null;
+  const media = Array.from(document.querySelectorAll('video, audio'));
+  if ($playing) {
+    const m = active || media[0];
+    if (m) m.play().catch(function(){});
+    return;
+  }
+  media.forEach(function(m) { if (m === active || !m.muted) m.pause(); });
 })();
 """.trimIndent()
-}
 
 internal const val FOCAL_REQUEST_PIP_JS = """
 (function() {
-  const v = document.querySelector('video');
+  const last = window.__focalActiveMedia;
+  const v = last && last.isConnected && last.tagName === 'VIDEO' ? last : document.querySelector('video');
   if (v && v.requestPictureInPicture) {
     v.requestPictureInPicture().catch(function(){});
   }
@@ -412,7 +418,8 @@ $FOCAL_BLOB_DOWNLOAD_HOOK_JS
       notifyDirty(false);
     }, { capture: true, passive: true });
 
-    window.__focalPreferredPlaybackRate = window.__focalPreferredPlaybackRate || 1.0;
+    // Set only when the user picks a speed in Focal, so a site's own speed menu keeps working.
+    window.__focalPreferredPlaybackRate = window.__focalPreferredPlaybackRate || 0;
     function isRealMediaElement(el) {
       if (!el || !el.tagName) return false;
       const tag = el.tagName.toLowerCase();
@@ -420,11 +427,23 @@ $FOCAL_BLOB_DOWNLOAD_HOOK_JS
       if (typeof HTMLMediaElement !== 'undefined' && !(el instanceof HTMLMediaElement)) return false;
       return document.contains(el);
     }
+    // Silent autoplay videos (banners, animated product pictures) are page decoration. A media
+    // element counts as playback once it has made sound or filled the screen, and stays counted.
+    const countedMedia = new WeakSet();
+    function isCountedMedia(el) {
+      if (countedMedia.has(el)) return true;
+      const full = document.fullscreenElement;
+      const isAudible = !el.muted && el.volume > 0 && !el.paused;
+      if (!isAudible && !(full && (full === el || full.contains(el)))) return false;
+      countedMedia.add(el);
+      return true;
+    }
     function reportMedia(el, playing) {
-      if (!isRealMediaElement(el)) return;
-      if (window.__focalPreferredPlaybackRate && Math.abs(el.playbackRate - window.__focalPreferredPlaybackRate) > 0.02) {
-        el.playbackRate = window.__focalPreferredPlaybackRate;
-      }
+      if (!isRealMediaElement(el) || !isCountedMedia(el)) return;
+      // A second element that only stops must not take over from the one still playing
+      const last = window.__focalActiveMedia;
+      if (!playing && last && last !== el && last.isConnected && !last.paused) return;
+      window.__focalActiveMedia = el;
       postBridge({
         type: 'media_state',
         active: true,
@@ -440,7 +459,7 @@ $FOCAL_BLOB_DOWNLOAD_HOOK_JS
       const all = document.querySelectorAll('video, audio');
       for (let i = 0; i < all.length; i++) {
         const m = all[i];
-        if (isRealMediaElement(m) && !m.paused && !m.ended && m.readyState > 0) {
+        if (isRealMediaElement(m) && isCountedMedia(m) && !m.paused && !m.ended && m.readyState > 0) {
           reportMedia(m, true);
           return;
         }
@@ -448,21 +467,39 @@ $FOCAL_BLOB_DOWNLOAD_HOOK_JS
       postBridge({ type: 'media_state', active: false, playing: false });
     }
     document.addEventListener('play', function(e) {
-      if (isRealMediaElement(e.target)) reportMedia(e.target, true);
+      const el = e.target;
+      if (!isRealMediaElement(el)) return;
+      const rate = window.__focalPreferredPlaybackRate;
+      if (rate && Math.abs(el.playbackRate - rate) > 0.02) el.playbackRate = rate;
+      reportMedia(el, true);
+    }, true);
+    document.addEventListener('volumechange', function(e) {
+      const el = e.target;
+      if (isRealMediaElement(el) && !el.paused && !countedMedia.has(el)) reportMedia(el, true);
+    }, true);
+    document.addEventListener('fullscreenchange', function() {
+      const full = document.fullscreenElement;
+      if (!full) return;
+      const el = full.tagName === 'VIDEO' ? full : full.querySelector('video');
+      if (el && !countedMedia.has(el)) reportMedia(el, !el.paused);
     }, true);
     document.addEventListener('pause', function(e) {
       if (isRealMediaElement(e.target)) reportMedia(e.target, false);
     }, true);
     document.addEventListener('ratechange', function(e) {
-      if (isRealMediaElement(e.target)) reportMedia(e.target, !e.target.paused);
+      const el = e.target;
+      if (!isRealMediaElement(el)) return;
+      // A change during playback comes from the page's own speed control, or from Focal itself
+      if (window.__focalPreferredPlaybackRate && !el.paused && el.readyState > 1) {
+        window.__focalPreferredPlaybackRate = el.playbackRate;
+      }
+      reportMedia(el, !el.paused);
     }, true);
     document.addEventListener('ended', function(e) {
-      const t = (e.target && e.target.tagName || '').toLowerCase();
-      if (t === 'video' || t === 'audio') reportMediaInactive();
+      if (countedMedia.has(e.target)) reportMediaInactive();
     }, true);
     document.addEventListener('emptied', function(e) {
-      const t = (e.target && e.target.tagName || '').toLowerCase();
-      if (t === 'video' || t === 'audio') reportMediaInactive();
+      if (countedMedia.has(e.target)) reportMediaInactive();
     }, true);
 
     window.addEventListener('__focal_zapper_event', function(e) {

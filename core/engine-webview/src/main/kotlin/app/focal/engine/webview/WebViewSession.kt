@@ -1802,6 +1802,8 @@ class WebViewSession internal constructor(
         }
 
         view.webChromeClient = object : WebChromeClient() {
+            override fun getDefaultVideoPoster(): Bitmap = DefaultVideoPoster.provide()
+
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 if (disposed.get()) return
                 if (failedLoadGeneration.get() == navigationGeneration.get()) return
