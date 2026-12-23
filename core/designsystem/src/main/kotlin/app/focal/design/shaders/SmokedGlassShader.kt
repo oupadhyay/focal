@@ -34,7 +34,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import app.focal.design.LocalFocalColors
+import app.focal.design.FocalTheme
 import org.intellij.lang.annotations.Language
 
 /**
@@ -351,7 +351,7 @@ fun SmokedGlassBox(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val backdropLayer = LocalFocalBackdropLayer.current
-    val fallbackCanvasColor = LocalFocalColors.current.canvasBackground
+    val fallbackCanvasColor = FocalTheme.colors.canvasBackground
     val emptyAmbient = remember { mutableStateOf(Color.Transparent) }
     val effectiveAmbient = spaceAmbientState ?: emptyAmbient
     val coordHolder = remember { BackdropCoordHolder() }

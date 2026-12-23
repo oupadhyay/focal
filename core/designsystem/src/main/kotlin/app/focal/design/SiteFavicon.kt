@@ -944,7 +944,7 @@ fun SiteFavicon(
                 drawBuiltInFaviconMark(builtInMark)
             }
         } else {
-            val colors = LocalFocalColors.current
+            val colors = FocalTheme.colors
             Box(
                 modifier = Modifier
                     .fillMaxSize()

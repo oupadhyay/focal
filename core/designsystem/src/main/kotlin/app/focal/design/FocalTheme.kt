@@ -17,8 +17,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -29,7 +31,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 
-val LocalFocalColors = compositionLocalOf { FocalPalettes.DarkSmokedOled }
+/**
+ * Holds the current colors. Read them with [FocalTheme.colors].
+ *
+ * The local provides one `State` that never changes, and [FocalTheme] writes the colors to it after
+ * composition. A `compositionLocalOf` with the colors as its value is written during composition. If
+ * that same pass also discards a reader, Compose keeps the reader's scope and all it captured: each
+ * tab opened while the colors changed left its closed WebView in memory.
+ */
+private val LocalFocalColors = staticCompositionLocalOf<State<FocalColorTokens>> {
+    mutableStateOf(FocalPalettes.DarkSmokedOled)
+}
 val LocalFocalTypography = staticCompositionLocalOf { DefaultFocalTypeScale }
 
 /**
@@ -113,7 +125,7 @@ object FocalTheme {
     val colors: FocalColorTokens
         @Composable
         @ReadOnlyComposable
-        get() = LocalFocalColors.current
+        get() = LocalFocalColors.current.value
 
     val typography: FocalTypeScale
         @Composable
@@ -159,7 +171,7 @@ fun FocalTheme(
 
     // Avoid 4 Animatable + Channel + LaunchedEffect allocations on Frame 1 until theme actually changes
     val initialTokens = remember { targetTokens }
-    val hasThemeTransitioned = remember { androidx.compose.runtime.mutableStateOf(false) }
+    val hasThemeTransitioned = remember { mutableStateOf(false) }
     if (!hasThemeTransitioned.value && targetTokens != initialTokens) {
         hasThemeTransitioned.value = true
     }
@@ -202,8 +214,11 @@ fun FocalTheme(
         AchromaticLightMaterialScheme
     }
 
+    val currentTokens = remember { mutableStateOf(animatedTokens) }
+    SideEffect { currentTokens.value = animatedTokens }
+
     CompositionLocalProvider(
-        LocalFocalColors provides animatedTokens,
+        LocalFocalColors provides currentTokens,
         LocalFocalTypography provides DefaultFocalTypeScale,
     ) {
         MaterialTheme(
