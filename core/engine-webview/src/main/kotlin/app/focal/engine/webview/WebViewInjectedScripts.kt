@@ -229,6 +229,54 @@ internal const val FOCAL_REQUEST_PIP_JS = """
 })();
 """
 
+/**
+ * Stops the inline Admiral loader, which covers the page with "Disable your adblocker" (techcrunch.com
+ * and more than 100 other sites). The loader is part of the page itself, so no network rule can block it,
+ * and its text changes on each load. It always starts with a call that passes `window`, the encoded word
+ * "admiral" and `decodeURI`, so reading `decodeURI` from such a script throws and the script ends there.
+ * All other code gets the normal function, and the original property is back when the page has loaded.
+ * EasyPrivacy has the same rule for a list of sites (`##+js(aost, decodeURI, ...)`).
+ */
+internal const val FOCAL_AD_WALL_GUARD_JS = """
+(function() {
+  if (window !== window.top || (location.protocol !== 'https:' && location.protocol !== 'http:')) return;
+  const native = window.decodeURI;
+  const loader = /\(window,\s*(['"`])((?:%[\da-f]{2}|[a-z\d])+)\1,\s*decodeURI\)/i;
+  function isAdWallLoader(script) {
+    if (!script || script.src) return false;
+    const match = loader.exec((script.textContent || '').slice(0, 600));
+    if (!match) return false;
+    let name = match[2];
+    try {
+      for (let i = 0; i < 4 && name.indexOf('%') >= 0; i++) name = native(name);
+    } catch (_) {}
+    return name === 'admiral';
+  }
+  function restore(value) {
+    Object.defineProperty(window, 'decodeURI', { value: value, writable: true, enumerable: false, configurable: true });
+  }
+  try {
+    Object.defineProperty(window, 'decodeURI', {
+      configurable: true,
+      enumerable: false,
+      get: function() {
+        if (isAdWallLoader(document.currentScript)) {
+          // Sites call this queue, for example to report a sign-in. Nothing reads it.
+          if (!window.admiral) window.admiral = function() {};
+          throw new ReferenceError('decodeURI is not defined');
+        }
+        return native;
+      },
+      set: restore
+    });
+    window.addEventListener('load', function() {
+      const own = Object.getOwnPropertyDescriptor(window, 'decodeURI');
+      if (own && own.get) restore(native);
+    }, { once: true });
+  } catch (_) {}
+})();
+"""
+
 internal const val FOCAL_EPHEMERAL_COOKIE_SHIELD_JS = """
 (function() {
   if (location.protocol !== 'https:' && location.protocol !== 'http:') return;

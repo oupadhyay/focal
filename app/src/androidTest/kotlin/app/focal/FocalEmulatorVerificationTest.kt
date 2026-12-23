@@ -1757,13 +1757,14 @@ class FocalEmulatorVerificationTest {
     }
 
     /**
-     * Uses a real WebView session for two media problems found on real sites:
+     * Uses a real WebView session for problems found on real sites:
      * - Many frames with a `<video>` without a poster blocked every WebView worker thread, and no page
      *   could load until the app restarted.
      * - Silent autoplay videos were shown as "now playing", and a site's own speed control was undone.
+     * - The inline Admiral loader covered techcrunch.com with "Disable your adblocker".
      */
     @Test
-    fun zz_videoFramesDoNotBlockPageLoads_andOnlyAudibleMediaIsReported() {
+    fun zz_realSiteProblems_videoFrames_silentMedia_andAdWall() {
         val app = composeRule.activity.application as FocalApplication
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val rootGroup = composeRule.activity.window.decorView as android.view.ViewGroup
@@ -1858,6 +1859,24 @@ class FocalEmulatorVerificationTest {
             eval("a.playbackRate = 1.5")
             waitUntil("the site's own speed must be reported") { session.state.value.activeMedia?.playbackRate == 1.5f }
             assertEquals("the site's own speed must stay", "1.5", eval("a.playbackRate"))
+
+            // 3. The ad wall loader stops, the rest of the page runs, and per-site blocking controls it
+            val adWallPage = """
+                <title>Wall</title>
+                <script>!(function(d,r,w,U,A,o){o=[],A=function(){o[o.length]=arguments},A.q=o,
+                (A=d[r=w(w(r))]=d[r]||A).v=A.v||4})(window,'ad%6D%256%39r%2561l',decodeURI);window.wall=1</script>
+                <script>window.after = decodeURI('%41')</script>
+            """.trimIndent()
+            val probe = "[window.wall === 1, window.after, typeof Object.getOwnPropertyDescriptor(window, 'decodeURI').value].join()"
+            load("wall.focal.test", adWallPage)
+            waitUntil("decodeURI must be normal again after the page has loaded") {
+                eval(probe) == "\"false,A,function\""
+            }
+            instrumentation.runOnMainSync {
+                session.setSiteOverrides(OriginOverrides(origin = "wall-allowed.focal.test", blockAdsAndTrackers = false))
+            }
+            load("wall-allowed.focal.test", adWallPage)
+            assertEquals("the loader runs when blocking is off", "\"true,A,function\"", eval(probe))
         } finally {
             eventScope.cancel()
             instrumentation.runOnMainSync {

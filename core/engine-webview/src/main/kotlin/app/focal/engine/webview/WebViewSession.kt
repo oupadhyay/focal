@@ -342,6 +342,7 @@ class WebViewSession internal constructor(
     private val documentScriptHandlers = mutableListOf<ScriptHandler>()
     private var gpcScriptHandler: ScriptHandler? = null
     private var cookieBannerScriptHandler: ScriptHandler? = null
+    private var adWallScriptHandler: ScriptHandler? = null
     private var siteThemeScriptHandler: ScriptHandler? = null
     private var siteThemeScriptKey: Pair<String, SiteThemeMode>? = null
     private val historyFrames = HistoryFrameStore()
@@ -800,6 +801,24 @@ class WebViewSession internal constructor(
         }
     }
 
+    private fun syncAdWallScriptHandler(view: WebView) {
+        if (!pool.isFeatureSupportedCached(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        if (currentOverrides.blockAdsAndTrackers) {
+            if (adWallScriptHandler == null) {
+                runCatching {
+                    adWallScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                        view,
+                        FOCAL_AD_WALL_GUARD_JS,
+                        ALLOWED_BRIDGE_ORIGIN_RULES,
+                    )
+                }
+            }
+        } else {
+            runCatching { adWallScriptHandler?.remove() }
+            adWallScriptHandler = null
+        }
+    }
+
     /**
      * Registers the saved Site Theme as a document-start script so reloads and navigations paint
      * themed from the first frame. `onPageCommitVisible` stays as the fallback for redirects and
@@ -852,6 +871,7 @@ class WebViewSession internal constructor(
         }
 
         syncCookieBannerScriptHandler(view)
+        syncAdWallScriptHandler(view)
 
         // Single unified document-start IIFE that captures `window.focalBridge` into a private
         // lexical closure, deletes `window.focalBridge`, and signs frames with `bridgeSessionToken`.
@@ -2737,9 +2757,11 @@ class WebViewSession internal constructor(
             // 3. Sync document-start handlers & WebSettings (including ALGORITHMIC_DARKENING gate)
             syncSiteThemeScriptHandler(normalized)
             syncCookieBannerScriptHandler(targetView)
+            syncAdWallScriptHandler(targetView)
             uaChanged = applySettingsForOverrides(targetView, normalized, desiredUa)
             if (targetView !== webView) {
                 syncCookieBannerScriptHandler(webView)
+                syncAdWallScriptHandler(webView)
                 applySettingsForOverrides(webView, normalized, desiredUa)
             }
             // 4. Apply live DOM scripts (FocalDarkReaderEngine DARK/LIGHT/disable + fonts + hidden selectors)
@@ -3892,6 +3914,8 @@ class WebViewSession internal constructor(
             gpcScriptHandler = null
             runCatching { cookieBannerScriptHandler?.remove() }
             cookieBannerScriptHandler = null
+            runCatching { adWallScriptHandler?.remove() }
+            adWallScriptHandler = null
             runCatching { siteThemeScriptHandler?.remove() }
             siteThemeScriptHandler = null
             siteThemeScriptKey = null
