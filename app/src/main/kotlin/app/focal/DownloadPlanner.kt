@@ -80,11 +80,13 @@ internal class DownloadPlanner(
         val linkText = if (session == null) null else withTimeoutOrNull(LINK_TEXT_TIMEOUT_MS) {
             CompletableDeferred<String?>().also { result -> session.describeLink(url) { result.complete(it) } }.await()
         }
+        val allFacts = facts.copy(linkText = linkText)
         withContext(Dispatchers.IO) {
+            if (!allFacts.describesTheFile) return@withContext null
             val store = aiSettings()
             val target = store.resolveActiveTarget() ?: return@withContext null
             if (target.provider == CloudAiProvider.GEMINI) store.recordGeminiUsage()
-            DownloadNaming.fromAiAnswer(original, assistant().suggestFileName(target, facts.copy(linkText = linkText)))
+            DownloadNaming.fromAiAnswer(original, assistant().suggestFileName(target, allFacts))
         }
     } catch (ce: CancellationException) {
         throw ce

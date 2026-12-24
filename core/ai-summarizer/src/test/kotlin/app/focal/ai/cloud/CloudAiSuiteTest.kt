@@ -287,6 +287,12 @@ class CloudAiSuiteTest {
     }
 
     @Test
+    fun fileNameFacts_needMoreThanANameAndType() {
+        assertFalse(FileNameFacts(originalName = "x7.pdf", mimeType = "application/pdf", pageTitle = " ").describesTheFile)
+        assertTrue(FileNameFacts(originalName = "x7.pdf", site = "maple.test").describesTheFile)
+    }
+
+    @Test
     fun cloudPageAssistant_setsReasoningEffortLowForGeminiHydrogenAndRefusesPaidModel() = runTest {
         var capturedBody = ""
         val transport = FakeTransport(

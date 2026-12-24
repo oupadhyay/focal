@@ -26,6 +26,7 @@ internal data class DownloadFileName(val base: String, val extension: String) {
 internal object DownloadNaming {
     private const val MAX_BASE_LENGTH = 100
     private val DOUBLE_EXTENSIONS = listOf(".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst")
+    private val COLON = Regex("""\s*:\s+""")
     private val EXTENSION = Regex("""\.[A-Za-z0-9]{1,8}$""")
 
     fun split(fileName: String): DownloadFileName {
@@ -50,7 +51,8 @@ internal object DownloadNaming {
     /** The answer comes from a model that read page text, so only a plain name may pass. */
     fun fromAiAnswer(original: DownloadFileName, answer: String): String? {
         val line = answer.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return null
-        val name = line.trim('"', '\'', '`', '*').removePrefix("Filename:").removePrefix("File name:").trim()
+        val name = line.trim('"', '\'', '`', '*').removePrefix("Filename:").removePrefix("File name:")
+            .replace(COLON, " ").trim()
         if (name.length !in 2..MAX_BASE_LENGTH || "://" in name) return null
         // "Report.pdf" for an .apk file would look like a document.
         val base = split(name).let { if (it.extension.drop(1).any(Char::isLetter)) it.base else name }

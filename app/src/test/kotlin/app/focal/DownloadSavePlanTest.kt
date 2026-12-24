@@ -41,6 +41,11 @@ class DownloadSavePlanTest {
     private fun ai(original: String, answer: String) = DownloadNaming.fromAiAnswer(DownloadNaming.split(original), answer)
 
     @Test
+    fun aiAnswer_dropsTheColonOfATitle() {
+        assertEquals("Lecture 12 Graphs and Networks.pdf", ai("lecture12.pdf", "Lecture 12: Graphs and Networks"))
+    }
+
+    @Test
     fun aRenameNeverChangesTheFileType() {
         assertEquals("Rent.pdf", rename("document.pdf", "Rent"))
         assertEquals("Rent.pdf", rename("document.pdf", "Rent.PDF"))
