@@ -2,7 +2,6 @@ package app.focal
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
@@ -15,7 +14,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -58,11 +56,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -94,7 +90,6 @@ import app.focal.design.FocalSettingsStore
 import app.focal.design.FocalTheme
 import app.focal.design.GestureLeaseController
 import app.focal.design.GestureLeaseOwner
-import app.focal.design.GlassLuminanceState
 import app.focal.design.LocalGestureLeaseController
 import app.focal.design.ReaderPaperPalette
 import app.focal.design.shaders.SmokedGlassBox
@@ -109,9 +104,9 @@ import app.focal.engine.webview.PasskeySupportHelper
 import app.focal.feature.browser.awaitReadyToDraw
 import app.focal.feature.browser.BrowserViewportScreen
 import app.focal.feature.browser.NetworkErrorRecoveryUi
-import app.focal.feature.browser.PullToRefreshPhysics
 import app.focal.feature.browser.ScrollVelocityBarController
 import app.focal.feature.browser.collectForSelectedTab
+import app.focal.feature.browser.rememberPullToRefreshState
 import app.focal.feature.media.FocalMediaBridge
 import app.focal.feature.reader.AdblockFilterListUiItem
 import app.focal.feature.reader.AdblockFiltersUiState
@@ -141,10 +136,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Compose-side reactive state bridge held only after `FocalComposeHost` attaches on Frame 2,
@@ -469,7 +462,6 @@ internal fun FocalRootCoordinator(
             )
         }
     }
-    val activeHttpDownloadJobs = remember { ConcurrentHashMap<String, Job>() }
     LaunchedEffect(downloadProgressMonitorLazy) {
         delay(1_000L)
         downloadProgressMonitorLazy.value.start()
@@ -479,10 +471,6 @@ internal fun FocalRootCoordinator(
             if (downloadProgressMonitorLazy.isInitialized()) {
                 downloadProgressMonitorLazy.value.stop()
             }
-            for ((_, job) in activeHttpDownloadJobs) {
-                job.cancel()
-            }
-            activeHttpDownloadJobs.clear()
         }
     }
 
@@ -758,101 +746,14 @@ internal fun FocalRootCoordinator(
         isFindInPageOpen = false
     }
 
-    // Native File Upload Picker plumbing for WebChromeClient.onShowFileChooser
-    var pendingFileChooserCallback by remember { mutableStateOf<((List<Uri>?) -> Unit)?>(null) }
-    val completePendingFileChooser: (List<Uri>?) -> Unit = { uris ->
-        val callback = pendingFileChooserCallback
-        pendingFileChooserCallback = null
-        callback?.invoke(uris)
-    }
-    val openSingleDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        completePendingFileChooser(uri?.let(::listOf))
-    }
-    val openMultipleDocumentsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris ->
-        completePendingFileChooser(uris.takeIf { it.isNotEmpty() })
-    }
-    // Folder picker for downloads
-    var pendingFolderPick by remember { mutableStateOf<((treeUri: String) -> Unit)?>(null) }
-    val openFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        val onPicked = pendingFolderPick
-        pendingFolderPick = null
-        if (uri != null && onPicked != null) {
-            onPicked(DownloadFolders.remember(context, uri, keep = browserSettings.downloadFolderUri))
-        }
-    }
-    val pickDownloadFolder: ((String) -> Unit) -> Unit = { onPicked ->
-        pendingFolderPick = onPicked
-        runCatching { openFolderLauncher.launch(null) }.onFailure { pendingFolderPick = null }
-    }
+    val openFileChooser = rememberFileChooser()
+    val pickDownloadFolder = rememberDownloadFolderPicker(keepUri = { browserSettings.downloadFolderUri })
     val downloadPrompts = remember { DownloadPromptQueue() }
     var renamingDownload by remember { mutableStateOf<DownloadRecordEntity?>(null) }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            pendingFileChooserCallback?.invoke(null)
-            pendingFileChooserCallback = null
-        }
-    }
-
-    // Native Site Permission Prompt Sheet (Camera, Mic, Location, Protected Media) + OS runtime permission grant
-    var pendingSitePermission by remember {
-        mutableStateOf<EngineSessionEvent.SitePermissionRequested?>(null)
-    }
-    var pendingOsPermissionRequest by remember {
-        mutableStateOf<EngineSessionEvent.SitePermissionRequested?>(null)
-    }
-    val siteOsPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grantResults ->
-        val pending = pendingOsPermissionRequest
-        pendingOsPermissionRequest = null
-        if (pending != null) {
-            val allSatisfied = SiteRuntimePermissionMath.areSiteResourcesSatisfied(pending.resources) { perm ->
-                grantResults[perm] == true ||
-                    ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
-            }
-            pending.onDecision(allSatisfied)
-        }
-    }
-    val resolvePendingSitePermission: (Boolean) -> Unit = { allow ->
-        val pending = pendingSitePermission
-        pendingSitePermission = null
-        if (pending != null) {
-            if (!allow) {
-                pending.onDecision(false)
-            } else {
-                val missingPermissions = SiteRuntimePermissionMath.missingAndroidPermissions(pending.resources) { perm ->
-                    ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
-                }
-                if (missingPermissions.isEmpty()) {
-                    pending.onDecision(true)
-                } else {
-                    pendingOsPermissionRequest?.onDecision?.invoke(false)
-                    pendingOsPermissionRequest = pending
-                    runCatching {
-                        siteOsPermissionLauncher.launch(missingPermissions.toTypedArray())
-                    }.onFailure {
-                        val failed = pendingOsPermissionRequest
-                        pendingOsPermissionRequest = null
-                        failed?.onDecision?.invoke(false)
-                    }
-                }
-            }
-        }
-    }
+    val sitePermissions = rememberSitePermissionPrompts()
     DisposableEffect(activeSession) {
-        onDispose {
-            val pending = pendingSitePermission
-            pendingSitePermission = null
-            pending?.onDecision?.invoke(false)
-            val pendingOs = pendingOsPermissionRequest
-            pendingOsPermissionRequest = null
-            pendingOs?.onDecision?.invoke(false)
-        }
+        onDispose { sitePermissions.cancel() }
     }
 
     // Sticky per-domain Auto-Reader Mode: auto-opens Reader when an eligible article finishes loading
@@ -1003,21 +904,9 @@ internal fun FocalRootCoordinator(
         }
     }
 
-    val haptics = LocalHapticFeedback.current
-    val pullToRefreshProgressState = remember { mutableFloatStateOf(0f) }
-    var isPullRefreshing by remember { mutableStateOf(false) }
-    var pullToRefreshAnimJob by remember { mutableStateOf<Job?>(null) }
-    var pullToRefreshHapticSent by remember { mutableStateOf(false) }
-
-    val resetPullToRefresh: () -> Unit = {
-        pullToRefreshAnimJob?.cancel()
-        pullToRefreshHapticSent = false
-        isPullRefreshing = false
-        pullToRefreshProgressState.floatValue = 0f
-    }
-
+    val pullToRefresh = rememberPullToRefreshState()
     LaunchedEffect(activeSession?.sessionId) {
-        resetPullToRefresh()
+        pullToRefresh.reset()
     }
 
     val assistantControllerLazy = remember(
@@ -1259,7 +1148,7 @@ internal fun FocalRootCoordinator(
             activeSessionState?.isElementZapperActive != true
         activeSession?.setPullToRefreshEnabled(enabled)
         if (!enabled) {
-            resetPullToRefresh()
+            pullToRefresh.reset()
         }
     }
 
@@ -1696,165 +1585,31 @@ internal fun FocalRootCoordinator(
             assistant = cloudPageAssistantProvider,
         )
     }
-    // A failed download that is started again goes to the folder chosen the first time.
-    val downloadFolders = remember { mutableMapOf<String, DownloadFolder>() }
+    val downloads = remember(downloadPlanner, databaseProvider) {
+        DownloadFlow(
+            context = context,
+            scope = scope,
+            planner = downloadPlanner,
+            database = databaseProvider,
+            asksBeforeSaving = { latestBrowserSettings.askBeforeSaving },
+            onNotice = { downloadBannerNotice = it },
+            onEnqueued = { downloadProgressMonitorLazy.value.notifyDownloadEnqueued() },
+        )
+    }
+    DisposableEffect(downloads) {
+        onDispose { downloads.cancelAll() }
+    }
 
     LaunchedEffect(activeSession) {
         val session = activeSession ?: return@LaunchedEffect
         session.downloadRequests.collect { event ->
-            val isPriv = session.isPrivate || latestIsPrivateAperture
-            val proposedName = BrowserDownloadManager.proposeFileName(event)
-            val isInlineData = event.url.trim().startsWith("data:", ignoreCase = true)
-            val showProgressBanner = { name: String ->
-                downloadBannerNotice = DownloadBannerNotice(
-                    fileName = name,
-                    isInProgress = true,
-                )
-            }
-            if (!isInlineData && !latestBrowserSettings.askBeforeSaving) showProgressBanner(proposedName)
-            val closeEmptyTab: suspend () -> Unit = {
-                // Not earlier: a closed session no longer supplies cookies.
-                withContext(Dispatchers.Main.immediate) {
-                    // The user can be in another tab by now, for example when several sheets wait.
-                    val emptyTabId = liveSessions.entries.firstOrNull { it.value === session }?.key
-                    if (emptyTabId != null) {
-                        sessionVm.closeTab(emptyTabId, latestImmutableActiveTabs, offerUndo = false)
-                    }
+            downloads.start(session, event, isPrivate = session.isPrivate || latestIsPrivateAperture) {
+                // The user can be in another tab by now, for example when several sheets wait.
+                val emptyTabId = liveSessions.entries.firstOrNull { it.value === session }?.key
+                if (emptyTabId != null) {
+                    sessionVm.closeTab(emptyTabId, latestImmutableActiveTabs, offerUndo = false)
                 }
             }
-            val recordId = "dl-${UUID.randomUUID()}"
-            val originDomain = runCatching {
-                Uri.parse(event.url.trim()).host?.removePrefix("www.").orEmpty()
-            }.getOrDefault("")
-            val job = scope.launch(Dispatchers.IO) {
-                try {
-                    val plan = withContext(Dispatchers.Main.immediate) {
-                        downloadPlanner.plan(
-                            request = DownloadPlanRequest(
-                                proposedName = proposedName,
-                                mimeType = event.mimeType,
-                                sizeBytes = event.contentLength,
-                                url = event.url.trim().takeUnless { isInlineData }.orEmpty(),
-                                sourceDomain = originDomain.ifBlank { session.state.value.domain },
-                                isPrivate = isPriv,
-                            ),
-                            session = session,
-                        ).also { if (it != null && !isInlineData) showProgressBanner(it.fileName ?: proposedName) }
-                    }
-                    if (plan == null) {
-                        if (event.isFromEmptyTab && !isPriv) closeEmptyTab()
-                        return@launch
-                    }
-                    val initialName = plan.fileName ?: proposedName
-                    downloadFolders[recordId] = plan.folder
-                    val hasSessionCookies = !isInlineData && !session.getCookieHeader(event.url.trim()).isNullOrBlank()
-                    if (!isPriv && !isInlineData && hasSessionCookies) {
-                        databaseProvider().downloadRecordDao().upsert(
-                            DownloadRecordEntity(
-                                id = recordId,
-                                url = event.url.trim(),
-                                fileName = initialName,
-                                mimeType = event.mimeType,
-                                originDomain = originDomain,
-                                downloadManagerId = -1L,
-                                createdAtEpochMs = System.currentTimeMillis(),
-                                status = DownloadRecordStatus.RUNNING,
-                                bytesDownloaded = 0L,
-                                totalBytes = event.contentLength,
-                            ),
-                        )
-                    }
-                    val outcome = BrowserDownloadManager.handleDownloadRequest(
-                        context = context,
-                        event = event,
-                        cookieProvider = { targetUrl -> session.getCookieHeader(targetUrl) },
-                        isPrivateSession = isPriv,
-                        plan = plan,
-                        recordId = recordId,
-                        onProgress = if (!isPriv && !isInlineData) {
-                            { bytesDown, totalBytes ->
-                                scope.launch(Dispatchers.IO) {
-                                    databaseProvider().downloadRecordDao().updateRunningProgress(
-                                        id = recordId,
-                                        bytesDownloaded = bytesDown,
-                                        totalBytes = totalBytes,
-                                    )
-                                }
-                            }
-                        } else {
-                            null
-                        },
-                        isCancelled = { !coroutineContext.isActive },
-                    )
-                    when (outcome) {
-                        is BrowserDownloadOutcome.Started -> {
-                            if (!isPriv) {
-                                databaseProvider().downloadRecordDao().upsert(outcome.record)
-                                downloadProgressMonitorLazy.value.notifyDownloadEnqueued()
-                            }
-                            withContext(Dispatchers.Main.immediate) {
-                                downloadBannerNotice = DownloadBannerNotice(
-                                    fileName = outcome.record.fileName,
-                                    isCompleted = false,
-                                    isInProgress = false,
-                                )
-                            }
-                        }
-                        is BrowserDownloadOutcome.Completed -> {
-                            if (!isPriv) {
-                                databaseProvider().downloadRecordDao().upsert(outcome.record)
-                            }
-                            withContext(Dispatchers.Main.immediate) {
-                                downloadBannerNotice = DownloadBannerNotice(
-                                    fileName = outcome.record.fileName,
-                                    isCompleted = true,
-                                    isInProgress = false,
-                                    savedRecord = outcome.record,
-                                )
-                            }
-                        }
-                        is BrowserDownloadOutcome.Failed -> {
-                            if (!isPriv && !isInlineData) {
-                                databaseProvider().downloadRecordDao().upsert(
-                                    DownloadRecordEntity(
-                                        id = recordId,
-                                        url = event.url.trim(),
-                                        fileName = outcome.fileName.orEmpty().ifBlank { initialName },
-                                        mimeType = event.mimeType,
-                                        originDomain = originDomain,
-                                        downloadManagerId = -1L,
-                                        createdAtEpochMs = System.currentTimeMillis(),
-                                        status = DownloadRecordStatus.FAILED,
-                                        failureReason = outcome.reason,
-                                    ),
-                                )
-                            }
-                            withContext(Dispatchers.Main.immediate) {
-                                downloadBannerNotice = DownloadBannerNotice(
-                                    fileName = outcome.fileName.orEmpty().ifBlank { initialName },
-                                    errorMessage = outcome.reason,
-                                )
-                            }
-                        }
-                    }
-                    if (event.isFromEmptyTab && !isPriv && outcome !is BrowserDownloadOutcome.Failed) closeEmptyTab()
-                } catch (ce: CancellationException) {
-                    if (!isPriv) {
-                        withContext(NonCancellable + Dispatchers.IO) {
-                            databaseProvider().downloadRecordDao().updateProgressAndStatus(
-                                id = recordId,
-                                status = DownloadRecordStatus.CANCELLED,
-                                bytesDownloaded = 0L,
-                                totalBytes = -1L,
-                            )
-                        }
-                    }
-                    throw ce
-                } finally {
-                    activeHttpDownloadJobs.remove(recordId)
-                }
-            }
-            activeHttpDownloadJobs[recordId] = job
         }
     }
 
@@ -1926,58 +1681,7 @@ internal fun FocalRootCoordinator(
                     }
                 }
                 is EngineSessionEvent.PullToRefreshGesture -> {
-                    if (event.isActive) {
-                        pullToRefreshAnimJob?.cancel()
-                        isPullRefreshing = false
-                        val progress = PullToRefreshPhysics.progressForRawPullDp(event.rawPullDp)
-                        pullToRefreshProgressState.floatValue = progress
-                        if (progress >= 1f && !pullToRefreshHapticSent) {
-                            pullToRefreshHapticSent = true
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        } else if (progress < 0.88f) {
-                            pullToRefreshHapticSent = false
-                        }
-                    } else {
-                        pullToRefreshHapticSent = false
-                        pullToRefreshAnimJob?.cancel()
-                        if (event.released && PullToRefreshPhysics.shouldTriggerRefresh(event.rawPullDp)) {
-                            isPullRefreshing = true
-                            sessionVm.reloadActiveTab()
-                            pullToRefreshAnimJob = scope.launch {
-                                Animatable(pullToRefreshProgressState.floatValue).animateTo(
-                                    targetValue = PullToRefreshPhysics.REFRESH_HOLD_PROGRESS,
-                                    animationSpec = FocalMotion.smartPillSpring(),
-                                ) {
-                                    pullToRefreshProgressState.floatValue = value
-                                }
-                                val startMs = SystemClock.uptimeMillis()
-                                delay(420L)
-                                while (
-                                    session.state.value.isLoading &&
-                                    (SystemClock.uptimeMillis() - startMs) < 4_500L
-                                ) {
-                                    delay(90L)
-                                }
-                                Animatable(pullToRefreshProgressState.floatValue).animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = FocalMotion.smartPillSpring(),
-                                ) {
-                                    pullToRefreshProgressState.floatValue = value
-                                }
-                                isPullRefreshing = false
-                            }
-                        } else {
-                            isPullRefreshing = false
-                            pullToRefreshAnimJob = scope.launch {
-                                Animatable(pullToRefreshProgressState.floatValue).animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = FocalMotion.smartPillSpring(),
-                                ) {
-                                    pullToRefreshProgressState.floatValue = value
-                                }
-                            }
-                        }
-                    }
+                    pullToRefresh.onGesture(event, session, reload = sessionVm::reloadActiveTab)
                 }
                 is EngineSessionEvent.NavigationCommitted -> {
                     isWebViewTouchScrolling = false
@@ -2004,58 +1708,7 @@ internal fun FocalRootCoordinator(
                 }
                 is EngineSessionEvent.DownloadRequested -> Unit // Collected from downloadRequests below.
                 is EngineSessionEvent.InlineDownloadReady -> {
-                    val isPriv = session.isPrivate || latestIsPrivateAperture
-                    scope.launch(Dispatchers.IO) {
-                        val plan = withContext(Dispatchers.Main.immediate) {
-                            downloadPlanner.plan(
-                                request = DownloadPlanRequest(
-                                    proposedName = DownloadFileNameSanitizer.sanitizeAndResolve(
-                                        preferredName = event.fileName,
-                                        mimeType = event.mimeType,
-                                    ),
-                                    mimeType = event.mimeType,
-                                    sizeBytes = event.byteCount,
-                                    url = "",
-                                    sourceDomain = event.originDomain,
-                                    isPrivate = isPriv,
-                                ),
-                                session = session,
-                            )
-                        }
-                        if (plan == null) {
-                            runCatching { File(event.tempFilePath).delete() }
-                            return@launch
-                        }
-                        val outcome = BrowserDownloadManager.handleInlineBlobReady(
-                            context = context,
-                            event = event,
-                            plan = plan,
-                        )
-                        when (outcome) {
-                            is BrowserDownloadOutcome.Completed -> {
-                                if (!isPriv) {
-                                    databaseProvider().downloadRecordDao().upsert(outcome.record)
-                                }
-                                withContext(Dispatchers.Main.immediate) {
-                                    downloadBannerNotice = DownloadBannerNotice(
-                                        fileName = outcome.record.fileName,
-                                        isCompleted = true,
-                                        isInProgress = false,
-                                        savedRecord = outcome.record,
-                                    )
-                                }
-                            }
-                            is BrowserDownloadOutcome.Failed -> {
-                                withContext(Dispatchers.Main.immediate) {
-                                    downloadBannerNotice = DownloadBannerNotice(
-                                        fileName = outcome.fileName.orEmpty().ifBlank { "file" },
-                                        errorMessage = outcome.reason,
-                                    )
-                                }
-                            }
-                            is BrowserDownloadOutcome.Started -> Unit
-                        }
-                    }
+                    downloads.saveInline(session, event, isPrivate = session.isPrivate || latestIsPrivateAperture)
                 }
                 is EngineSessionEvent.DownloadFailed -> {
                     downloadBannerNotice = DownloadBannerNotice(
@@ -2063,30 +1716,8 @@ internal fun FocalRootCoordinator(
                         errorMessage = event.reason,
                     )
                 }
-                is EngineSessionEvent.FileChooserRequested -> {
-                    pendingFileChooserCallback?.invoke(null)
-                    pendingFileChooserCallback = event.onResult
-                    val mimeArray = event.mimeTypes
-                        .map { it.trim() }
-                        .filter { it.isNotBlank() }
-                        .ifEmpty { listOf("*/*") }
-                        .toTypedArray()
-                    runCatching {
-                        if (event.allowMultiple) {
-                            openMultipleDocumentsLauncher.launch(mimeArray)
-                        } else {
-                            openSingleDocumentLauncher.launch(mimeArray)
-                        }
-                    }.onFailure {
-                        completePendingFileChooser(null)
-                    }
-                }
-                is EngineSessionEvent.SitePermissionRequested -> {
-                    pendingSitePermission?.onDecision?.invoke(false)
-                    pendingOsPermissionRequest?.onDecision?.invoke(false)
-                    pendingOsPermissionRequest = null
-                    pendingSitePermission = event
-                }
+                is EngineSessionEvent.FileChooserRequested -> openFileChooser(event)
+                is EngineSessionEvent.SitePermissionRequested -> sitePermissions.onRequest(event)
                 is EngineSessionEvent.PopupBlocked -> {
                     downloadBannerNotice = DownloadBannerNotice(
                         fileName = "Pop-up",
@@ -2124,7 +1755,7 @@ internal fun FocalRootCoordinator(
         downloadPrompts.current != null ||
         renamingDownload != null ||
         pendingPairingRequest != null ||
-        pendingSitePermission != null ||
+        sitePermissions.pending != null ||
         pendingExternalAppPrompt != null ||
         overlaySheet != ActiveOverlaySheet.None ||
         isFindInPageOpen ||
@@ -2144,7 +1775,7 @@ internal fun FocalRootCoordinator(
                 downloadPrompts.current != null -> downloadPrompts.answer(null)
                 renamingDownload != null -> renamingDownload = null
                 pendingPairingRequest != null -> sessionVm.dismissPendingPairing()
-                pendingSitePermission != null -> resolvePendingSitePermission(false)
+                sitePermissions.pending != null -> sitePermissions.resolve(false)
                 pendingExternalAppPrompt != null -> pendingExternalAppPrompt = null
                 overlaySheet == ActiveOverlaySheet.GlobalSettings && settingsSubPage.parent != null -> {
                     settingsSubPage = settingsSubPage.parent ?: SettingsSubPage.Root
@@ -2299,7 +1930,7 @@ internal fun FocalRootCoordinator(
     }
 
     val cancelDownloadRecord: (DownloadRecordEntity) -> Unit = { record ->
-        activeHttpDownloadJobs.remove(record.id)?.cancel()
+        downloads.activeJobs.remove(record.id)?.cancel()
         if (record.downloadManagerId >= 0L) {
             BrowserDownloadManager.cancelSystemDownload(context, record.downloadManagerId)
         }
@@ -2351,7 +1982,7 @@ internal fun FocalRootCoordinator(
                         isPrivateSession = false,
                         plan = DownloadPlan(
                             fileName = record.fileName.takeIf { it.isNotBlank() },
-                            folder = downloadFolders[recordId]
+                            folder = downloads.folders[recordId]
                                 ?: DownloadFolders.resolve(context, latestBrowserSettings.downloadFolderUri),
                         ),
                         recordId = recordId,
@@ -2413,10 +2044,10 @@ internal fun FocalRootCoordinator(
                     }
                     throw ce
                 } finally {
-                    activeHttpDownloadJobs.remove(recordId)
+                    downloads.activeJobs.remove(recordId)
                 }
             }
-            activeHttpDownloadJobs[recordId] = job
+            downloads.activeJobs[recordId] = job
         }
     }
 
@@ -2656,8 +2287,8 @@ internal fun FocalRootCoordinator(
                         sessionVm.dismissPendingPairing()
                         true
                     }
-                    pendingSitePermission != null -> {
-                        resolvePendingSitePermission(false)
+                    sitePermissions.pending != null -> {
+                        sitePermissions.resolve(false)
                         true
                     }
                     pendingExternalAppPrompt != null -> {
@@ -2844,8 +2475,8 @@ internal fun FocalRootCoordinator(
                                     ) ||
                                 (!currentPageExternalApp?.pillLabel.isNullOrBlank()) ||
                                 (activeSessionState?.isElementZapperActive == true) ||
-                                isPullRefreshing ||
-                                (pullToRefreshProgressState.floatValue > 0.01f) ||
+                                pullToRefresh.isRefreshing ||
+                                (pullToRefresh.progress.floatValue > 0.01f) ||
                                 (viewportUndoRecord != null)
 
                             if (shouldComposeViewport) {
@@ -3017,8 +2648,8 @@ internal fun FocalRootCoordinator(
                                     },
                                     historyBackPreview = historyBackPreview,
                                     predictiveBackSwipeEdgeState = predictiveBackSwipeEdgeState,
-                                    pullToRefreshProgressState = pullToRefreshProgressState,
-                                    isPullRefreshing = isPullRefreshing,
+                                    pullToRefreshProgressState = pullToRefresh.progress,
+                                    isPullRefreshing = pullToRefresh.isRefreshing,
                                     openInAppLabel = currentPageExternalApp?.pillLabel,
                                     onOpenInApp = {
                                         currentPageExternalApp?.let(openResolvedAppFromUserAction)
@@ -3160,7 +2791,7 @@ internal fun FocalRootCoordinator(
                             currentPageExternalApp = currentPageExternalApp,
                             lastClosedTab = lastClosedTab,
                             bookmarksOpenedFromSwitcher = bookmarksOpenedFromSwitcher,
-                            pendingSitePermission = pendingSitePermission,
+                            pendingSitePermission = sitePermissions.pending,
                             pendingExternalAppPrompt = pendingExternalAppPrompt,
                             pendingPairingRequest = pendingPairingRequest,
                             predictiveBackProgressState = predictiveBackProgressState,
@@ -3287,7 +2918,7 @@ internal fun FocalRootCoordinator(
                                 sessionVm.dismissUpdateBannerToAvailable()
                             },
                             onDismissDownloadBanner = { downloadBannerNotice = null },
-                            onResolvePendingSitePermission = resolvePendingSitePermission,
+                            onResolvePendingSitePermission = sitePermissions::resolve,
                             onConfirmExternalAppPrompt = { rememberAlways ->
                                 val prompt = pendingExternalAppPrompt
                                 pendingExternalAppPrompt = null
@@ -3335,21 +2966,7 @@ internal fun FocalRootCoordinator(
                         isInPictureInPictureMode = isInPictureInPictureMode,
                     )
                     if (!isInPictureInPictureMode) {
-                        downloadPrompts.current?.let { prompt ->
-                            val remembered = remember(prompt) {
-                                DownloadFolders.remembered(context).map { it.second }
-                            }
-                            DownloadSaveSheet(
-                                prompt = prompt,
-                                waitingCount = downloadPrompts.waitingCount,
-                                rememberedFolders = remembered,
-                                onPickFolder = { onPicked ->
-                                    pickDownloadFolder { onPicked(DownloadFolders.resolve(context, it)) }
-                                },
-                                onAnswer = downloadPrompts::answer,
-                                onCancelAll = downloadPrompts::cancelAll,
-                            )
-                        }
+                        DownloadPromptHost(downloadPrompts, pickDownloadFolder)
                         renamingDownload?.let { record ->
                             DownloadRenameSheet(
                                 fileName = record.fileName,
