@@ -350,8 +350,8 @@ jobs:
           cp release-artifacts/focal-emulator-apks/app-x86_64-release.apk release-dist/focal-x86_64.apk
           cp release-artifacts/focal-bridge-desktop-extension/focal-bridge-extension.zip release-dist/focal-bridge-extension.zip
 
-      # `focal.signWithReleaseKey` stays false until every user can reach a version whose updater
-      # accepts the new key (see SECURITY.md). Once it is true, a missing secret stops the release.
+      # `focal.signWithReleaseKey` is true since v0.4.1 and must stay true (see SECURITY.md).
+      # A missing secret stops the release.
       - name: Sign release APKs with the private release key
         env:
           FOCAL_RELEASE_KEYSTORE_BASE64: ${{ secrets.FOCAL_RELEASE_KEYSTORE_BASE64 }}

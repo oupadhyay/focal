@@ -4,7 +4,7 @@ Operational invariants, owner product preferences, and CI/release guardrails for
 Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than relying on assumptions.
 
 ## Current Baseline (`main`)
-- **Latest published release:** `v0.4.0` (`gradle.properties` is the single source of truth for `focal.versionName`; `versionCode = 100 + git rev-list --count HEAD` in `app/build.gradle.kts`).
+- **Latest published release:** `v0.4.1` (`gradle.properties` is the single source of truth for `focal.versionName`; `versionCode = 100 + git rev-list --count HEAD` in `app/build.gradle.kts`).
 - **Key recent milestones already shipped:**
   - `v0.2.7`–`v0.2.9`: Minimal Android Custom Tabs (`FocalIntentRouterActivity` → `FocalCustomTabActivity`), HTTPS-First mode, RAM-scaled live WebView LRU (no tab reloads on switch), external intent burst dedup (`ORN-758`).
   - `v0.3.0`: Persistent `OriginOverrideRepository` + Room `v6 → v7` (`MIGRATION_6_7`), per-site `Auto / Light / Dark` web theme (`SiteThemeMode`), Reader Mode semantic blocks + display typography, Tab Switcher `Stack / Grid / List` views + animated Concept 2 header.
@@ -12,6 +12,7 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
   - `v0.3.2`: Per-site Light/Dark theme applied at document start (`FocalDarkReaderEngine.buildDocumentStartScript`, no white flash on reload; `onPageCommitVisible` injection stays as the fallback) and widget layouts without empty space (single-pill 4×1, equal-width pinned tiles on 4×2).
   - `v0.3.3`: Fullscreen video, real `window.open()` tabs, HTTP sign-in and Smoked Glass page dialogs, back/forward page cache, tab search, opt-in search suggestions, Reader Listen and Markdown copy, Quick Window, Hide AI Answers, and downloads from links opened by other apps. List and test results: `docs/plans/2026-12-22-browser-essentials.md`.
   - `v0.4.0`: Snoozed tabs, automatic picture-in-picture, settings search, page menu customization, support for the private signing key (switch still off), and 12 fixes from a 145-site bug hunt. List and test results: `docs/plans/2026-12-23-v0.4.0-reliability-and-features.md`.
+  - `v0.4.1`: First release signed with the private key. No app changes.
 
 ## Owner Product Preferences & Deferred Scope
 - **Visual identity:** Achromatic Optical Smoked Glass. Do **not** add site-color chrome tinting (per-site web theming is strictly `Auto / Light / Dark`).
@@ -60,7 +61,8 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
    - `PageMenuLayout` decides page menu order. Add new `PageMenuAction` entries at the end of their card, keep their `id` forever, and keep Settings visible without scrolling at Pixel 6 size.
    - Each `SettingsSearchIndex` title must equal its row title. `SettingsSearchAndPageMenuLayoutComposeTest` checks every entry.
 8. **Release Signing:**
-   - `app/focal-dev.keystore` is public. The private release key is never in the repo; `focal.signWithReleaseKey` turns it on for CI (`scripts/sign-release.sh`, publish job only). Read "Release Signing Key" in `SECURITY.md` before you change that switch.
+   - `app/focal-dev.keystore` is public. The private release key is never in the repo; `focal.signWithReleaseKey` turns it on for CI (`scripts/sign-release.sh`, publish job only). It is `true` since `v0.4.1` and must stay `true`: installed copies refuse a dev-signed APK. Read "Release Signing Key" in `SECURITY.md`.
+   - Local builds are dev-signed, so they cannot install over a published release. On the owner's phone, test with a different `applicationId` and never uninstall `app.focal`.
    - `FocalReleaseUpdater.getArchivePackageInfo` needs `GET_SIGNATURES` before Android 13. Without it, Android 10 finds no certificates and refuses every update.
 
 ## Local Verification, CI & Release Guardrails

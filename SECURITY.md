@@ -39,13 +39,13 @@ When Focal updates itself in-app from GitHub Releases (`FocalReleaseUpdater`):
 
 ## Release Signing Key
 
-Releases up to and including `v0.4.0` are signed with the public dev keystore described below. Anyone can sign an APK with that key, so it proves nothing about who built an APK. Focal is moving to a private release key:
+Releases up to and including `v0.4.0` are signed with the public dev keystore described below. Anyone can sign an APK with that key, so it proves nothing about who built an APK. Releases from `v0.4.1` on are signed with a private release key:
 
 - **SHA-256 fingerprint of the release certificate**: `eafb09527274364b0270e90045982330d298d0a769a1bd9443cabb49003826ab`
 - **Key history**: `app/focal-release.lineage` is a public file, signed by both keys, that lets Android install a release-key APK over a dev-key APK and keep its data. After that, Android refuses APKs signed with the dev key.
-- **Order**: the updater in versions before `v0.4.0` refuses any change of certificate. `v0.4.0` still uses the dev key but accepts the new one. Set `focal.signWithReleaseKey=true` in `gradle.properties` only in a later release. A person who skips `v0.4.0` must install the newer APK from GitHub once by hand; Android keeps their data.
+- **Order**: the updater in versions before `v0.4.0` refuses any change of certificate. `v0.4.0` still uses the dev key but accepts the new one. `v0.4.1` is the first release with `focal.signWithReleaseKey=true` in `gradle.properties`. A person who skips `v0.4.0` must install the newer APK from GitHub once by hand; Android keeps their data.
 - **Storage**: the private key and its password are secrets (`FOCAL_RELEASE_KEYSTORE_BASE64`, `FOCAL_RELEASE_KEYSTORE_PASSWORD`) of the `release` GitHub environment. Only the publish job reads them. That job runs `scripts/sign-release.sh` and no build tools.
-- **Never go back**: after one release with the new key, do not publish a dev-signed APK again. Installed copies would refuse it.
+- **Never go back**: keep `focal.signWithReleaseKey=true` and do not publish a dev-signed APK again. Installed copies would refuse it.
 
 ---
 
