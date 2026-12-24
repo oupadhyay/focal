@@ -8,7 +8,7 @@
 
 ## Verified Benchmarks (Android 16 KVM Head-to-Head)
 
-Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal** (runtime metrics measured on `v0.2.8`; APK size is the `v0.4.0` arm64 release, `10.02 MiB` / `10,510,195` bytes; System WebView 133, RAM-scaled 4-tab live cap on 4 GB RAM, `RGB_565` previews, adblock & cookie shield ON), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
+Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal** (runtime metrics measured on `v0.2.8`; APK size is the `v0.4.1` arm64 release, `10.02 MiB` / `10,508,986` bytes; System WebView 133, RAM-scaled 4-tab live cap on 4 GB RAM, `RGB_565` previews, adblock & cookie shield ON), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
 
 | Metric | **Focal** | Chrome 133 | Brave 1.100 | Firefox 161 |
 | :--- | :---: | :---: | :---: | :---: |
@@ -112,7 +112,7 @@ Signed APKs are emitted under `app/build/outputs/apk/release/` (`app-arm64-v8a-r
 ## Privacy, Security & Licensing
 
 - **Privacy**: Zero telemetry, zero accounts, and full outbound network transparency — see [`PRIVACY.md`](PRIVACY.md).
-- **Security**: E2EE protocol details, in-app update verification, and dev keystore transparency — see [`SECURITY.md`](SECURITY.md).
+- **Security**: E2EE protocol details, in-app update verification, and the release signing key — see [`SECURITY.md`](SECURITY.md).
 - **Roadmap**: Post-`v0.2.0` backlog — see [`TODO.md`](TODO.md).
 - **Credits & Third-Party Licenses**: Full acknowledgments for Lens Browser, YAB, Brave `adblock-rust`, `Allo Variable` (SIL OFL 1.1), `Switzer Variable` (ITF FFL), and all open-source libraries — see [`CREDITS.md`](CREDITS.md).
 - **License**: Focal's original source code is licensed under the **[Apache License 2.0](LICENSE)**.

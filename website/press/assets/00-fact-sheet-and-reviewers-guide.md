@@ -1,10 +1,10 @@
 # Focal Browser — Press Fact Sheet & Reviewer’s Guide
 
-**Release:** v0.4.0 (December 2026)  
+**Release:** v0.4.1 (December 2026)  
 **Repository & APK:** https://github.com/oupadhyay/focal/releases/latest  
 **License:** Apache-2.0 (Open Source)  
 **Privacy & Network Manifest:** https://github.com/oupadhyay/focal/blob/main/PRIVACY.md  
-**Post-v0.4.0 Roadmap:** https://github.com/oupadhyay/focal/blob/main/TODO.md  
+**Post-v0.4.1 Roadmap:** https://github.com/oupadhyay/focal/blob/main/TODO.md  
 
 ---
 
@@ -26,7 +26,7 @@ With Arc Search leaving Google Play on December 22, 2026 — and most new indie 
 | Attribute | Detail |
 | :--- | :--- |
 | **Platform** | Native Android 10–16 (`compileSdk 36` / `targetSdk 36`; `arm64-v8a`, `x86_64`), including minimal Android Custom Tabs |
-| **Package Size** | `10.02 MiB` (`10,510,195` bytes — `arm64-v8a` R8 release APK with embedded ART Baseline & Startup Profile) |
+| **Package Size** | `10.02 MiB` (`10,508,986` bytes — `arm64-v8a` R8 release APK with embedded ART Baseline & Startup Profile) |
 | **Stack** | Kotlin, Jetpack Compose, AGSL `RuntimeShader`s, Rust (`adblock-rust` over JNI) |
 | **Visual System** | Achromatic Optical Smoked Glass (`Allo Variable` + `Switzer Variable`) |
 | **Privacy** | Zero accounts, zero analytics/crash SDKs, HTTPS-First Mode (default ON, silent fallback with 1 h RAM-only LRU cache), `Sec-GPC: 1`, 4-layer Cookie Banner Shield, on-demand Camera/Mic/Location runtime permissions, SafeBrowsing disabled, audited `PRIVACY.md` |
@@ -41,11 +41,11 @@ With Arc Search leaving Google Play on December 22, 2026 — and most new indie 
 
 ## Verified Head-to-Head Benchmarks (Android 16)
 
-Measured on Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile` compiled across all 4 browsers) comparing **Focal** (runtime metrics measured on `v0.2.8`; disk size is the `v0.4.0` arm64 release APK, `10.02 MiB` / `10,510,195` bytes; System WebView 133, adblock & cookie banner removal ON), **Chrome 133**, **Brave 1.100.62**, and **Firefox 161.0.1**. Cold launch is the 5-trial median (`am start -W` TTID; Compose `reportFullyDrawn()` median `614 ms`; `653 ms` TTID in the 3-trial run inside the heavier head-to-head session); `Focal` RAM includes full System WebView sandboxed renderer PSS with `v0.2.8` RAM-scaled live-tab retention (4 live tabs on this 4 GB AVD; 3–12 tabs across 3–16 GB devices) and `RGB_565` tab previews. Brave and Firefox Speedometer 3.1 scores were read from end-of-run screenshots.
+Measured on Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile` compiled across all 4 browsers) comparing **Focal** (runtime metrics measured on `v0.2.8`; disk size is the `v0.4.1` arm64 release APK, `10.02 MiB` / `10,508,986` bytes; System WebView 133, adblock & cookie banner removal ON), **Chrome 133**, **Brave 1.100.62**, and **Firefox 161.0.1**. Cold launch is the 5-trial median (`am start -W` TTID; Compose `reportFullyDrawn()` median `614 ms`; `653 ms` TTID in the 3-trial run inside the heavier head-to-head session); `Focal` RAM includes full System WebView sandboxed renderer PSS with `v0.2.8` RAM-scaled live-tab retention (4 live tabs on this 4 GB AVD; 3–12 tabs across 3–16 GB devices) and `RGB_565` tab previews. Brave and Firefox Speedometer 3.1 scores were read from end-of-run screenshots.
 
 | Metric | **Focal** | **Chrome 133** | **Brave 1.100** | **Firefox 161** |
 | :--- | :---: | :---: | :---: | :---: |
-| **Disk (arm64 release APK, v0.4.0)** | **10.02 MiB** | ~210 MB | 203 MB | 131 MB |
+| **Disk (arm64 release APK, v0.4.1)** | **10.02 MiB** | ~210 MB | 203 MB | 131 MB |
 | **Cold Launch (5-trial median TTID)** | **532 ms** | 1,107 ms | 729 ms | 959 ms |
 | **RAM — 1 / 5 / 8 Tabs (Total PSS)** | **253 / 411 / 389 MB** | 282 / 572 / 680 MB | 370 / 641 / 785 MB | 457 / 800 / 918 MB |
 | **Warm Tab Open (median of 5 sites)** | **356 ms** | 1,020 ms | 1,213 ms | 789 ms |
