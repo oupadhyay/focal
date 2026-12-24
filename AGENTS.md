@@ -13,7 +13,7 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
   - `v0.3.3`: Fullscreen video, real `window.open()` tabs, HTTP sign-in and Smoked Glass page dialogs, back/forward page cache, tab search, opt-in search suggestions, Reader Listen and Markdown copy, Quick Window, Hide AI Answers, and downloads from links opened by other apps. List and test results: `docs/plans/2026-12-22-browser-essentials.md`.
   - `v0.4.0`: Snoozed tabs, automatic picture-in-picture, settings search, page menu customization, support for the private signing key (switch still off), and 12 fixes from a 145-site bug hunt. List and test results: `docs/plans/2026-12-23-v0.4.0-reliability-and-features.md`.
   - `v0.4.1`: First release signed with the private key. No app changes.
-  - `v0.4.2`: Save File sheet (name and folder before saving), Rename in Downloads, a Downloads settings page, and opt-in AI file names. Fixes: every tab switch built the whole screen twice, and taps on an empty tab group reached the page behind it.
+  - `v0.4.2` (never published alone, part of the `v0.4.3` release): Save File sheet (name and folder before saving), Rename in Downloads, a Downloads settings page, and opt-in AI file names. Fixes: every tab switch built the whole screen twice, and taps on an empty tab group reached the page behind it.
   - `v0.4.3`: Web apps. Add to Home Screen reads the site's manifest and can open it in its own window (`FocalWebAppActivity`). Links opened from other apps in a Custom Tab or the Quick Window now support uploads, camera and location, and reload when the connection returns.
 
 ## Owner Product Preferences & Deferred Scope
