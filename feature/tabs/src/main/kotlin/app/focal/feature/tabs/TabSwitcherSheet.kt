@@ -94,6 +94,7 @@ import app.focal.design.FocalTheme
 import app.focal.design.SpaceAmbientPalette
 import app.focal.design.TabSwitcherViewMode
 import app.focal.design.TabTidyPillPalette
+import app.focal.design.consumeClicks
 import app.focal.design.shaders.SmokedGlassBox
 import app.focal.sync.PeerDevicePresence
 import kotlinx.collections.immutable.ImmutableList
@@ -407,6 +408,8 @@ fun TabSwitcherSheet(
     Box(
         modifier = modifier
             .fillMaxSize()
+            // An empty group has no card deck to stop touches, and the page is right behind it.
+            .consumeClicks()
             .onGloballyPositioned { coords -> sheetRootCoords = coords }
             .background(colors.canvasBackground)
             .background(

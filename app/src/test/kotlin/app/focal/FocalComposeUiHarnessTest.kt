@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.collectAsState
@@ -16,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -1505,6 +1507,36 @@ class FocalComposeUiHarnessTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Tidied after 24h · Kept for 30 days").assertIsDisplayed()
         composeRule.onNodeWithText("Clear all").assertIsDisplayed()
+    }
+
+    @Test
+    fun tabSwitcher_emptyPrivatePage_keepsTapsFromThePageBehind() {
+        var pageTaps = 0
+        composeRule.setContent {
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().clickable { pageTaps++ })
+                FocalTheme(darkGlass = true, isPrivateAperture = true) {
+                    TabSwitcherSheet(
+                        activeTabs = persistentListOf(),
+                        archivedTabs = persistentListOf(),
+                        selectedTabId = null,
+                        spaces = persistentListOf(SpaceEntity("personal", "Personal", "#F4725E", 0, 0L)),
+                        activeSpaceId = "personal",
+                        tabCountBySpace = persistentMapOf(),
+                        isPrivateAperture = true,
+                        nowEpochMs = 0L,
+                        onSelectTab = {},
+                        onCloseTab = {},
+                        onRestoreArchivedTab = {},
+                        onNewSearch = {},
+                        onDone = {},
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("No Private Tabs").performTouchInput { click() }
+        composeRule.waitForIdle()
+        assertEquals(0, pageTaps)
     }
 
     @Test
