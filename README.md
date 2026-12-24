@@ -8,11 +8,11 @@
 
 ## Verified Benchmarks (Android 16 KVM Head-to-Head)
 
-Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal** (runtime metrics measured on `v0.2.8`; APK size is the `v0.4.1` arm64 release, `10.02 MiB` / `10,508,986` bytes; System WebView 133, RAM-scaled 4-tab live cap on 4 GB RAM, `RGB_565` previews, adblock & cookie shield ON), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
+Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `speed-profile`)** comparing **Focal** (runtime metrics measured on `v0.2.8`; APK size is the `v0.4.3` arm64 release, `10.10 MiB` / `10,590,906` bytes; System WebView 133, RAM-scaled 4-tab live cap on 4 GB RAM, `RGB_565` previews, adblock & cookie shield ON), **Chrome 133**, **Brave 1.100**, and **Firefox 161**:
 
 | Metric | **Focal** | Chrome 133 | Brave 1.100 | Firefox 161 |
 | :--- | :---: | :---: | :---: | :---: |
-| **APK Size (`arm64-v8a`)** | **10.02 MiB** (#1) | ~210 MB | 203 MB | 131 MB |
+| **APK Size (`arm64-v8a`)** | **10.10 MiB** (#1) | ~210 MB | 203 MB | 131 MB |
 | **Cold Launch (`TTID`, 5-trial median)** | **532 ms** (#1) | 1,107 ms | 729 ms | 959 ms |
 | **8-Tab Total RAM (`PSS`, incl. WebView)** | **389 MB** (#1) | 680 MB | 785 MB | 918 MB |
 | **Warm Tab Open (median of 5 sites)** | **356 ms** (#1) | 1,020 ms | 1,213 ms | 789 ms |
@@ -36,6 +36,8 @@ Measured head-to-head on **Android 16 (Pixel 6 AVD, 4-core KVM, 4 GB RAM, ART `s
   - Optional live search suggestions (off by default, never in private tabs) and **Hide AI Answers** for DuckDuckGo, Google, and Brave.
   - Search all open tabs across Spaces from the tab switcher. Open links from other apps in a **Quick Window** that adds no tab.
   - **Snooze** a tab until later, search in Settings, and choose the order of the Page Menu.
+  - Add a site to your Home Screen as a **web app** in its own window, with its own icon and entry in recent apps.
+  - Choose the name and folder of a download before it is saved, with optional AI file names (off by default).
 - **Built-In Rust Adblocker, HTTPS-First Mode & 4-Layer Cookie Banner Shield**:
   - Brave's [`adblock-rust`](https://github.com/brave/adblock-rust) compiled via `cargo-ndk` (`opt-level = 3`, zero-copy JNI) with daily auto-updating community filter lists (`EasyList`, `EasyPrivacy`, `EasyList Cookie`, custom URLs), pre-paint cosmetic hiding, interactive **Element Zapper**, automatic tracking-parameter stripping, `Sec-GPC: 1`, default-ON **HTTPS-First Mode** (automatic `http://` → `https://` upgrades with silent fallback and an isolated 1 h RAM-only HTTP-only host cache), and a **4-layer Cookie Banner Shield** (CMP network blocking, pre-paint CSS suppression, automated Reject-All dismissal, and scroll-lock recovery).
 - **Per-Site Themes & Saved Site Settings**:
