@@ -84,7 +84,11 @@ data class AiSettingsUiState(
     val openRouterStatus: String? = null,
     val openRouterStatusIsError: Boolean = false,
     val summarySubtitle: String = "On-device only",
-)
+) {
+    /** A cloud model may run without the user asking for it each time. */
+    val hasEverydayCloudModel: Boolean
+        get() = engineModeCloud && (openRouterConnected || (geminiConnected && !reserveGeminiForDeepAnalysis))
+}
 
 /**
  * Compact AI settings hub (`Settings › AI`) drilling into dedicated `Engine`, `Connections`,

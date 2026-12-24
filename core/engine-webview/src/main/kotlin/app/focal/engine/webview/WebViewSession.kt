@@ -3703,6 +3703,16 @@ class WebViewSession internal constructor(
         return runCatching { cm.getCookie(url) }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
+    override fun describeLink(url: String, onResult: (String?) -> Unit) {
+        runOnMain {
+            if (disposed.get()) return@runOnMain onResult(null)
+            webView.evaluateJavascript(describeLinkJs(url)) { raw ->
+                val text = runCatching { org.json.JSONTokener(raw).nextValue() as? String }.getOrNull()
+                onResult(text?.takeIf { it.isNotBlank() })
+            }
+        }
+    }
+
     private fun startBlobDownload(
         blobUrl: String,
         mimeType: String?,

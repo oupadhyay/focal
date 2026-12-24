@@ -616,6 +616,9 @@ interface EngineSession {
 
     fun getCookieHeader(url: String): String? = null
 
+    /** Text of the link that points to [url], or of the control the user just used, plus the text around it. */
+    fun describeLink(url: String, onResult: (String?) -> Unit) = onResult(null)
+
     /** Attaches fullscreen and prompt services while this session is the visible tab. */
     fun setUiHost(host: EngineSessionUiHost?) {}
 

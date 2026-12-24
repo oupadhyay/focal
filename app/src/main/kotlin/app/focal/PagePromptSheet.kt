@@ -133,7 +133,7 @@ internal fun PagePromptSheet(
 }
 
 @Composable
-private fun PromptScaffold(
+internal fun PromptScaffold(
     title: String,
     message: String,
     confirmLabel: String,

@@ -40,7 +40,6 @@ import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -96,7 +95,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.key
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -198,10 +196,8 @@ fun BrowserViewportScreen(
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
     val density = LocalDensity.current
-    val sessionState = key(activeSession?.sessionId) {
-        activeSession?.state?.collectAsState()?.value
-            ?: remember { EngineSessionState(sessionId = "empty") }
-    }
+    val sessionState = activeSession?.state.collectForSelectedTab()
+        ?: remember { EngineSessionState(sessionId = "empty") }
 
     val scrubOffsetPxState = remember { mutableFloatStateOf(0f) }
     val hasLoadedWebUrl = activeSession != null &&
@@ -278,13 +274,7 @@ fun BrowserViewportScreen(
     } else {
         colors.canvasBackground
     }
-    val animatedWebBackdropColorState = key(activeSession?.sessionId) {
-        animateColorAsState(
-            targetValue = targetWebBackdropColor,
-            animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing),
-            label = "FocalWebViewportBackdropColor",
-        )
-    }
+    val animatedWebBackdropColorState = animateColorForSelectedTab(activeSession?.sessionId, targetWebBackdropColor)
 
     // Brief GPU tile-settle & Undo reload cover: masks Chromium's 1-2 frame blank white/black flash
     // on WebView resume or Undo page reload using the tab's cached preview bitmap or, without one, the page's light or dark backdrop.

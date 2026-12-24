@@ -563,6 +563,28 @@ $FOCAL_BLOB_DOWNLOAD_HOOK_JS
 """
 }
 
+/** Text of the link to [url], or of the focused control when a script started the download. */
+internal fun describeLinkJs(url: String): String = """
+(function(url) {
+  try {
+    var el = null;
+    for (var i = 0; i < document.links.length && i < 5000; i++) {
+      if (document.links[i].href === url) { el = document.links[i]; break; }
+    }
+    if (!el) {
+      var active = document.activeElement;
+      if (active && /^(A|BUTTON)$/.test(active.tagName)) el = active;
+    }
+    if (!el) return '';
+    var clean = function(text) { return (text || '').replace(/\s+/g, ' ').trim(); };
+    var own = clean(el.innerText || el.getAttribute('aria-label') || el.title).slice(0, 160);
+    var row = el.closest('tr, li, p, article, section');
+    var around = row ? clean(row.innerText).slice(0, 240) : '';
+    return around && around !== own ? own + ' | ' + around : own;
+  } catch (e) { return ''; }
+})(${org.json.JSONObject.quote(url)});
+"""
+
 /** Size of the fullscreen video. An embedded player in a cross-origin frame counts as widescreen. */
 internal const val FOCAL_FULLSCREEN_SIZE_JS = """
 (function() {

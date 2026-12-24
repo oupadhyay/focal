@@ -106,7 +106,7 @@ internal fun formatDownloadRelativeTime(
     }
 }
 
-internal fun formatDownloadByteSize(bytes: Long): String {
+fun formatDownloadByteSize(bytes: Long): String {
     if (bytes < 0L) return ""
     return when {
         bytes < 1_024L -> "$bytes B"
@@ -134,6 +134,7 @@ fun DownloadsSheet(
     modifier: Modifier = Modifier,
     onCancelDownload: ((DownloadRecordEntity) -> Unit)? = null,
     onRetryDownload: ((DownloadRecordEntity) -> Unit)? = null,
+    onRenameDownload: ((DownloadRecordEntity) -> Unit)? = null,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
@@ -363,6 +364,7 @@ fun DownloadsSheet(
                                     onDelete = { onDeleteDownload(record.id) },
                                     onCancel = onCancelDownload?.let { cb -> { cb(record) } },
                                     onRetry = onRetryDownload?.let { cb -> { cb(record) } },
+                                    onRename = onRenameDownload?.let { cb -> { cb(record) } },
                                 )
                             }
                         }
@@ -420,6 +422,7 @@ private fun DownloadRecordRow(
     onDelete: () -> Unit,
     onCancel: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
@@ -622,6 +625,23 @@ private fun DownloadRecordRow(
                         )
                     }
                 } else if (record.isCompleted) {
+                    if (onRename != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfacePillSubtle)
+                                .clickable(onClick = onRename),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = FocalGlyphs.Pencil,
+                                contentDescription = "Rename $displayFileName",
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .size(30.dp)

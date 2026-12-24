@@ -39,14 +39,17 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -273,6 +276,30 @@ class FocalComposeOverrideClobberRegressionTest {
             regularSession.recordedSetSiteOverrides.isEmpty(),
         )
         assertEquals(persistedRegularOverrides, regularSession.state.value.activeOverrides)
+    }
+
+    @Test
+    fun switchingTabs_buildsTheScreenOnce() {
+        val allRegularTabs = runBlocking { database.tabMetadataDao().getAllActiveTabsOnce() }
+        vm.selectTab("tab-regular", allRegularTabs, captureOutgoingPreview = false)
+        val first = vm.getSession("tab-regular") as RecordingOverrideSession
+        mountCoordinator(skipFirstFrameDeferral = true)
+        composeRule.waitForIdle()
+        assertEquals(1, first.downloadCollectorsStarted.get())
+
+        vm.openUrlInTab("https://www.example.org/", privateMode = false, forceNewTab = true)
+        val second = vm.getSession(vm.selectedTabId.value) as RecordingOverrideSession
+        composeRule.waitForIdle()
+        assertEquals("A second copy of the screen would take downloads", 1, second.downloadCollectorsStarted.get())
+
+        vm.openUrlInTab("https://www.secret.example/doc", privateMode = true, forceNewTab = true)
+        val third = vm.getSession(vm.selectedTabId.value) as RecordingOverrideSession
+        composeRule.waitForIdle()
+        assertEquals(1, third.downloadCollectorsStarted.get())
+
+        vm.selectTab("tab-regular", allRegularTabs, captureOutgoingPreview = false)
+        composeRule.waitForIdle()
+        assertEquals(2, first.downloadCollectorsStarted.get())
     }
 
     @Test
@@ -708,6 +735,12 @@ class FocalComposeOverrideClobberRegressionTest {
         override val events: SharedFlow<EngineSessionEvent> = _events.asSharedFlow()
 
         val recordedSetSiteOverrides = mutableListOf<OriginOverrides>()
+
+        val downloadCollectorsStarted = AtomicInteger(0)
+        override val downloadRequests: Flow<EngineSessionEvent.DownloadRequested> = flow {
+            downloadCollectorsStarted.incrementAndGet()
+            awaitCancellation()
+        }
 
         override fun loadUrl(url: String, headers: Map<String, String>) {
             val normalizedOrigin = OriginKeyNormalizer.normalizeFromUrl(url)

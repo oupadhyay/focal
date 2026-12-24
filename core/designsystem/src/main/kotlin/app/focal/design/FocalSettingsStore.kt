@@ -145,6 +145,12 @@ data class FocalBrowserSettings(
     /** Keeps a playing fullscreen video in a small window when the user leaves Focal. */
     val autoPictureInPicture: Boolean = true,
     val pageMenuLayout: PageMenuLayout = PageMenuLayout(),
+    /** Shows a sheet with the name and folder before a file is saved. */
+    val askBeforeSaving: Boolean = true,
+    /** Off by default: the file name, page title and link text go to the user's AI provider. */
+    val aiFileNames: Boolean = false,
+    /** Folder from Android's folder picker. Empty means Downloads. */
+    val downloadFolderUri: String = "",
 ) {
     /**
      * Resolves the effective `%s` search URL template, falling back cleanly to
@@ -260,6 +266,9 @@ class FocalSettingsStore internal constructor(
                 order = prefs.getString(KEY_PAGE_MENU_ORDER, null),
                 hidden = prefs.getString(KEY_PAGE_MENU_HIDDEN, null),
             ),
+            askBeforeSaving = prefs.getBoolean(KEY_ASK_BEFORE_SAVING, defaults.askBeforeSaving),
+            aiFileNames = prefs.getBoolean(KEY_AI_FILE_NAMES, defaults.aiFileNames),
+            downloadFolderUri = prefs.getString(KEY_DOWNLOAD_FOLDER, null).orEmpty(),
         )
     }
 
@@ -284,6 +293,9 @@ class FocalSettingsStore internal constructor(
             .putBoolean(KEY_AUTO_PIP, settings.autoPictureInPicture)
             .putString(KEY_PAGE_MENU_ORDER, settings.pageMenuLayout.encodeOrder())
             .putString(KEY_PAGE_MENU_HIDDEN, settings.pageMenuLayout.encodeHidden())
+            .putBoolean(KEY_ASK_BEFORE_SAVING, settings.askBeforeSaving)
+            .putBoolean(KEY_AI_FILE_NAMES, settings.aiFileNames)
+            .putString(KEY_DOWNLOAD_FOLDER, settings.downloadFolderUri)
             .apply()
     }
 
@@ -308,5 +320,8 @@ class FocalSettingsStore internal constructor(
         private const val KEY_AUTO_PIP = "auto_picture_in_picture"
         private const val KEY_PAGE_MENU_ORDER = "page_menu_order"
         private const val KEY_PAGE_MENU_HIDDEN = "page_menu_hidden"
+        private const val KEY_ASK_BEFORE_SAVING = "ask_before_saving"
+        private const val KEY_AI_FILE_NAMES = "ai_file_names"
+        private const val KEY_DOWNLOAD_FOLDER = "download_folder_uri"
     }
 }

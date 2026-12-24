@@ -23,7 +23,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,6 +55,7 @@ import app.focal.engine.webview.OAuthUrlDetector
 import app.focal.feature.browser.LinkPeekSheet
 import app.focal.feature.browser.PageAssistantSheet
 import app.focal.feature.browser.PageAssistantUiState
+import app.focal.feature.browser.collectForSelectedTab
 import app.focal.feature.reader.AdblockFiltersUiState
 import app.focal.feature.reader.AiSettingsUiState
 import app.focal.feature.reader.GlobalSettingsSheet
@@ -125,6 +125,8 @@ internal fun FocalOverlaySheetRouter(
     updateBannerState: UpdateBannerState,
     dismissedUpdatePillTag: String?,
     downloadBannerNotice: DownloadBannerNotice?,
+    onRenameDownload: (DownloadRecordEntity) -> Unit,
+    onChooseDownloadFolder: () -> Unit,
     aiSettingsUiState: AiSettingsUiState,
     assistantUiState: PageAssistantUiState,
     assistantControllerProvider: () -> PageAssistantController,
@@ -653,9 +655,7 @@ internal fun FocalOverlaySheetRouter(
                                 }
                             }
                         }
-                        val sessionTelemetry = key(activeSession?.sessionId) {
-                            activeSession?.telemetry?.collectAsStateWithLifecycle()?.value
-                        }
+                        val sessionTelemetry = activeSession?.telemetry.collectForSelectedTab()
                         val canSendTabToDevices = FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED &&
                             !isPrivateAperture &&
                             activeSession?.isPrivate != true &&
@@ -949,6 +949,7 @@ internal fun FocalOverlaySheetRouter(
                             },
                             onCancelDownload = onCancelDownload,
                             onRetryDownload = onRetryDownload,
+                            onRenameDownload = onRenameDownload,
                             onDismiss = {
                                 sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
                             },
@@ -993,6 +994,10 @@ internal fun FocalOverlaySheetRouter(
                                     onUpdateBrowserSettings(updated)
                                 }
                             },
+                            downloadFolderLabel = remember(browserSettings.downloadFolderUri) {
+                                DownloadFolders.resolve(context, browserSettings.downloadFolderUri).label
+                            },
+                            onChooseDownloadFolder = onChooseDownloadFolder,
                             onUpdateAppTheme = onUpdateAppTheme,
                             onSetDefaultBrowser = rememberDefaultBrowserRequest(),
                             activeAppIcon = activeAppIcon,

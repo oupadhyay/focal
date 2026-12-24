@@ -127,6 +127,7 @@ enum class SettingsSubPage(
     Appearance("Appearance", parent = Root),
     SpacesManager("Spaces", parent = Appearance),
     PageMenu("Page Menu", parent = Appearance),
+    Downloads("Downloads", parent = Root),
     SyncAndDevices("Sync & Devices", parent = Root),
     Ai("AI", parent = Root),
     AiEngine("Engine", parent = Ai),
@@ -202,6 +203,8 @@ fun GlobalSettingsSheet(
     onDisconnectOpenRouter: () -> Unit = {},
     onSelectOpenRouterModel: (String) -> Unit = {},
     onOpenOpenRouterPrivacyPage: () -> Unit = {},
+    downloadFolderLabel: String = "Downloads",
+    onChooseDownloadFolder: (() -> Unit)? = null,
     onClearBrowsingData: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -534,6 +537,17 @@ fun GlobalSettingsSheet(
                                 PageMenuSettingsSubPage(settings = settings, onUpdateSettings = onUpdateSettings)
                             }
 
+                            SettingsSubPage.Downloads -> {
+                                DownloadsSettingsSubPage(
+                                    settings = settings,
+                                    aiState = aiSettingsState,
+                                    folderLabel = downloadFolderLabel,
+                                    onUpdateSettings = onUpdateSettings,
+                                    onChooseFolder = onChooseDownloadFolder ?: {},
+                                    onOpenAiPage = navigateSubPage,
+                                )
+                            }
+
                             SettingsSubPage.SpacesManager -> {
                                 SpacesManagerSubPage(
                                     spaces = spaces,
@@ -776,6 +790,17 @@ private fun SettingsRootHub(
             showChevron = true,
             onClick = { onSelectPage(SettingsSubPage.Appearance) },
             modifier = Modifier.testTag("settings_row_appearance"),
+        )
+
+        FocalHairlineDivider()
+
+        FocalMenuRow(
+            title = SettingsSubPage.Downloads.title,
+            subtitle = if (settings.askBeforeSaving) "Asks for name and folder" else "Saves without asking",
+            icon = FocalGlyphs.Download,
+            showChevron = true,
+            onClick = { onSelectPage(SettingsSubPage.Downloads) },
+            modifier = Modifier.testTag("settings_row_downloads"),
         )
 
         FocalHairlineDivider()

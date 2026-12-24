@@ -13,6 +13,7 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
   - `v0.3.3`: Fullscreen video, real `window.open()` tabs, HTTP sign-in and Smoked Glass page dialogs, back/forward page cache, tab search, opt-in search suggestions, Reader Listen and Markdown copy, Quick Window, Hide AI Answers, and downloads from links opened by other apps. List and test results: `docs/plans/2026-12-22-browser-essentials.md`.
   - `v0.4.0`: Snoozed tabs, automatic picture-in-picture, settings search, page menu customization, support for the private signing key (switch still off), and 12 fixes from a 145-site bug hunt. List and test results: `docs/plans/2026-12-23-v0.4.0-reliability-and-features.md`.
   - `v0.4.1`: First release signed with the private key. No app changes.
+  - `v0.4.2`: Save File sheet (name and folder before saving), Rename in Downloads, a Downloads settings page, and opt-in AI file names. Fixes: every tab switch built the whole screen twice, and taps on an empty tab group reached the page behind it.
 
 ## Owner Product Preferences & Deferred Scope
 - **Visual identity:** Achromatic Optical Smoked Glass. Do **not** add site-color chrome tinting (per-site web theming is strictly `Auto / Light / Dark`).
@@ -47,9 +48,11 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
    - **Compose modal scrims:** Render backdrop dismiss scrims as a **sibling `Box`** behind `SmokedGlassBox` (never wrap `SmokedGlassBox` inside a `.clickable()` parent `Box`, whose `mergeDescendants = true` swallows non-clickable descendant `testTag`s).
    - **Pure-JVM `:core:designsystem` tests:** `:core:designsystem` runs pure JUnit without Robolectric; avoid eager top-level Android `Paint`/`Path`/`Color` static `<clinit>` fields on classes invoked by pure-JVM tests.
    - **Values that change must not go into `compositionLocalOf`:** Provide a `State` and write it in a `SideEffect`, as `FocalTheme` does. Otherwise Compose can keep closed tabs and their WebViews in memory (`FocalThemeRetentionTest`).
+   - **Never use `key(sessionId) { … }` for its value** (`val x = key(id) { flow.collectAsState().value }`). On a tab switch Compose then builds everything after that line twice, and the copy's effects can take downloads and other events. Use `collectForSelectedTab()` or `remember(sessionId)` (`switchingTabs_buildsTheScreenOnce`). `key` around emitted UI is fine.
 6. **Page Prompts, Downloads & Page Cache:**
    - Blocking page prompts (dialogs, HTTP sign-in) go through `EngineSessionUiHost` and `PagePromptQueue`, never through `EngineSession.events`. Every prompt must be answered exactly once, or the page freezes.
    - Hosts collect downloads from `EngineSession.downloadRequests`. `events` has no replay and drops anything sent before the host collects.
+   - Every download goes through `DownloadPlanner` (settings, optional AI name, Save File sheet). A rename never changes the file type. AI names are off by default, never run in private tabs, and send only the file name, type, site, page title and link text.
    - The back/forward page cache is on only for the visible regular tab. Never enable it for private tabs.
    - Search Suggestions stay opt-in and never run in private tabs. Private Reader Listen uses on-device voices only.
    - Keep `android:taskAffinity=""` on `.FocalIntentRouterActivity`. Without it, Back from a Quick Window returns to Focal instead of the calling app.

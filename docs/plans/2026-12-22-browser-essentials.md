@@ -52,11 +52,11 @@ Status: **Done** = built and tested for this release. **Next** = recommended. **
 | 20 | "Set as Default Browser" shortcut in Settings | All | Done |
 | 21 | Long-press the tab button: New Tab, New Private Tab, Reopen Closed Tab, Close | Chrome, Safari, Firefox | Done |
 | 22 | Pinned tabs that auto-tidy never closes | Chrome 144, Vivaldi | Next: best value for users who keep many tabs |
-| 23 | Rename a download and choose its folder | Firefox 153 | Next |
-| 24 | Search inside Settings | Brave | Next |
+| 23 | Rename a download and choose its folder | Firefox 153 | Done in v0.4.2, with opt-in AI names |
+| 24 | Search inside Settings | Brave | Done in v0.4.0 |
 | 25 | Filter history by site | Chrome (in development) | Later |
 | 26 | Voice and QR code input in search | Chrome, Firefox | Later: needs a camera flow |
-| 27 | Automatic picture-in-picture when leaving fullscreen video | Brave, Chrome | Next: the manual button exists |
+| 27 | Automatic picture-in-picture when leaving fullscreen video | Brave, Chrome | Done in v0.4.0 |
 | 28 | Installed web apps in their own window | Chrome, Safari 26 | Later: needs manifest support and separate tasks |
 | 29 | "Notify me" when a page changes | Safari 27 | Later: background work costs battery |
 

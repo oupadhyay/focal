@@ -48,6 +48,7 @@ internal fun interface DownloadDestinationSink {
 
 internal class AndroidMediaStoreDownloadSink(
     private val context: Context,
+    private val subPath: String = "",
 ) : DownloadDestinationSink {
     override fun saveStream(
         fileName: String,
@@ -58,7 +59,10 @@ internal class AndroidMediaStoreDownloadSink(
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, fileName)
             put(MediaStore.Downloads.MIME_TYPE, mimeType)
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(
+                MediaStore.Downloads.RELATIVE_PATH,
+                if (subPath.isEmpty()) Environment.DIRECTORY_DOWNLOADS else "${Environment.DIRECTORY_DOWNLOADS}/$subPath",
+            )
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val insertedUri = runCatching {
@@ -314,6 +318,16 @@ internal object DownloadFileNameSanitizer {
     private val ILLEGAL_CHARS = Regex("""[<>:"/\\|?*\u0000-\u001F\u007F]""")
     private val WHITESPACE_RUN = Regex("""\s+""")
 
+    // Invisible direction marks can make "exe.fdp" read as "pdf.exe" and the other way around.
+    private val DIRECTION_MARKS = Regex("[\u200E\u200F\u202A-\u202E\u2066-\u2069]")
+
+    fun cleanCharacters(name: String): String = name
+        .let { DIRECTION_MARKS.replace(it, "") }
+        .let { ILLEGAL_CHARS.replace(it, "_") }
+        .let { WHITESPACE_RUN.replace(it, " ") }
+        .trim()
+        .trimStart('.')
+
     fun sanitizeAndResolve(
         preferredName: String?,
         mimeType: String?,
@@ -322,10 +336,7 @@ internal object DownloadFileNameSanitizer {
         val raw = preferredName
             ?.substringAfterLast('/')
             ?.substringAfterLast('\\')
-            ?.let { ILLEGAL_CHARS.replace(it, "_") }
-            ?.let { WHITESPACE_RUN.replace(it, " ") }
-            ?.trim()
-            ?.trimStart('.')
+            ?.let(::cleanCharacters)
             .orEmpty()
 
         val expectedExt = MagicByteMimeSniffer.extensionForMime(mimeType)
@@ -426,14 +437,15 @@ internal object BrowserDownloadManager {
         event: EngineSessionEvent.DownloadRequested,
         cookieProvider: (String) -> String?,
         isPrivateSession: Boolean,
-        sink: DownloadDestinationSink = AndroidMediaStoreDownloadSink(context),
+        plan: DownloadPlan = DownloadPlan(fileName = null, folder = DownloadFolder.Downloads()),
+        sink: DownloadDestinationSink = downloadSinkFor(context, plan.folder),
         recordId: String = "dl-${UUID.randomUUID()}",
         onProgress: ((bytesDownloaded: Long, totalBytes: Long) -> Unit)? = null,
         isCancelled: (() -> Boolean)? = null,
     ): BrowserDownloadOutcome {
         val rawUrl = event.url.trim()
         if (rawUrl.startsWith("data:", ignoreCase = true)) {
-            return saveDataUriDownload(event = event, sink = sink, recordId = recordId)
+            return saveDataUriDownload(event = event, sink = sink, recordId = recordId, chosenName = plan.fileName)
         }
         if (!rawUrl.startsWith("https://", ignoreCase = true) && !rawUrl.startsWith("http://", ignoreCase = true)) {
             return BrowserDownloadOutcome.Failed(event.suggestedFileName, "Unsupported download URL")
@@ -442,8 +454,10 @@ internal object BrowserDownloadManager {
         val hasCookies = !cookieProvider(rawUrl).isNullOrBlank()
         // Use in-app cookie-aware MediaStore downloader when:
         // - Private Aperture is active (never write private URLs into Android's global DownloadManager DB), OR
-        // - The target host has session cookies (authenticated bank/govt/portal PDFs that fail without cookies).
-        if (isPrivateSession || hasCookies) {
+        // - The target host has session cookies (authenticated bank/govt/portal PDFs that fail without cookies), OR
+        // - The user picked a folder outside Downloads, where DownloadManager cannot write.
+        val publicFolder = plan.folder as? DownloadFolder.Downloads
+        if (isPrivateSession || hasCookies || publicFolder == null) {
             return downloadHttpToMediaStore(
                 event = event,
                 cookieProvider = cookieProvider,
@@ -451,6 +465,7 @@ internal object BrowserDownloadManager {
                 recordId = recordId,
                 onProgress = onProgress,
                 isCancelled = isCancelled,
+                chosenName = plan.fileName,
             )
         }
 
@@ -461,6 +476,8 @@ internal object BrowserDownloadManager {
             event = event,
             isPrivateSession = false,
             recordId = recordId,
+            chosenName = plan.fileName,
+            subPath = publicFolder.subPath,
         )
         if (systemStarted != null) {
             return BrowserDownloadOutcome.Started(systemStarted)
@@ -472,6 +489,39 @@ internal object BrowserDownloadManager {
             recordId = recordId,
             onProgress = onProgress,
             isCancelled = isCancelled,
+            chosenName = plan.fileName,
+        )
+    }
+
+    /** The name a download gets when nobody changes it, as far as it is known before the transfer. */
+    fun proposeFileName(event: EngineSessionEvent.DownloadRequested): String {
+        val dispositionName = FocalExternalIntentAndDownloadMath.extractContentDispositionFileName(
+            event.contentDisposition,
+        )
+        val name = event.suggestedFileName?.takeIf { it.isNotBlank() }
+            ?: if (event.url.trim().startsWith("data:", ignoreCase = true)) dispositionName else guessHttpFileName(event)
+        return DownloadFileNameSanitizer.sanitizeAndResolve(preferredName = name, mimeType = event.mimeType)
+    }
+
+    private fun guessHttpFileName(event: EngineSessionEvent.DownloadRequested): String {
+        val rawUrl = event.url.trim()
+        val dispositionFileName = FocalExternalIntentAndDownloadMath.extractContentDispositionFileName(
+            event.contentDisposition,
+        )
+        val initialMime = FocalExternalIntentAndDownloadMath.resolveDownloadMimeType(
+            url = rawUrl,
+            fileNameHint = dispositionFileName,
+            serverMimeType = event.mimeType,
+        )
+        val guessedName = URLUtil.guessFileName(
+            rawUrl,
+            event.contentDisposition?.takeIf { it.isNotBlank() },
+            initialMime?.takeIf { it.isNotBlank() },
+        )
+        return FocalExternalIntentAndDownloadMath.preserveKnownFileExtension(
+            url = rawUrl,
+            guessedFileName = guessedName,
+            contentDispositionFileName = dispositionFileName,
         )
     }
 
@@ -484,12 +534,14 @@ internal object BrowserDownloadManager {
     fun handleInlineBlobReady(
         context: Context,
         event: EngineSessionEvent.InlineDownloadReady,
-        sink: DownloadDestinationSink = AndroidMediaStoreDownloadSink(context),
-    ): BrowserDownloadOutcome = handleInlineBlobReady(event = event, sink = sink)
+        plan: DownloadPlan = DownloadPlan(fileName = null, folder = DownloadFolder.Downloads()),
+        sink: DownloadDestinationSink = downloadSinkFor(context, plan.folder),
+    ): BrowserDownloadOutcome = handleInlineBlobReady(event = event, sink = sink, chosenName = plan.fileName)
 
     internal fun handleInlineBlobReady(
         event: EngineSessionEvent.InlineDownloadReady,
         sink: DownloadDestinationSink,
+        chosenName: String? = null,
     ): BrowserDownloadOutcome {
         val tempFile = File(event.tempFilePath)
         try {
@@ -508,7 +560,7 @@ internal object BrowserDownloadManager {
                 sniffedMimeType = sniffedMime,
             )
             val finalFileName = DownloadFileNameSanitizer.sanitizeAndResolve(
-                preferredName = event.fileName,
+                preferredName = chosenName ?: event.fileName,
                 mimeType = effectiveMime,
             )
 
@@ -552,13 +604,14 @@ internal object BrowserDownloadManager {
         event: EngineSessionEvent.DownloadRequested,
         sink: DownloadDestinationSink,
         recordId: String = "dl-${UUID.randomUUID()}",
+        chosenName: String? = null,
     ): BrowserDownloadOutcome {
         val parsed = DataUriDownloadParser.parse(event.url)
             ?: return BrowserDownloadOutcome.Failed(event.suggestedFileName, "Invalid or oversized inline download")
         val dispositionName = FocalExternalIntentAndDownloadMath.extractContentDispositionFileName(
             event.contentDisposition,
         )
-        val rawNameHint = event.suggestedFileName?.takeIf { it.isNotBlank() } ?: dispositionName
+        val rawNameHint = chosenName ?: event.suggestedFileName?.takeIf { it.isNotBlank() } ?: dispositionName
         val sniffedMime = MagicByteMimeSniffer.sniff(parsed.bytes)
         val effectiveMime = resolveEffectiveMime(
             url = "",
@@ -601,11 +654,13 @@ internal object BrowserDownloadManager {
         recordId: String = "dl-${UUID.randomUUID()}",
         onProgress: ((bytesDownloaded: Long, totalBytes: Long) -> Unit)? = null,
         isCancelled: (() -> Boolean)? = null,
+        chosenName: String? = null,
     ): BrowserDownloadOutcome {
         val initialDispositionName = FocalExternalIntentAndDownloadMath.extractContentDispositionFileName(
             event.contentDisposition,
         )
-        val fallbackDisplayName = event.suggestedFileName
+        val fallbackDisplayName = chosenName
+            ?: event.suggestedFileName
             ?: initialDispositionName
             ?: extractUrlPathName(event.url)
 
@@ -702,7 +757,7 @@ internal object BrowserDownloadManager {
                     sniffedMimeType = sniffedMime,
                 )
                 val finalFileName = DownloadFileNameSanitizer.sanitizeAndResolve(
-                    preferredName = preferredName,
+                    preferredName = chosenName ?: preferredName,
                     mimeType = effectiveMime,
                 )
 
@@ -770,29 +825,14 @@ internal object BrowserDownloadManager {
         event: EngineSessionEvent.DownloadRequested,
         isPrivateSession: Boolean,
         recordId: String = "dl-${UUID.randomUUID()}",
+        chosenName: String? = null,
+        subPath: String = "",
     ): DownloadRecordEntity? {
         val rawUrl = event.url.trim()
         val dm = context.getSystemService(DownloadManager::class.java) ?: return null
         return try {
             val uri = Uri.parse(rawUrl)
-            val dispositionFileName = FocalExternalIntentAndDownloadMath.extractContentDispositionFileName(
-                event.contentDisposition,
-            )
-            val initialMime = FocalExternalIntentAndDownloadMath.resolveDownloadMimeType(
-                url = rawUrl,
-                fileNameHint = dispositionFileName,
-                serverMimeType = event.mimeType,
-            )
-            val guessedName = URLUtil.guessFileName(
-                rawUrl,
-                event.contentDisposition?.takeIf { it.isNotBlank() },
-                initialMime?.takeIf { it.isNotBlank() },
-            )
-            val fileName = FocalExternalIntentAndDownloadMath.preserveKnownFileExtension(
-                url = rawUrl,
-                guessedFileName = guessedName,
-                contentDispositionFileName = dispositionFileName,
-            )
+            val fileName = chosenName ?: guessHttpFileName(event)
             val effectiveMime = FocalExternalIntentAndDownloadMath.resolveDownloadMimeType(
                 url = rawUrl,
                 fileNameHint = fileName,
@@ -806,7 +846,10 @@ internal object BrowserDownloadManager {
             val request = DownloadManager.Request(uri)
                 .setTitle(fileName)
                 .setNotificationVisibility(visibility)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                .setDestinationInExternalPublicDir(
+                    Environment.DIRECTORY_DOWNLOADS,
+                    if (subPath.isEmpty()) fileName else "$subPath/$fileName",
+                )
 
             if (!effectiveMime.isNullOrBlank()) {
                 request.setMimeType(effectiveMime)
@@ -864,6 +907,30 @@ internal object BrowserDownloadManager {
         return runCatching {
             context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
         }.isSuccess
+    }
+
+    /** Renames the saved file and returns the updated record, or `null` when Android refuses. */
+    fun renameDownloadedFile(context: Context, record: DownloadRecordEntity, newName: String): DownloadRecordEntity? {
+        val localUri = mediaStoreUriOf(context, record) ?: record.effectiveLocalUri ?: return null
+        val renamed = DownloadRenamer.rename(context, localUri, newName) ?: return null
+        return record.copy(
+            fileName = renamed.fileName,
+            localUri = renamed.localUri,
+            url = if (record.url == record.localUri) renamed.localUri else record.url,
+            // Android's download list still points to the old file name.
+            downloadManagerId = -1L,
+        )
+    }
+
+    private fun mediaStoreUriOf(context: Context, record: DownloadRecordEntity): String? {
+        if (record.downloadManagerId < 0L) return null
+        val dm = context.getSystemService(DownloadManager::class.java) ?: return null
+        return runCatching {
+            dm.query(DownloadManager.Query().setFilterById(record.downloadManagerId))?.use { cursor ->
+                val column = cursor.getColumnIndex(DownloadManager.COLUMN_MEDIAPROVIDER_URI)
+                if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     fun shareDownloadedFileOrUrl(

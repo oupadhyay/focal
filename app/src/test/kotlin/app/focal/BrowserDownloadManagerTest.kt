@@ -331,4 +331,25 @@ class BrowserDownloadManagerTest {
         assertTrue("Expected Failed for HTML-instead-of-PDF, got $htmlOutcome", htmlOutcome is BrowserDownloadOutcome.Failed)
         assertEquals(0, htmlSink.saveCount)
     }
+
+    @Test
+    fun `a name the user chose wins over the server's name but keeps the real file type`() {
+        val sink = RecordingSink()
+        val outcome = BrowserDownloadManager.downloadHttpToMediaStore(
+            event = EngineSessionEvent.DownloadRequested("https://a.example/get", "application/octet-stream", -1L),
+            cookieProvider = { null },
+            sink = sink,
+            connectionOpener = { url ->
+                FakeHttpURLConnection(
+                    url = url,
+                    status = 200,
+                    headers = mapOf("Content-Disposition" to "attachment; filename=\"x81.pdf\""),
+                    body = "%PDF-1.7 body".toByteArray(),
+                )
+            },
+            chosenName = "Rent November.bin",
+        )
+        assertTrue("$outcome", outcome is BrowserDownloadOutcome.Completed)
+        assertEquals("Rent November.pdf", sink.savedFileName)
+    }
 }

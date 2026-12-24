@@ -273,6 +273,20 @@ class CloudAiSuiteTest {
     }
 
     @Test
+    fun suggestFileName_sendsOnlyTheFactsAndReturnsTheAnswer() = runTest {
+        var body = ""
+        val transport = FakeTransport(
+            streamLines = listOf("""data: {"choices":[{"delta":{"content":"Rent November"}}]}""", "data: [DONE]"),
+            onPostStream = { _, _, json -> body = json },
+        )
+        val target = CloudAiTarget(CloudAiCatalog.OPENROUTER_GEMMA_4_31B, "sk-or-v1-testkey123456789012345")
+        val facts = FileNameFacts(originalName = "x81.pdf", pageTitle = "Payments", linkText = "November")
+        assertEquals("Rent November", CloudPageAssistant(transport).suggestFileName(target, facts))
+        assertTrue(body.contains("Original name: x81.pdf\\nPage title: Payments\\nLink and the text around it: November"))
+        assertFalse(body.contains("Website:"))
+    }
+
+    @Test
     fun cloudPageAssistant_setsReasoningEffortLowForGeminiHydrogenAndRefusesPaidModel() = runTest {
         var capturedBody = ""
         val transport = FakeTransport(

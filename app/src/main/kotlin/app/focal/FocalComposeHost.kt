@@ -43,7 +43,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -112,6 +111,7 @@ import app.focal.feature.browser.BrowserViewportScreen
 import app.focal.feature.browser.NetworkErrorRecoveryUi
 import app.focal.feature.browser.PullToRefreshPhysics
 import app.focal.feature.browser.ScrollVelocityBarController
+import app.focal.feature.browser.collectForSelectedTab
 import app.focal.feature.media.FocalMediaBridge
 import app.focal.feature.reader.AdblockFilterListUiItem
 import app.focal.feature.reader.AdblockFiltersUiState
@@ -141,6 +141,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -417,9 +418,7 @@ internal fun FocalRootCoordinator(
         }
     }
     // Key state collection by sessionId so switching tabs never leaks the prior tab's state for 1 frame (P0-2)
-    val activeSessionState = key(activeSession?.sessionId) {
-        activeSession?.state?.collectAsStateWithLifecycle()?.value
-    }
+    val activeSessionState = activeSession?.state.collectForSelectedTab()
 
     // Global browser settings (reuse ViewModel snapshot to avoid duplicate SharedPreferences reads on Frame 1)
     val settingsStore = remember(context) { FocalSettingsStore(context) }
@@ -668,20 +667,11 @@ internal fun FocalRootCoordinator(
     } else {
         remember(originOverrideRepositoryProvider) { originOverrideRepositoryProvider() }
     }
-    val regularOverridesByOrigin: Map<String, OriginOverrides> =
-        if (regularOverrideRepo != null) {
-            key(regularOverrideRepo) {
-                regularOverrideRepo.overridesFlow.collectAsStateWithLifecycle().value
-            }
-        } else {
-            emptyMap()
-        }
+    val regularOverridesByOrigin = regularOverrideRepo?.overridesFlow.collectForSelectedTab().orEmpty()
     val privateOverrideStore = remember(privateOriginOverrideStoreProvider) {
         privateOriginOverrideStoreProvider() ?: PrivateOriginOverrideStore()
     }
-    val privateOverridesByOrigin by key(privateOverrideStore) {
-        privateOverrideStore.overridesFlow.collectAsStateWithLifecycle()
-    }
+    val privateOverridesByOrigin by privateOverrideStore.overridesFlow.collectAsStateWithLifecycle()
 
     val effectiveOverrides = remember(
         currentOrigin,
@@ -785,6 +775,22 @@ internal fun FocalRootCoordinator(
     ) { uris ->
         completePendingFileChooser(uris.takeIf { it.isNotEmpty() })
     }
+    // Folder picker for downloads
+    var pendingFolderPick by remember { mutableStateOf<((treeUri: String) -> Unit)?>(null) }
+    val openFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val onPicked = pendingFolderPick
+        pendingFolderPick = null
+        if (uri != null && onPicked != null) {
+            onPicked(DownloadFolders.remember(context, uri, keep = browserSettings.downloadFolderUri))
+        }
+    }
+    val pickDownloadFolder: ((String) -> Unit) -> Unit = { onPicked ->
+        pendingFolderPick = onPicked
+        runCatching { openFolderLauncher.launch(null) }.onFailure { pendingFolderPick = null }
+    }
+    val downloadPrompts = remember { DownloadPromptQueue() }
+    var renamingDownload by remember { mutableStateOf<DownloadRecordEntity?>(null) }
+
     DisposableEffect(Unit) {
         onDispose {
             pendingFileChooserCallback?.invoke(null)
@@ -1680,19 +1686,41 @@ internal fun FocalRootCoordinator(
         }
     }
 
+    val downloadPlanner = remember(context, scope, downloadPrompts) {
+        DownloadPlanner(
+            context = context,
+            scope = scope,
+            queue = downloadPrompts,
+            settings = { latestBrowserSettings },
+            aiSettings = cloudAiStoreProvider,
+            assistant = cloudPageAssistantProvider,
+        )
+    }
+    // A failed download that is started again goes to the folder chosen the first time.
+    val downloadFolders = remember { mutableMapOf<String, DownloadFolder>() }
+
     LaunchedEffect(activeSession) {
         val session = activeSession ?: return@LaunchedEffect
         session.downloadRequests.collect { event ->
             val isPriv = session.isPrivate || latestIsPrivateAperture
-            val initialName = event.suggestedFileName
-                ?: FocalExternalIntentAndDownloadMath.extractContentDispositionFileName(event.contentDisposition)
-                ?: "file"
+            val proposedName = BrowserDownloadManager.proposeFileName(event)
             val isInlineData = event.url.trim().startsWith("data:", ignoreCase = true)
-            if (!isInlineData) {
+            val showProgressBanner = { name: String ->
                 downloadBannerNotice = DownloadBannerNotice(
-                    fileName = initialName,
+                    fileName = name,
                     isInProgress = true,
                 )
+            }
+            if (!isInlineData && !latestBrowserSettings.askBeforeSaving) showProgressBanner(proposedName)
+            val closeEmptyTab: suspend () -> Unit = {
+                // Not earlier: a closed session no longer supplies cookies.
+                withContext(Dispatchers.Main.immediate) {
+                    // The user can be in another tab by now, for example when several sheets wait.
+                    val emptyTabId = liveSessions.entries.firstOrNull { it.value === session }?.key
+                    if (emptyTabId != null) {
+                        sessionVm.closeTab(emptyTabId, latestImmutableActiveTabs, offerUndo = false)
+                    }
+                }
             }
             val recordId = "dl-${UUID.randomUUID()}"
             val originDomain = runCatching {
@@ -1700,6 +1728,25 @@ internal fun FocalRootCoordinator(
             }.getOrDefault("")
             val job = scope.launch(Dispatchers.IO) {
                 try {
+                    val plan = withContext(Dispatchers.Main.immediate) {
+                        downloadPlanner.plan(
+                            request = DownloadPlanRequest(
+                                proposedName = proposedName,
+                                mimeType = event.mimeType,
+                                sizeBytes = event.contentLength,
+                                url = event.url.trim().takeUnless { isInlineData }.orEmpty(),
+                                sourceDomain = originDomain.ifBlank { session.state.value.domain },
+                                isPrivate = isPriv,
+                            ),
+                            session = session,
+                        ).also { if (it != null && !isInlineData) showProgressBanner(it.fileName ?: proposedName) }
+                    }
+                    if (plan == null) {
+                        if (event.isFromEmptyTab && !isPriv) closeEmptyTab()
+                        return@launch
+                    }
+                    val initialName = plan.fileName ?: proposedName
+                    downloadFolders[recordId] = plan.folder
                     val hasSessionCookies = !isInlineData && !session.getCookieHeader(event.url.trim()).isNullOrBlank()
                     if (!isPriv && !isInlineData && hasSessionCookies) {
                         databaseProvider().downloadRecordDao().upsert(
@@ -1722,6 +1769,7 @@ internal fun FocalRootCoordinator(
                         event = event,
                         cookieProvider = { targetUrl -> session.getCookieHeader(targetUrl) },
                         isPrivateSession = isPriv,
+                        plan = plan,
                         recordId = recordId,
                         onProgress = if (!isPriv && !isInlineData) {
                             { bytesDown, totalBytes ->
@@ -1789,15 +1837,7 @@ internal fun FocalRootCoordinator(
                             }
                         }
                     }
-                    if (event.isFromEmptyTab && !isPriv && outcome !is BrowserDownloadOutcome.Failed) {
-                        // Not earlier: a closed session no longer supplies cookies.
-                        withContext(Dispatchers.Main.immediate) {
-                            val emptyTabId = selectedTabId
-                            if (emptyTabId != null && liveSessions[emptyTabId] === session) {
-                                sessionVm.closeTab(emptyTabId, latestImmutableActiveTabs, offerUndo = false)
-                            }
-                        }
-                    }
+                    if (event.isFromEmptyTab && !isPriv && outcome !is BrowserDownloadOutcome.Failed) closeEmptyTab()
                 } catch (ce: CancellationException) {
                     if (!isPriv) {
                         withContext(NonCancellable + Dispatchers.IO) {
@@ -1966,9 +2006,30 @@ internal fun FocalRootCoordinator(
                 is EngineSessionEvent.InlineDownloadReady -> {
                     val isPriv = session.isPrivate || latestIsPrivateAperture
                     scope.launch(Dispatchers.IO) {
+                        val plan = withContext(Dispatchers.Main.immediate) {
+                            downloadPlanner.plan(
+                                request = DownloadPlanRequest(
+                                    proposedName = DownloadFileNameSanitizer.sanitizeAndResolve(
+                                        preferredName = event.fileName,
+                                        mimeType = event.mimeType,
+                                    ),
+                                    mimeType = event.mimeType,
+                                    sizeBytes = event.byteCount,
+                                    url = "",
+                                    sourceDomain = event.originDomain,
+                                    isPrivate = isPriv,
+                                ),
+                                session = session,
+                            )
+                        }
+                        if (plan == null) {
+                            runCatching { File(event.tempFilePath).delete() }
+                            return@launch
+                        }
                         val outcome = BrowserDownloadManager.handleInlineBlobReady(
                             context = context,
                             event = event,
+                            plan = plan,
                         )
                         when (outcome) {
                             is BrowserDownloadOutcome.Completed -> {
@@ -2060,6 +2121,8 @@ internal fun FocalRootCoordinator(
 
     // Android 14–16 Predictive Back Handler: shrinks & translates active sheet or web page 1:1 with finger (P1-5)
     val canInterceptBack = pageUiHost.isBlocking ||
+        downloadPrompts.current != null ||
+        renamingDownload != null ||
         pendingPairingRequest != null ||
         pendingSitePermission != null ||
         pendingExternalAppPrompt != null ||
@@ -2078,6 +2141,8 @@ internal fun FocalRootCoordinator(
             predictiveBackProgressState.floatValue = 0f
             when {
                 pageUiHost.handleBack() -> Unit
+                downloadPrompts.current != null -> downloadPrompts.answer(null)
+                renamingDownload != null -> renamingDownload = null
                 pendingPairingRequest != null -> sessionVm.dismissPendingPairing()
                 pendingSitePermission != null -> resolvePendingSitePermission(false)
                 pendingExternalAppPrompt != null -> pendingExternalAppPrompt = null
@@ -2170,16 +2235,31 @@ internal fun FocalRootCoordinator(
         val isPriv = sessionSnapshot?.isPrivate == true || isPrivateAperture
         val referer = sessionSnapshot?.state?.value?.url
         scope.launch(Dispatchers.IO) {
+            val event = EngineSessionEvent.DownloadRequested(
+                url = imageUrl,
+                mimeType = inferImageMimeType(imageUrl),
+                contentLength = -1L,
+                refererUrl = referer,
+            )
+            val plan = withContext(Dispatchers.Main.immediate) {
+                downloadPlanner.plan(
+                    request = DownloadPlanRequest(
+                        proposedName = BrowserDownloadManager.proposeFileName(event),
+                        mimeType = event.mimeType,
+                        sizeBytes = -1L,
+                        url = imageUrl.takeUnless { it.startsWith("data:", ignoreCase = true) }.orEmpty(),
+                        sourceDomain = sessionSnapshot?.state?.value?.domain.orEmpty(),
+                        isPrivate = isPriv,
+                    ),
+                    session = sessionSnapshot,
+                )
+            } ?: return@launch
             val outcome = BrowserDownloadManager.handleDownloadRequest(
                 context = context,
-                event = EngineSessionEvent.DownloadRequested(
-                    url = imageUrl,
-                    mimeType = inferImageMimeType(imageUrl),
-                    contentLength = -1L,
-                    refererUrl = referer,
-                ),
+                event = event,
                 cookieProvider = { targetUrl -> sessionSnapshot?.getCookieHeader(targetUrl) },
                 isPrivateSession = isPriv,
+                plan = plan,
             )
             when (outcome) {
                 is BrowserDownloadOutcome.Started -> {
@@ -2269,6 +2349,11 @@ internal fun FocalRootCoordinator(
                         ),
                         cookieProvider = regularCookieProvider,
                         isPrivateSession = false,
+                        plan = DownloadPlan(
+                            fileName = record.fileName.takeIf { it.isNotBlank() },
+                            folder = downloadFolders[recordId]
+                                ?: DownloadFolders.resolve(context, latestBrowserSettings.downloadFolderUri),
+                        ),
                         recordId = recordId,
                         onProgress = { bytesDown, totalBytes ->
                             scope.launch(Dispatchers.IO) {
@@ -3056,6 +3141,12 @@ internal fun FocalRootCoordinator(
                             updateBannerState = updateBannerState,
                             dismissedUpdatePillTag = dismissedUpdatePillTag,
                             downloadBannerNotice = downloadBannerNotice,
+                            onRenameDownload = { renamingDownload = it },
+                            onChooseDownloadFolder = {
+                                pickDownloadFolder { picked ->
+                                    updateBrowserSettings(latestBrowserSettings.copy(downloadFolderUri = picked))
+                                }
+                            },
                             aiSettingsUiState = aiSettingsUiState,
                             assistantUiState = assistantUiState,
                             assistantControllerProvider = { assistantControllerLazy.value },
@@ -3244,6 +3335,44 @@ internal fun FocalRootCoordinator(
                         isInPictureInPictureMode = isInPictureInPictureMode,
                     )
                     if (!isInPictureInPictureMode) {
+                        downloadPrompts.current?.let { prompt ->
+                            val remembered = remember(prompt) {
+                                DownloadFolders.remembered(context).map { it.second }
+                            }
+                            DownloadSaveSheet(
+                                prompt = prompt,
+                                waitingCount = downloadPrompts.waitingCount,
+                                rememberedFolders = remembered,
+                                onPickFolder = { onPicked ->
+                                    pickDownloadFolder { onPicked(DownloadFolders.resolve(context, it)) }
+                                },
+                                onAnswer = downloadPrompts::answer,
+                                onCancelAll = downloadPrompts::cancelAll,
+                            )
+                        }
+                        renamingDownload?.let { record ->
+                            DownloadRenameSheet(
+                                fileName = record.fileName,
+                                onRename = { newName ->
+                                    renamingDownload = null
+                                    scope.launch(Dispatchers.IO) {
+                                        val renamed = BrowserDownloadManager.renameDownloadedFile(context, record, newName)
+                                        if (renamed != null) {
+                                            databaseProvider().downloadRecordDao().upsert(renamed)
+                                        } else {
+                                            withContext(Dispatchers.Main.immediate) {
+                                                downloadBannerNotice = DownloadBannerNotice(
+                                                    fileName = record.fileName,
+                                                    isCompleted = true,
+                                                    customMessage = "Android can't rename this file",
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onCancel = { renamingDownload = null },
+                            )
+                        }
                         pageUiHost.prompt?.let { request ->
                             PagePromptSheet(request = request, onAnswer = pageUiHost::answerPrompt)
                         }

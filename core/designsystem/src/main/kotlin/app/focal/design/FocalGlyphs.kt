@@ -558,6 +558,20 @@ object FocalGlyphs {
         }
     }
 
+    val Pencil: ImageVector by lazy {
+        strokeIcon("FocalPencil", strokeWidth = 1.85f) {
+            moveTo(5.0f, 19.0f)
+            lineTo(5.8f, 15.2f)
+            lineTo(15.6f, 5.4f)
+            curveTo(16.4f, 4.6f, 17.6f, 4.6f, 18.4f, 5.4f)
+            curveTo(19.2f, 6.2f, 19.2f, 7.4f, 18.4f, 8.2f)
+            lineTo(8.8f, 18.2f)
+            close()
+            moveTo(13.8f, 7.2f)
+            lineTo(16.8f, 10.0f)
+        }
+    }
+
     val EyeOff: ImageVector by lazy {
         strokeIcon("FocalEyeOff", strokeWidth = 1.85f) {
             moveTo(4.4f, 4.4f)
