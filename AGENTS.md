@@ -14,6 +14,7 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
   - `v0.4.0`: Snoozed tabs, automatic picture-in-picture, settings search, page menu customization, support for the private signing key (switch still off), and 12 fixes from a 145-site bug hunt. List and test results: `docs/plans/2026-12-23-v0.4.0-reliability-and-features.md`.
   - `v0.4.1`: First release signed with the private key. No app changes.
   - `v0.4.2`: Save File sheet (name and folder before saving), Rename in Downloads, a Downloads settings page, and opt-in AI file names. Fixes: every tab switch built the whole screen twice, and taps on an empty tab group reached the page behind it.
+  - `v0.4.3`: Web apps. Add to Home Screen reads the site's manifest and can open it in its own window (`FocalWebAppActivity`). Links opened from other apps in a Custom Tab or the Quick Window now support uploads, camera and location, and reload when the connection returns.
 
 ## Owner Product Preferences & Deferred Scope
 - **Visual identity:** Achromatic Optical Smoked Glass. Do **not** add site-color chrome tinting (per-site web theming is strictly `Auto / Light / Dark`).
@@ -53,6 +54,9 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
    - Blocking page prompts (dialogs, HTTP sign-in) go through `EngineSessionUiHost` and `PagePromptQueue`, never through `EngineSession.events`. Every prompt must be answered exactly once, or the page freezes.
    - Hosts collect downloads from `EngineSession.downloadRequests`. `events` has no replay and drops anything sent before the host collects.
    - Every download goes through `DownloadPlanner` (settings, optional AI name, Save File sheet). A rename never changes the file type. AI names are off by default, never run in private tabs, and send only the file name, type, site, page title and link text.
+   - `FocalWebAppActivity` extends `FocalCustomTabActivity`, so a change there affects Custom Tabs, the Quick Window and web apps. Keep it `exported="false"`, `documentLaunchMode="intoExisting"` and `taskAffinity=""`: one window for each start address.
+   - Android drops the extras of a web app window when it starts again after an update. Read its name and scope through `FocalWebAppActivity.readWebApp()`, which falls back to the pinned shortcut. Keep the shortcut ids `app:<start address>` and `page:<address>`.
+   - The strip behind the status icons of a web app is only dark or light. It never takes the site's `theme_color`.
    - The back/forward page cache is on only for the visible regular tab. Never enable it for private tabs.
    - Search Suggestions stay opt-in and never run in private tabs. Private Reader Listen uses on-device voices only.
    - Keep `android:taskAffinity=""` on `.FocalIntentRouterActivity`. Without it, Back from a Quick Window returns to Focal instead of the calling app.

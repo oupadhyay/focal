@@ -750,6 +750,7 @@ internal fun FocalRootCoordinator(
     val pickDownloadFolder = rememberDownloadFolderPicker(keepUri = { browserSettings.downloadFolderUri })
     val downloadPrompts = remember { DownloadPromptQueue() }
     var renamingDownload by remember { mutableStateOf<DownloadRecordEntity?>(null) }
+    var homeScreenRequest by remember { mutableStateOf<HomeScreenRequest?>(null) }
 
     val sitePermissions = rememberSitePermissionPrompts()
     DisposableEffect(activeSession) {
@@ -1754,6 +1755,7 @@ internal fun FocalRootCoordinator(
     val canInterceptBack = pageUiHost.isBlocking ||
         downloadPrompts.current != null ||
         renamingDownload != null ||
+        homeScreenRequest != null ||
         pendingPairingRequest != null ||
         sitePermissions.pending != null ||
         pendingExternalAppPrompt != null ||
@@ -1774,6 +1776,7 @@ internal fun FocalRootCoordinator(
                 pageUiHost.handleBack() -> Unit
                 downloadPrompts.current != null -> downloadPrompts.answer(null)
                 renamingDownload != null -> renamingDownload = null
+                homeScreenRequest != null -> homeScreenRequest = null
                 pendingPairingRequest != null -> sessionVm.dismissPendingPairing()
                 sitePermissions.pending != null -> sitePermissions.resolve(false)
                 pendingExternalAppPrompt != null -> pendingExternalAppPrompt = null
@@ -2792,6 +2795,7 @@ internal fun FocalRootCoordinator(
                             lastClosedTab = lastClosedTab,
                             bookmarksOpenedFromSwitcher = bookmarksOpenedFromSwitcher,
                             pendingSitePermission = sitePermissions.pending,
+                            onAddToHomeScreen = { homeScreenRequest = it },
                             pendingExternalAppPrompt = pendingExternalAppPrompt,
                             pendingPairingRequest = pendingPairingRequest,
                             predictiveBackProgressState = predictiveBackProgressState,
@@ -2967,6 +2971,19 @@ internal fun FocalRootCoordinator(
                     )
                     if (!isInPictureInPictureMode) {
                         DownloadPromptHost(downloadPrompts, pickDownloadFolder)
+                        homeScreenRequest?.let { request ->
+                            AddToHomeScreenSheet(
+                                request = request,
+                                onClose = { homeScreenRequest = null },
+                                onAdd = { app, icon, ownWindow ->
+                                    if (ownWindow) {
+                                        FocalHomeScreenShortcut.requestApp(context, app, icon)
+                                    } else {
+                                        FocalHomeScreenShortcut.requestPage(context, app.startUrl, app.name, icon)
+                                    }
+                                },
+                            )
+                        }
                         renamingDownload?.let { record ->
                             DownloadRenameSheet(
                                 fileName = record.fileName,

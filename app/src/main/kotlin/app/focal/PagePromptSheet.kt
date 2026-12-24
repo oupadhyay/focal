@@ -277,7 +277,7 @@ private fun PromptButton(
 }
 
 @Composable
-private fun PromptTextField(
+internal fun PromptTextField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,

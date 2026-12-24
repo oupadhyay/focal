@@ -76,6 +76,9 @@ class FocalCustomTabsTest {
             0,
         )
         assertFalse("FocalCustomTabActivity must not be exported directly", customTabInfo.exported)
+        val webAppInfo = pm.getActivityInfo(ComponentName(app, FocalWebAppActivity::class.java), 0)
+        assertFalse("FocalWebAppActivity must not be exported", webAppInfo.exported)
+        assertEquals("One window for each app", ActivityInfo.DOCUMENT_LAUNCH_INTO_EXISTING, webAppInfo.documentLaunchMode)
         assertEquals(ActivityInfo.LAUNCH_MULTIPLE, customTabInfo.launchMode)
 
         val pairMatches = pm.queryIntentActivities(
@@ -521,6 +524,9 @@ internal class FakeCustomTabSession(
     var retryCalls: Int = 0
     var goBackCalls: Int = 0
     var disposed: Boolean = false
+    var popupHandler: ((EngineSession) -> Unit)? = null
+
+    override fun setPopupWindowHandler(handler: ((EngineSession) -> Unit)?) { popupHandler = handler }
 
     override fun loadUrl(url: String, headers: Map<String, String>) {
         loadedUrls += url

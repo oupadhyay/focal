@@ -74,6 +74,24 @@ class FocalCustomTabsComposeTest {
     }
 
     @Test
+    fun webAppScreen_hasNoBarInsideTheApp() {
+        composeRule.setContent {
+            FocalTheme(darkGlass = true) {
+                FocalCustomTabScreen(
+                    session = FakeCustomTabSession(),
+                    fallbackUrl = "https://example.com/",
+                    onClose = {},
+                    onShare = {},
+                    onOpenInFocal = {},
+                    showBar = false,
+                )
+            }
+        }
+        composeRule.onNodeWithTag("custom_tab_close").assertDoesNotExist()
+        composeRule.onNodeWithTag("custom_tab_domain").assertDoesNotExist()
+    }
+
+    @Test
     fun customTabScreen_rendersUnlockedIconForHttpAndErrorCanvasWithRetry() {
         val session = FakeCustomTabSession()
         session.mutableState.value = session.mutableState.value.copy(

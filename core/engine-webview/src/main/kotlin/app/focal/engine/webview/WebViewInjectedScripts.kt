@@ -563,6 +563,28 @@ $FOCAL_BLOB_DOWNLOAD_HOOK_JS
 """
 }
 
+/** Manifest, largest icon and app name of the page, as a JSON string. */
+internal const val FOCAL_WEB_APP_LINKS_JS = """
+(function() {
+  try {
+    var manifest = document.querySelector('link[rel~="manifest"]');
+    var best = null, bestSize = -1;
+    var icons = document.querySelectorAll('link[rel~="apple-touch-icon"], link[rel~="apple-touch-icon-precomposed"], link[rel~="icon"]');
+    for (var i = 0; i < icons.length && i < 40; i++) {
+      if (/svg/i.test(icons[i].type) || /\.svg(\?|$)/i.test(icons[i].href)) continue;
+      var size = parseInt(icons[i].getAttribute('sizes'), 10) || (/apple/.test(icons[i].rel) ? 180 : 32);
+      if (size > bestSize && size <= 1024) { best = icons[i]; bestSize = size; }
+    }
+    var meta = document.querySelector('meta[name="apple-mobile-web-app-title"], meta[name="application-name"]');
+    return JSON.stringify({
+      manifest: manifest ? manifest.href : '',
+      icon: best ? best.href : '',
+      name: meta ? (meta.content || '').trim().slice(0, 60) : ''
+    });
+  } catch (e) { return '{}'; }
+})();
+"""
+
 /** Text of the link to [url], or of the focused control when a script started the download. */
 internal fun describeLinkJs(url: String): String = """
 (function(url) {

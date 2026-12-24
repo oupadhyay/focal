@@ -425,6 +425,13 @@ data class ExternalAppNavigationRequest(
     val isRedirect: Boolean,
 )
 
+/** Addresses are absolute. A page chooses all of these values, so check them before use. */
+data class WebAppLinks(
+    val manifestUrl: String? = null,
+    val iconUrl: String? = null,
+    val name: String? = null,
+)
+
 /** One entry of a tab's back/forward list, addressed by its signed distance from the current page. */
 data class NavigationHistoryItem(
     val offset: Int,
@@ -618,6 +625,9 @@ interface EngineSession {
 
     /** Text of the link that points to [url], or of the control the user just used, plus the text around it. */
     fun describeLink(url: String, onResult: (String?) -> Unit) = onResult(null)
+
+    /** What the current page says about itself as an app. */
+    fun readWebAppLinks(onResult: (WebAppLinks) -> Unit) = onResult(WebAppLinks())
 
     /** Attaches fullscreen and prompt services while this session is the visible tab. */
     fun setUiHost(host: EngineSessionUiHost?) {}

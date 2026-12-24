@@ -63,6 +63,7 @@ import app.focal.engine.api.PageTranslationPhase
 import app.focal.engine.api.PageTranslationStatus
 import app.focal.engine.api.ReadableDocument
 import app.focal.engine.api.SiteThemeMode
+import app.focal.engine.api.WebAppLinks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -3709,6 +3710,20 @@ class WebViewSession internal constructor(
             webView.evaluateJavascript(describeLinkJs(url)) { raw ->
                 val text = runCatching { org.json.JSONTokener(raw).nextValue() as? String }.getOrNull()
                 onResult(text?.takeIf { it.isNotBlank() })
+            }
+        }
+    }
+
+    override fun readWebAppLinks(onResult: (WebAppLinks) -> Unit) {
+        runOnMain {
+            if (disposed.get()) return@runOnMain onResult(WebAppLinks())
+            webView.evaluateJavascript(FOCAL_WEB_APP_LINKS_JS) { raw ->
+                val links = runCatching {
+                    val json = org.json.JSONObject(org.json.JSONTokener(raw).nextValue() as String)
+                    fun text(key: String) = json.optString(key).takeIf { it.isNotBlank() }
+                    WebAppLinks(manifestUrl = text("manifest"), iconUrl = text("icon"), name = text("name"))
+                }.getOrDefault(WebAppLinks())
+                onResult(links)
             }
         }
     }

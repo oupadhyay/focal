@@ -94,6 +94,7 @@ object FaviconCache {
     private const val CONNECT_TIMEOUT_MS = 3_000
     private const val READ_TIMEOUT_MS = 3_500
     private const val MAX_REDIRECT_HOPS = 4
+    const val IMAGE_ACCEPT = "image/png,image/webp,image/apng,image/*,*/*;q=0.8"
     private const val FAVICON_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Mobile Safari/537.36"
 
@@ -514,7 +515,18 @@ object FaviconCache {
         return true
     }
 
-    private fun downloadAndDecodeBitmap(initialUrl: String): Bitmap? {
+    private fun downloadAndDecodeBitmap(initialUrl: String): Bitmap? =
+        download(initialUrl, accept = IMAGE_ACCEPT, maxBytes = MAX_DOWNLOAD_BYTES)?.let { decodeImage(it.bytes) }
+
+    /** A small public file and the address it was finally found at. */
+    class DownloadedFile(val url: String, val bytes: ByteArray)
+
+    /**
+     * Fetches a small file without cookies. Refuses addresses inside the local network, so that a
+     * page cannot reach devices there. [trustedHost] is the exception: the host the user has open.
+     * Blocking, never call it on the main thread.
+     */
+    fun download(initialUrl: String, accept: String, maxBytes: Int, trustedHost: String? = null): DownloadedFile? {
         var currentUrl = initialUrl
         var hasUsedHttps = false
         for (hop in 0..MAX_REDIRECT_HOPS) {
@@ -524,7 +536,7 @@ object FaviconCache {
             if (hasUsedHttps && protocol == "http") return null
             if (protocol == "https") hasUsedHttps = true
             val targetHost = parsed.host ?: return null
-            if (isBlockedHost(targetHost)) return null
+            if (!targetHost.equals(trustedHost, ignoreCase = true) && isBlockedHost(targetHost)) return null
 
             var conn: HttpURLConnection? = null
             try {
@@ -534,7 +546,7 @@ object FaviconCache {
                 conn.readTimeout = READ_TIMEOUT_MS
                 conn.requestMethod = "GET"
                 conn.setRequestProperty("User-Agent", FAVICON_USER_AGENT)
-                conn.setRequestProperty("Accept", "image/png,image/webp,image/apng,image/*,*/*;q=0.8")
+                conn.setRequestProperty("Accept", accept)
 
                 val code = conn.responseCode
                 if (code in 301..308) {
@@ -545,19 +557,7 @@ object FaviconCache {
                     continue
                 }
                 if (code != HttpURLConnection.HTTP_OK) return null
-
-                val bytes = conn.inputStream.use { readBoundedBytes(it, MAX_DOWNLOAD_BYTES) }
-                if (bytes.size < 16) return null
-
-                val direct = decodeSampledByteArray(bytes, 0, bytes.size)
-                if (direct != null) {
-                    return direct
-                }
-                val pngOffset = findEmbeddedPngOffset(bytes)
-                if (pngOffset >= 0) {
-                    return decodeSampledByteArray(bytes, pngOffset, bytes.size - pngOffset)
-                }
-                return null
+                return DownloadedFile(currentUrl, conn.inputStream.use { readBoundedBytes(it, maxBytes) })
             } catch (_: Throwable) {
                 return null
             } finally {
@@ -565,6 +565,16 @@ object FaviconCache {
             }
         }
         return null
+    }
+
+    /** Decodes a PNG, WebP, JPEG or ICO file. Halves larger images down to at least [minPx] pixels. */
+    fun decodeImage(bytes: ByteArray, minPx: Int = MAX_ICON_DIMENSION_PX): Bitmap? {
+        if (bytes.size < 16) return null
+        return runCatching {
+            decodeSampledByteArray(bytes, 0, bytes.size, minPx) ?: findEmbeddedPngOffset(bytes)
+                .takeIf { it >= 0 }
+                ?.let { decodeSampledByteArray(bytes, it, bytes.size - it, minPx) }
+        }.getOrNull()
     }
 
     private fun decodeSampledByteArray(

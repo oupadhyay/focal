@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -38,8 +39,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,12 +68,17 @@ import app.focal.design.FocalSettingsStore
 import app.focal.design.FocalTheme
 import app.focal.engine.api.BrowserEngine
 import app.focal.engine.api.EngineSession
+import app.focal.engine.api.EngineSessionEvent
 import app.focal.engine.api.ExternalAppNavigationRequest
 import app.focal.engine.api.OriginKeyNormalizer
 import app.focal.engine.webview.WebEngineSurface
+import app.focal.feature.browser.FocalPullToRefreshPuck
 import app.focal.feature.browser.NetworkErrorRecoveryUi
 import app.focal.feature.browser.PageLoadErrorRecoveryCanvas
+import app.focal.feature.browser.rememberPullToRefreshState
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -85,7 +94,24 @@ internal open class FocalCustomTabViewModel(
     var session: EngineSession? = null
         private set
 
+    /** Windows that the page of a web app opened, the visible one last. */
+    val popups = mutableStateListOf<EngineSession>()
+
     private var pendingInitialLoadJob: Job? = null
+
+    /** From now on, new windows of [target] open on top of it and can talk to it, as sign-in pages need. */
+    fun acceptPopups(target: EngineSession, settings: () -> FocalBrowserSettings) {
+        target.setPopupWindowHandler { popup ->
+            applySettings(popup, settings())
+            acceptPopups(popup, settings)
+            popup.setForegroundActive(true)
+            popups += popup
+        }
+    }
+
+    fun closePopup(popup: EngineSession) {
+        if (popups.remove(popup)) popup.dispose()
+    }
 
     fun ensureSession(initialUrl: String, settings: FocalBrowserSettings): EngineSession {
         session?.let { return it }
@@ -132,6 +158,7 @@ internal open class FocalCustomTabViewModel(
     override fun onCleared() {
         pendingInitialLoadJob?.cancel()
         pendingInitialLoadJob = null
+        while (popups.isNotEmpty()) closePopup(popups.last())
         session?.dispose()
         session = null
         super.onCleared()
@@ -160,14 +187,19 @@ internal open class FocalCustomTabViewModel(
  * via [FocalIntentRouterActivity]. Uses a single regular [EngineSession] (shared cookies, Rust
  * adblock, GPC, De-AMP, passkeys, Cookie Banner Shield; no Room tab entry) with a compact Smoked
  * Glass top bar (`Close`, security lock + title/domain + progress bar, `Share`, `Open in Focal`).
+ *
+ * [FocalWebAppActivity] shows a site from the Home Screen with the same parts. It has the bar only
+ * while the user is outside that site.
  */
-class FocalCustomTabActivity : ComponentActivity() {
+open class FocalCustomTabActivity : ComponentActivity() {
 
     private val vmDelegate = viewModels<FocalCustomTabViewModel> {
         FocalCustomTabViewModel.factory(application as FocalApplication)
     }
     private var countedAsForeground: Boolean = false
     private var handoffToMainStarted: Boolean = false
+
+    internal open fun readWebApp(): WebApp? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -182,8 +214,12 @@ class FocalCustomTabActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
-        val initialUri = FocalIntentRouting.extractHttpUri(intent)
-        val initialUrl = initialUri?.toString()
+        val webApp = readWebApp()
+        val initialUrl = if (webApp != null) {
+            savedInstanceState?.getString(STATE_URL) ?: webApp.startUrl
+        } else {
+            FocalIntentRouting.extractHttpUri(intent)?.toString()
+        }
         if (initialUrl.isNullOrBlank()) {
             finish()
             return
@@ -195,19 +231,28 @@ class FocalCustomTabActivity : ComponentActivity() {
         val settingsStore = FocalSettingsStore(this)
         val initialSettings = settingsStore.read()
         val appearanceTheme = FocalAppearanceStore(this).readTheme()
-        val session = vmDelegate.value.ensureSession(initialUrl, initialSettings)
+        val windowVm = vmDelegate.value
+        val mainSession = windowVm.ensureSession(initialUrl, initialSettings)
 
         setContent {
             val darkUi = appearanceTheme.resolveDarkUi(isSystemInDarkTheme())
-            val view = LocalView.current
-            LaunchedEffect(darkUi, view) {
-                val controller = WindowCompat.getInsetsController(window, view)
-                controller.isAppearanceLightStatusBars = !darkUi
-                controller.isAppearanceLightNavigationBars = !darkUi
-            }
-
             var currentSettings by remember { mutableStateOf(initialSettings) }
             val latestSettings by rememberUpdatedState(currentSettings)
+            val session = windowVm.popups.lastOrNull() ?: mainSession
+            val isPopup = session !== mainSession
+
+            val mainState by mainSession.state.collectAsStateWithLifecycle()
+            val isInsideApp = webApp != null && !isPopup && (!WebApp.isWebUrl(mainState.url) || webApp.contains(mainState.url))
+            val pageIsDark = rememberPageIsDark(window, session, isEnabled = isInsideApp, initial = darkUi)
+            val darkChrome = if (isInsideApp) pageIsDark else darkUi
+
+            val view = LocalView.current
+            LaunchedEffect(darkChrome, view) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !darkChrome
+                controller.isAppearanceLightNavigationBars = !darkChrome
+            }
+
             var pendingExternalAppPrompt by remember { mutableStateOf<ExternalAppResolution?>(null) }
             var pendingExternalFallbackUrl by remember { mutableStateOf<String?>(null) }
 
@@ -220,9 +265,84 @@ class FocalCustomTabActivity : ComponentActivity() {
                 }
             }
 
+            val openFileChooser = rememberFileChooser()
+            val sitePermissions = rememberSitePermissionPrompts()
+            DisposableEffect(session) {
+                onDispose { sitePermissions.cancel() }
+            }
+            val pullToRefresh = rememberPullToRefreshState()
+            LaunchedEffect(session, isInsideApp) {
+                pullToRefresh.reset()
+                session.setPullToRefreshEnabled(isInsideApp)
+            }
+            var notice by remember { mutableStateOf<DownloadBannerNotice?>(null) }
+            LaunchedEffect(notice) {
+                if (notice?.isInProgress == true) return@LaunchedEffect
+                delay(NOTICE_MS)
+                notice = null
+            }
+            val downloadPrompts = remember { DownloadPromptQueue() }
+            val pickDownloadFolder = rememberDownloadFolderPicker(keepUri = { latestSettings.downloadFolderUri })
+            val downloadScope = rememberCoroutineScope()
+            val downloads = remember {
+                DownloadFlow(
+                    context = applicationContext,
+                    scope = downloadScope,
+                    planner = DownloadPlanner(
+                        context = applicationContext,
+                        scope = downloadScope,
+                        queue = downloadPrompts,
+                        settings = { settingsStore.read() },
+                        aiSettings = { focalApp.cloudAiStore },
+                        assistant = { focalApp.cloudPageAssistant },
+                    ),
+                    database = { focalApp.database },
+                    asksBeforeSaving = { settingsStore.read().askBeforeSaving },
+                    onNotice = { notice = it },
+                    onEnqueued = {},
+                )
+            }
+
             LaunchedEffect(session) {
-                // This window has no download UI. The full browser does.
-                session.downloadRequests.collect { request -> openInFocalAndFinish(request.url) }
+                session.downloadRequests.collect { request ->
+                    if (webApp != null) {
+                        downloads.start(session, request, isPrivate = false) { windowVm.closePopup(session) }
+                    } else {
+                        // The user can close this window before a large file is complete.
+                        openInFocalAndFinish(request.url)
+                    }
+                }
+            }
+            LaunchedEffect(session) { session.reloadWhenOnline(AndroidNetworkConnectivityMonitor(applicationContext)) }
+            LaunchedEffect(session) {
+                session.events.collect { event ->
+                    when (event) {
+                        is EngineSessionEvent.FileChooserRequested -> openFileChooser(event)
+                        is EngineSessionEvent.SitePermissionRequested -> sitePermissions.onRequest(event)
+                        is EngineSessionEvent.InlineDownloadReady -> downloads.saveInline(session, event, isPrivate = false)
+                        is EngineSessionEvent.DownloadFailed -> notice = DownloadBannerNotice(
+                            fileName = event.fileName.orEmpty().ifBlank { "file" },
+                            errorMessage = event.reason,
+                        )
+                        is EngineSessionEvent.PullToRefreshGesture ->
+                            pullToRefresh.onGesture(event, session, reload = session::reload)
+                        else -> Unit
+                    }
+                }
+            }
+            // A sign-in window closes itself while it is on screen, or just after another one covers it.
+            windowVm.popups.forEach { popup ->
+                key(popup) {
+                    LaunchedEffect(Unit) {
+                        popup.events.first { it == EngineSessionEvent.CloseWindowRequested }
+                        windowVm.closePopup(popup)
+                    }
+                }
+            }
+            if (webApp != null) {
+                LaunchedEffect(Unit) { windowVm.acceptPopups(mainSession) { latestSettings } }
+                // Keep the page: the next tap on the icon continues where the user stopped.
+                BackHandler { if (isPopup) windowVm.closePopup(session) else moveTaskToBack(true) }
             }
 
             DisposableEffect(session) {
@@ -242,15 +362,44 @@ class FocalCustomTabActivity : ComponentActivity() {
                 }
             }
 
-            FocalTheme(darkGlass = darkUi) {
+            FocalTheme(darkGlass = darkChrome) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     FocalCustomTabScreen(
                         session = session,
-                        fallbackUrl = initialUrl,
-                        onClose = { finish() },
+                        fallbackUrl = if (isPopup) "" else initialUrl,
+                        onClose = {
+                            when {
+                                webApp == null -> finish()
+                                isPopup -> windowVm.closePopup(session)
+                                else -> returnToWebApp(mainSession, webApp)
+                            }
+                        },
                         onShare = { url -> shareCleanUrl(focalApp, url) },
-                        onOpenInFocal = { url -> openInFocalAndFinish(url) },
+                        onOpenInFocal = { url -> if (webApp == null) openInFocalAndFinish(url) else openInFocal(url) },
+                        showBar = !isInsideApp,
                     )
+                    FocalPullToRefreshPuck(
+                        pullProgressState = pullToRefresh.progress,
+                        isRefreshing = pullToRefresh.isRefreshing,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                    if (webApp != null && savedInstanceState == null) WebAppSplash(webApp, mainSession)
+                    notice?.let { current ->
+                        FocalDownloadStartedPill(
+                            notice = current,
+                            showDownloadsButton = false,
+                            onOpenFile = { record ->
+                                notice = null
+                                BrowserDownloadManager.openDownloadedFileOrFallback(this@FocalCustomTabActivity, record)
+                            },
+                            onOpenDownloads = {},
+                            onDismiss = { notice = null },
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(top = if (isInsideApp) 10.dp else 62.dp, start = 16.dp, end = 16.dp),
+                        )
+                    }
 
                     val prompt = pendingExternalAppPrompt
                     if (prompt != null) {
@@ -297,6 +446,17 @@ class FocalCustomTabActivity : ComponentActivity() {
                     }
 
                     PageFullscreenLayer(activity = this@FocalCustomTabActivity, state = pageUiHost)
+                    sitePermissions.pending?.let { request ->
+                        SitePermissionPromptSheet(
+                            origin = request.origin,
+                            resources = request.resources,
+                            onAllow = { sitePermissions.resolve(true) },
+                            onDeny = { sitePermissions.resolve(false) },
+                        )
+                        BackHandler { sitePermissions.resolve(false) }
+                    }
+                    DownloadPromptHost(downloadPrompts, pickDownloadFolder)
+                    BackHandler(enabled = downloadPrompts.current != null) { downloadPrompts.answer(null) }
                     pageUiHost.prompt?.let { request ->
                         PagePromptSheet(request = request, onAnswer = pageUiHost::answerPrompt)
                     }
@@ -362,6 +522,26 @@ class FocalCustomTabActivity : ComponentActivity() {
         handoffToMainStarted = false
     }
 
+    /** Back to the last page that belongs to the app, or to its first page. */
+    private fun returnToWebApp(session: EngineSession, webApp: WebApp) {
+        val last = session.getNavigationHistory().lastOrNull { it.offset < 0 && webApp.contains(it.url) }
+        if (last == null || !session.goToHistoryOffset(last.offset)) session.loadUrl(webApp.startUrl)
+    }
+
+    private fun openInFocal(url: String) {
+        val safeUrl = url.trim().takeIf { isHttpOrHttps(it) } ?: return
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl), this, BrowserActivity::class.java)
+        runCatching { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (vmDelegate.isInitialized()) {
+            val url = vmDelegate.value.session?.state?.value?.url.orEmpty()
+            if (isHttpOrHttps(url)) outState.putString(STATE_URL, url)
+        }
+    }
+
     private fun openInFocalAndFinish(url: String) {
         val mainIntent = tryBeginMainHandoff(this, url) ?: return
         val launched = runCatching { startActivity(mainIntent) }.isSuccess
@@ -380,16 +560,19 @@ class FocalCustomTabActivity : ComponentActivity() {
             focalApp.onCustomTabForegroundChanged(inForeground = true)
         }
         if (vmDelegate.isInitialized()) {
-            vmDelegate.value.session?.let { active ->
+            val windowVm = vmDelegate.value
+            windowVm.session?.let { active ->
                 focalApp?.browserEngine?.setGlobalTimersPaused(paused = false)
                 active.setForegroundActive(true)
             }
+            windowVm.popups.forEach { it.setForegroundActive(true) }
         }
     }
 
     override fun onStop() {
         if (vmDelegate.isInitialized() && !isChangingConfigurations) {
             vmDelegate.value.session?.setForegroundActive(false)
+            vmDelegate.value.popups.forEach { it.setForegroundActive(false) }
         }
         if (countedAsForeground) {
             countedAsForeground = false
@@ -402,11 +585,17 @@ class FocalCustomTabActivity : ComponentActivity() {
         super.onTrimMemory(level)
         if (vmDelegate.isInitialized()) {
             vmDelegate.value.session?.trimMemory()
+            vmDelegate.value.popups.forEach { it.trimMemory() }
         }
     }
 
     private fun isHttpOrHttps(raw: String): Boolean =
         raw.startsWith("https://", ignoreCase = true) || raw.startsWith("http://", ignoreCase = true)
+
+    private companion object {
+        const val STATE_URL = "url"
+        const val NOTICE_MS = 5_000L
+    }
 }
 
 @Composable
@@ -417,6 +606,7 @@ internal fun FocalCustomTabScreen(
     onShare: (String) -> Unit,
     onOpenInFocal: (String) -> Unit,
     modifier: Modifier = Modifier,
+    showBar: Boolean = true,
 ) {
     val colors = FocalTheme.colors
     val typography = FocalTheme.typography
@@ -465,7 +655,8 @@ internal fun FocalCustomTabScreen(
                     WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                 ),
         ) {
-            Row(
+            // Without the bar only the strip behind the status icons and the progress line stay.
+            if (showBar) Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
@@ -578,7 +769,7 @@ internal fun FocalCustomTabScreen(
                 }
             }
 
-            Box(
+            if (showBar) Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()

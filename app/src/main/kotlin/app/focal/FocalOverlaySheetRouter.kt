@@ -141,6 +141,7 @@ internal fun FocalOverlaySheetRouter(
     lastClosedTab: ClosedTabRecord?,
     bookmarksOpenedFromSwitcher: Boolean,
     pendingSitePermission: EngineSessionEvent.SitePermissionRequested?,
+    onAddToHomeScreen: (HomeScreenRequest) -> Unit,
     pendingExternalAppPrompt: PendingExternalAppPrompt?,
     pendingPairingRequest: PendingPairingRequest?,
     predictiveBackProgressState: MutableFloatState,
@@ -687,11 +688,13 @@ internal fun FocalOverlaySheetRouter(
                                 FocalHomeScreenShortcut.isSupported(context)
                             ) {
                                 {
-                                    FocalHomeScreenShortcut.request(
-                                        context = context,
-                                        url = cleanedCurrentUrl,
-                                        title = activeSessionState?.title.orEmpty(),
-                                        favicon = activeSessionState?.favicon,
+                                    onAddToHomeScreen(
+                                        HomeScreenRequest(
+                                            session = activeSession,
+                                            pageUrl = cleanedCurrentUrl,
+                                            title = activeSessionState?.title.orEmpty(),
+                                            favicon = activeSessionState?.favicon,
+                                        ),
                                     )
                                     sessionVm.setOverlaySheet(ActiveOverlaySheet.None)
                                 }

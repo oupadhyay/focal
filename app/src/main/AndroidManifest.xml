@@ -289,6 +289,16 @@
             android:launchMode="standard"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- A site from the Home Screen in its own window. Pinned shortcuts can start it without export. -->
+        <activity
+            android:name=".FocalWebAppActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
+            android:documentLaunchMode="intoExisting"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Focal.WebApp"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Home-Screen 4x1 Adaptive Quick-Launch Widget (Search + Private Aperture) -->
         <receiver
             android:name=".FocalQuickLaunchWidget"

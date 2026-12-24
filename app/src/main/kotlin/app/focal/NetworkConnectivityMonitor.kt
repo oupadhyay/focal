@@ -5,12 +5,18 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
+import app.focal.engine.api.EngineSession
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 
 enum class NetworkValidationState {
     UNKNOWN,
@@ -48,6 +54,26 @@ interface ConnectivityObserver {
     fun startObserving()
     fun stopObserving()
 }
+
+/** Loads a failed page again when the connection returns, for windows without a [BrowserSessionViewModel]. */
+internal suspend fun EngineSession.reloadWhenOnline(network: ConnectivityObserver) {
+    state.map { current -> current.loadError?.takeIf { it.isAutoReloadEligible } }
+        .distinctUntilChanged()
+        .collectLatest { error ->
+            if (error == null) return@collectLatest
+            network.startObserving()
+            try {
+                network.snapshot.first { it.isOffline || it.isCaptivePortal }
+                network.snapshot.first { it.isValidatedOnline }
+                delay(RECONNECT_SETTLE_MS)
+                retryFailedLoad(error.navigationGeneration)
+            } finally {
+                network.stopObserving()
+            }
+        }
+}
+
+private const val RECONNECT_SETTLE_MS = 400L
 
 /**
  * Foreground-scoped [ConnectivityManager] observer that distinguishes real validated internet

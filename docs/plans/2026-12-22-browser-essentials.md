@@ -57,7 +57,7 @@ Status: **Done** = built and tested for this release. **Next** = recommended. **
 | 25 | Filter history by site | Chrome (in development) | Later |
 | 26 | Voice and QR code input in search | Chrome, Firefox | Later: needs a camera flow |
 | 27 | Automatic picture-in-picture when leaving fullscreen video | Brave, Chrome | Done in v0.4.0 |
-| 28 | Installed web apps in their own window | Chrome, Safari 26 | Later: needs manifest support and separate tasks |
+| 28 | Installed web apps in their own window | Chrome, Safari 26 | Done in v0.4.3 |
 | 29 | "Notify me" when a page changes | Safari 27 | Later: background work costs battery |
 
 ## Design
