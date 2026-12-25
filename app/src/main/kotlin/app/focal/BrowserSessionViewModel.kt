@@ -325,6 +325,9 @@ class BrowserSessionViewModel private constructor(
     @Volatile
     private var httpsFirstEnabled: Boolean = initialSettings.httpsFirstEnabled
 
+    @Volatile
+    private var zoomOnEveryPage: Boolean = initialSettings.zoomOnEveryPage
+
     init {
         bindMultiTabMediaHandlers()
         if (deferBackgroundObservers) {
@@ -801,6 +804,7 @@ class BrowserSessionViewModel private constructor(
         session.setPasskeysEnabled(passkeysEnabled)
         session.setBlockCookieBanners(blockCookieBannersEnabled)
         session.setHttpsFirstEnabled(httpsFirstEnabled)
+        session.setZoomOnEveryPage(zoomOnEveryPage)
         if (cleanUrl.isNotBlank()) {
             session.loadUrl(cleanUrl)
         }
@@ -882,6 +886,7 @@ class BrowserSessionViewModel private constructor(
         session.setPasskeysEnabled(passkeysEnabled)
         session.setBlockCookieBanners(blockCookieBannersEnabled)
         session.setHttpsFirstEnabled(httpsFirstEnabled)
+        session.setZoomOnEveryPage(zoomOnEveryPage)
 
         synchronized(sessionLock) {
             sessionMap[tabId] = session
@@ -2244,6 +2249,14 @@ class BrowserSessionViewModel private constructor(
         }
     }
 
+    fun setZoomOnEveryPage(enabled: Boolean) {
+        zoomOnEveryPage = enabled
+        val sessions = synchronized(sessionLock) { sessionMap.values.toList() }
+        for (session in sessions) {
+            session.setZoomOnEveryPage(enabled)
+        }
+    }
+
     /**
      * Records a completed non-private page visit in local Room history via a single SQLite transaction.
      * Strictly no-op for Private Aperture (`◎`) tabs or non-HTTP(S) URLs.
@@ -2444,6 +2457,7 @@ class BrowserSessionViewModel private constructor(
             created.setPasskeysEnabled(passkeysEnabled)
             created.setBlockCookieBanners(blockCookieBannersEnabled)
             created.setHttpsFirstEnabled(httpsFirstEnabled)
+            created.setZoomOnEveryPage(zoomOnEveryPage)
             created.setPopupWindowHandler { popup -> adoptPopupWindow(tabId, popup) }
             sessionMap[tabId] = created
             tabSpaceIds[tabId] = spaceId

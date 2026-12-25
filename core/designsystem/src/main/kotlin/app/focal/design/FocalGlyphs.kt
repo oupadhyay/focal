@@ -51,6 +51,21 @@ object FocalGlyphs {
         }
     }
 
+    val ZoomIn: ImageVector by lazy {
+        strokeIcon("FocalZoomIn") {
+            moveTo(17.1f, 10.8f)
+            arcTo(6.3f, 6.3f, 0f, isMoreThanHalf = true, isPositiveArc = true, 4.5f, 10.8f)
+            arcTo(6.3f, 6.3f, 0f, isMoreThanHalf = true, isPositiveArc = true, 17.1f, 10.8f)
+            moveTo(15.4f, 15.4f)
+            lineTo(19.8f, 19.8f)
+            // Plus
+            moveTo(8.2f, 10.8f)
+            lineTo(13.4f, 10.8f)
+            moveTo(10.8f, 8.2f)
+            lineTo(10.8f, 13.4f)
+        }
+    }
+
     val Aperture: ImageVector by lazy {
         strokeIcon("FocalAperture") {
             // Outer optical ring r=8.2

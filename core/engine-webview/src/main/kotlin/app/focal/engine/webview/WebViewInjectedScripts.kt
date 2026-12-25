@@ -277,6 +277,56 @@ internal const val FOCAL_AD_WALL_GUARD_JS = """
 })();
 """
 
+/**
+ * Removes the two viewport settings that stop pinch zoom (`user-scalable` and `maximum-scale`) and keeps
+ * the rest, so the layout stays the same. The observer also covers sites that set them again later.
+ *
+ * On a page that is already open, WebView keeps the old limits until the layout width changes. The script
+ * makes the width one pixel larger and puts it back before the next frame, so nothing moves on screen.
+ */
+internal const val FOCAL_ZOOM_ON_EVERY_PAGE_JS = """
+(function() {
+  if (window !== window.top || (location.protocol !== 'https:' && location.protocol !== 'http:')) return;
+  const limits = /(^|[,;\s])(?:user-scalable|maximum-scale)\s*=\s*[^,;\s]*/gi;
+  let isOpenPage = document.readyState !== 'loading';
+  function allowZoom(node) {
+    if (node.nodeName !== 'META' || (node.getAttribute('name') || '').trim().toLowerCase() !== 'viewport') return;
+    const content = node.getAttribute('content') || '';
+    const zoomable = content.replace(limits, '$1');
+    if (zoomable === content) return;
+    if (isOpenPage) {
+      node.setAttribute('content', 'width=' + (window.innerWidth + 1));
+      void document.documentElement.offsetWidth; // Applies the width now
+    }
+    node.setAttribute('content', zoomable);
+  }
+  function allowZoomEverywhere() {
+    document.querySelectorAll('meta[name]').forEach(allowZoom);
+  }
+  let observedHead = null;
+  function observeHead() {
+    if (!document.head || document.head === observedHead) return;
+    observedHead = document.head;
+    new MutationObserver(allowZoomEverywhere)
+      .observe(observedHead, { childList: true, subtree: true, attributes: true, attributeFilter: ['content', 'name'] });
+    allowZoomEverywhere();
+  }
+  // <html> and <head> may not exist yet, because this script runs before the page
+  const early = new MutationObserver(observeRoot);
+  function observeRoot() {
+    if (document.documentElement) early.observe(document.documentElement, { childList: true });
+    observeHead();
+  }
+  early.observe(document, { childList: true });
+  observeRoot();
+  isOpenPage = false;
+  document.addEventListener('DOMContentLoaded', function() {
+    observeHead();
+    allowZoomEverywhere();
+  }, { once: true });
+})();
+"""
+
 internal const val FOCAL_EPHEMERAL_COOKIE_SHIELD_JS = """
 (function() {
   if (location.protocol !== 'https:' && location.protocol !== 'http:') return;

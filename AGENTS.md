@@ -4,7 +4,7 @@ Operational invariants, owner product preferences, and CI/release guardrails for
 Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than relying on assumptions.
 
 ## Current Baseline (`main`)
-- **Latest published release:** `v0.4.1` (`gradle.properties` is the single source of truth for `focal.versionName`; `versionCode = 100 + git rev-list --count HEAD` in `app/build.gradle.kts`).
+- **Latest published release:** `v0.4.4` (`gradle.properties` is the single source of truth for `focal.versionName`; `versionCode = 100 + git rev-list --count HEAD` in `app/build.gradle.kts`).
 - **Key recent milestones already shipped:**
   - `v0.2.7`–`v0.2.9`: Minimal Android Custom Tabs (`FocalIntentRouterActivity` → `FocalCustomTabActivity`), HTTPS-First mode, RAM-scaled live WebView LRU (no tab reloads on switch), external intent burst dedup (`ORN-758`).
   - `v0.3.0`: Persistent `OriginOverrideRepository` + Room `v6 → v7` (`MIGRATION_6_7`), per-site `Auto / Light / Dark` web theme (`SiteThemeMode`), Reader Mode semantic blocks + display typography, Tab Switcher `Stack / Grid / List` views + animated Concept 2 header.
@@ -15,6 +15,7 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
   - `v0.4.1`: First release signed with the private key. No app changes.
   - `v0.4.2` (never published alone, part of the `v0.4.3` release): Save File sheet (name and folder before saving), Rename in Downloads, a Downloads settings page, and opt-in AI file names. Fixes: every tab switch built the whole screen twice, and taps on an empty tab group reached the page behind it.
   - `v0.4.3`: Web apps. Add to Home Screen reads the site's manifest and can open it in its own window (`FocalWebAppActivity`). Links opened from other apps in a Custom Tab or the Quick Window now support uploads, camera and location, and reload when the connection returns.
+  - `v0.4.4`: Zoom on Every Page (`Settings → Appearance`, off by default) and Paste and Search / Paste and Go on a long press of the address pill. After a page is laid out with zoom blocked, WebView keeps the old limits until the layout width changes; `FOCAL_ZOOM_ON_EVERY_PAGE_JS` handles that.
 
 ## Owner Product Preferences & Deferred Scope
 - **Visual identity:** Achromatic Optical Smoked Glass. Do **not** add site-color chrome tinting (per-site web theming is strictly `Auto / Light / Dark`).
@@ -24,6 +25,7 @@ Read this alongside `TODO.md` and recent specs in `docs/plans/` rather than rely
 - **Intentionally held off (do not build unless explicitly un-held):**
   - Multi-device Sync + Desktop Bridge (`FocalFeatureFlags.CLOUD_SYNC_RELAY_ENABLED` stays off; keep sync relay & extension tests green).
   - Bookmarks HTML/JSON import & export or extra bookmark features.
+- **Rejected by the owner (do not propose again):** pinned tabs (not useful) and full-text search of visited pages (too privacy invasive).
 - **Repo hygiene:** Preserve `TODO.md` and unrelated comments/docstrings verbatim unless asked.
 
 ## Non-Negotiable Architecture Invariants & Landmines

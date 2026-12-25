@@ -418,6 +418,7 @@ class FocalCustomTabsTest {
             passkeysEnabled = false,
             blockCookieBanners = false,
             httpsFirstEnabled = false,
+            zoomOnEveryPage = true,
         )
 
         val first = vm.ensureSession("https://example.com/start", settings) as FakeCustomTabSession
@@ -429,6 +430,7 @@ class FocalCustomTabsTest {
         assertEquals(false, first.passkeysEnabled)
         assertEquals(false, first.blockCookieBannersEnabled)
         assertEquals(false, first.httpsFirstEnabled)
+        assertEquals(true, first.zoomOnEveryPage)
 
         // Calling again (e.g., after configuration change) reuses session without reloading
         val second = vm.ensureSession("https://example.com/start", FocalBrowserSettings())
@@ -521,6 +523,8 @@ internal class FakeCustomTabSession(
         private set
     var httpsFirstEnabled: Boolean = true
         private set
+    var zoomOnEveryPage: Boolean = false
+        private set
     var retryCalls: Int = 0
     var goBackCalls: Int = 0
     var disposed: Boolean = false
@@ -568,5 +572,6 @@ internal class FakeCustomTabSession(
     override fun setPasskeysEnabled(enabled: Boolean) { passkeysEnabled = enabled }
     override fun setBlockCookieBanners(enabled: Boolean) { blockCookieBannersEnabled = enabled }
     override fun setHttpsFirstEnabled(enabled: Boolean) { httpsFirstEnabled = enabled }
+    override fun setZoomOnEveryPage(enabled: Boolean) { zoomOnEveryPage = enabled }
     override fun dispose() { disposed = true }
 }

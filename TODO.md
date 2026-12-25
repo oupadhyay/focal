@@ -14,4 +14,5 @@ Planned features and improvements intentionally deferred beyond `v0.2.0` to keep
 - [ ] **Desktop Bridge (`desktop-extension/`) Store Listings**: Bump `desktop-extension/manifest.json` and publish to Chrome Web Store and Firefox Add-ons (AMO) instead of manual `.zip` sideloading.
 
 ## Distribution (Optional / Future)
-- [ ] **Private Release Signing Key & Store Flavors**: If opening up public multi-user Play Store or F-Droid distribution, switch from `app/focal-dev.keystore` to a private CI-secret release keystore and evaluate splitting optional Google ML Kit / Play Services Credential Manager into a non-FOSS flavor.
+- [x] **Private Release Signing Key**: CI signs releases with a private key instead of `app/focal-dev.keystore` — shipped in `v0.4.1` (see "Release Signing Key" in [`SECURITY.md`](SECURITY.md)).
+- [ ] **Store Flavors**: If opening up public multi-user Play Store or F-Droid distribution, evaluate splitting optional Google ML Kit / Play Services Credential Manager into a non-FOSS flavor.

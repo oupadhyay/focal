@@ -53,6 +53,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -62,6 +63,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -95,6 +97,7 @@ private enum class CenterPillAxisLock {
  * - **Left Capsule (`[Tabs]`)**: Tab counter squircle (`Tap = YAB Tab Switcher`, `Long-Press = New / Private / Reopen / Close`).
  * - **Center Pill (`[Search / domain.com]`)**: Vector-locked within `10.dp` touch slop:
  *   - `Tap`: Opens Search-First Sheet above IME.
+ *   - `Long-Press`: Paste and Search, or Paste and Go for a link.
  *   - `Horizontal Scrub` (`|dx| > |dy| * 1.35f`): Live horizontal tab scrubbing with haptic ticks and flick velocity physics.
  * - **Right Capsule (`[...]`)**: Opens Page Menu, Bookmarks, Reader & Per-Site Settings sheet.
  */
@@ -119,6 +122,7 @@ fun FocalBottomBar(
     onOpenPageMenu: () -> Unit,
     onOpenNewTab: (() -> Unit)? = null,
     onReopenClosedTab: (() -> Unit)? = null,
+    onPasteText: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = FocalTheme.colors
@@ -134,6 +138,19 @@ fun FocalBottomBar(
     val latestTabCount = rememberUpdatedState(tabCount)
     val latestRtlSign = rememberUpdatedState(
         if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1,
+    )
+
+    val context = LocalContext.current
+    var pasteOffer by remember { mutableStateOf(PasteOffer.NONE) }
+    var showPasteMenu by remember { mutableStateOf(false) }
+    val latestOnLongPressSearch = rememberUpdatedState<(() -> Unit)?>(
+        onPasteText?.let {
+            {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                pasteOffer = readPasteOffer(context)
+                showPasteMenu = true
+            }
+        },
     )
 
     var showTabQuickMenu by remember { mutableStateOf(false) }
@@ -201,36 +218,16 @@ fun FocalBottomBar(
                 }
             }
 
-            DropdownMenu(
+            BarQuickMenu(
                 expanded = showTabQuickMenu,
-                onDismissRequest = { showTabQuickMenu = false },
-                containerColor = colors.effectiveSheetGlass.copy(alpha = 1f),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(0.75.dp, colors.borderSpecular),
-                shadowElevation = 12.dp,
-            ) {
-                val menuItems = listOfNotNull(
+                onDismiss = { showTabQuickMenu = false },
+                items = listOfNotNull(
                     onOpenNewTab?.let { "New Tab" to it },
                     "New Private Tab" to onOpenNewPrivateTab,
                     onReopenClosedTab?.let { "Reopen Closed Tab" to it },
                     "Close Current Tab" to onCloseCurrentTab,
-                )
-                menuItems.forEach { (label, action) ->
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = label,
-                                style = typography.controlPillLabel,
-                                color = colors.inkPrimary,
-                            )
-                        },
-                        onClick = {
-                            showTabQuickMenu = false
-                            action()
-                        },
-                    )
-                }
-            }
+                ),
+            )
         }
 
         // 2. Center Capsule: Tap = Search · Horizontal Scrub = Switch Tabs
@@ -255,6 +252,12 @@ fun FocalBottomBar(
                     onClick(label = "Search or enter address") {
                         latestOnTapSearch.value()
                         true
+                    }
+                    latestOnLongPressSearch.value?.let { openPasteMenu ->
+                        onLongClick(label = "Paste menu") {
+                            openPasteMenu()
+                            true
+                        }
                     }
                     if (latestTabCount.value > 1) {
                         customActions = listOf(
@@ -288,20 +291,44 @@ fun FocalBottomBar(
                         var axisLock = CenterPillAxisLock.UNDECIDED
                         var activeLeaseToken: GestureLeaseToken? = null
                         var preempted = false
+                        var longPressed = false
+                        var lastEventUptimeMs = down.uptimeMillis
                         var emittedSteps = 0
                         var liftVelocityX = 0f
 
                         try {
                             while (true) {
-                                val event = awaitPointerEvent()
+                                val mayLongPress = !longPressed &&
+                                    axisLock == CenterPillAxisLock.UNDECIDED &&
+                                    latestOnLongPressSearch.value != null &&
+                                    gestureLease?.activeOwner == null &&
+                                    abs(totalDx) <= slopPx &&
+                                    abs(totalDy) <= slopPx
+                                val event = if (mayLongPress) {
+                                    val heldMs = lastEventUptimeMs - down.uptimeMillis
+                                    val remainingMs = (viewConfiguration.longPressTimeoutMillis - heldMs).coerceAtLeast(1L)
+                                    withTimeoutOrNull(remainingMs) { awaitPointerEvent() }
+                                } else {
+                                    awaitPointerEvent()
+                                }
+                                if (event == null) {
+                                    longPressed = true
+                                    latestOnLongPressSearch.value?.invoke()
+                                    continue
+                                }
                                 val change = event.changes.firstOrNull { it.id == down.id }
                                     ?: event.changes.firstOrNull()
                                     ?: break
 
                                 velocityTracker.addPointerInputChange(change)
+                                lastEventUptimeMs = change.uptimeMillis
 
                                 if (!change.pressed) {
                                     break
+                                }
+                                if (longPressed) {
+                                    change.consume()
+                                    continue
                                 }
 
                                 if (
@@ -366,6 +393,7 @@ fun FocalBottomBar(
                                 }
                             } else if (
                                 !preempted &&
+                                !longPressed &&
                                 axisLock == CenterPillAxisLock.UNDECIDED &&
                                 abs(totalDx) <= slopPx &&
                                 abs(totalDy) <= slopPx &&
@@ -444,6 +472,18 @@ fun FocalBottomBar(
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 20.dp, vertical = 4.dp),
             )
+
+            BarQuickMenu(
+                expanded = showPasteMenu,
+                onDismiss = { showPasteMenu = false },
+                items = listOf(
+                    pasteOffer.label to {
+                        readClipboardText(context)?.let { text -> onPasteText?.invoke(text) }
+                        Unit
+                    },
+                ),
+                enabled = pasteOffer != PasteOffer.NONE,
+            )
         }
 
         // 3. Right Capsule: Page Menu & Site Overrides (`48.dp` circular glass pill)
@@ -467,6 +507,41 @@ fun FocalBottomBar(
                 contentDescription = "Page Menu",
                 tint = colors.inkPrimary,
                 modifier = Modifier.size(19.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BarQuickMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    items: List<Pair<String, () -> Unit>>,
+    enabled: Boolean = true,
+) {
+    val colors = FocalTheme.colors
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = colors.effectiveSheetGlass.copy(alpha = 1f),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(0.75.dp, colors.borderSpecular),
+        shadowElevation = 12.dp,
+    ) {
+        items.forEach { (label, action) ->
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = label,
+                        style = FocalTheme.typography.controlPillLabel,
+                        color = if (enabled) colors.inkPrimary else colors.inkFaint,
+                    )
+                },
+                enabled = enabled,
+                onClick = {
+                    onDismiss()
+                    action()
+                },
             )
         }
     }

@@ -119,6 +119,7 @@ import app.focal.feature.reader.ReaderSitePreferencesResolver
 import app.focal.feature.reader.SettingsSubPage
 import app.focal.feature.search.DefaultSearchSquirclePins
 import app.focal.feature.search.QuickSquirclePin
+import app.focal.feature.search.pastedTextDestination
 import app.focal.sync.SyncRelaySessionManager
 import app.focal.sync.SyncSessionUiState
 import kotlinx.collections.immutable.persistentListOf
@@ -450,6 +451,9 @@ internal fun FocalRootCoordinator(
     }
     LaunchedEffect(browserSettings.httpsFirstEnabled) {
         sessionVm.setHttpsFirstEnabled(browserSettings.httpsFirstEnabled)
+    }
+    LaunchedEffect(browserSettings.zoomOnEveryPage) {
+        sessionVm.setZoomOnEveryPage(browserSettings.zoomOnEveryPage)
     }
 
     // Live system DownloadManager progress & completion monitor (lazily allocated after Frame 1)
@@ -2561,6 +2565,15 @@ internal fun FocalRootCoordinator(
                                     onOpenNewPrivateTab = {
                                         requestPrivateAperture(true) {
                                             sessionVm.openSearchSheet(forNewTab = true, privateMode = true)
+                                        }
+                                    },
+                                    onPasteText = { text ->
+                                        pastedTextDestination(text, browserSettings)?.let { url ->
+                                            sessionVm.openUrlInTab(
+                                                url = url,
+                                                privateMode = isPrivateAperture,
+                                                forceNewTab = false,
+                                            )
                                         }
                                     },
                                     onStepToAdjacentTab = { delta ->

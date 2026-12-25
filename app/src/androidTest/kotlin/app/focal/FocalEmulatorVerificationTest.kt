@@ -676,7 +676,7 @@ class FocalEmulatorVerificationTest {
         }
         composeRule.onNodeWithText("Hide Bar on Scroll").assertIsDisplayed()
         composeRule.onNodeWithText("Open Links in Apps").assertIsDisplayed()
-        composeRule.onNodeWithText("Auto-Tidy by Category").assertIsDisplayed()
+        composeRule.onNodeWithText("Auto-Tidy by Category").performScrollTo().assertIsDisplayed()
         SystemClock.sleep(300L)
         captureEmulatorScreenshot("07f2_emulator_settings_appearance.png")
 
@@ -1762,6 +1762,7 @@ class FocalEmulatorVerificationTest {
      *   could load until the app restarted.
      * - Silent autoplay videos were shown as "now playing", and a site's own speed control was undone.
      * - The inline Admiral loader covered techcrunch.com with "Disable your adblocker".
+     * - Pages that turn off pinch zoom, now or later, with Zoom on Every Page on and off.
      */
     @Test
     fun zz_realSiteProblems_videoFrames_silentMedia_andAdWall() {
@@ -1880,6 +1881,32 @@ class FocalEmulatorVerificationTest {
             }
             load("wall-allowed.focal.test", adWallPage)
             assertEquals("the loader runs when blocking is off", "\"true,A,function\"", eval(probe))
+
+            // 4. Zoom on Every Page
+            fun canZoomIn(): Boolean {
+                instrumentation.runOnMainSync { session.webView.zoomBy(1.5f) }
+                SystemClock.sleep(300L)
+                return eval("visualViewport.scale > 1.2") == "true"
+            }
+            fun zoomPage(limits: String) =
+                "<head><title>Zoom</title><meta name=viewport content='width=device-width, initial-scale=1, $limits'></head><p>Zoom</p>"
+            val viewport = "document.querySelector('meta[name=viewport]').content"
+            load("zoom-off.focal.test", zoomPage("maximum-scale=1.0, user-scalable=no"))
+            waitUntil("the test page must block zoom") { !canZoomIn() }
+
+            instrumentation.runOnMainSync { session.setZoomOnEveryPage(true) }
+            waitUntil("the open page must allow zoom") { canZoomIn() }
+
+            load("zoom-on.focal.test", zoomPage("maximum-scale=1.0, user-scalable=0"))
+            waitUntil("a new page must allow zoom") { canZoomIn() }
+            assertTrue("the layout width must stay", eval(viewport).startsWith("\"width=device-width, initial-scale=1"))
+
+            eval("$viewport = 'width=device-width, user-scalable=no'")
+            waitUntil("a page must not block zoom again later") { !eval(viewport).contains("user-scalable") && canZoomIn() }
+
+            instrumentation.runOnMainSync { session.setZoomOnEveryPage(false) }
+            load("zoom-off-again.focal.test", zoomPage("user-scalable=no"))
+            waitUntil("the setting must turn off") { !canZoomIn() }
         } finally {
             eventScope.cancel()
             instrumentation.runOnMainSync {

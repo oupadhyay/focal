@@ -465,6 +465,17 @@ internal fun AppearanceSubPage(
 
             FocalHairlineDivider()
 
+            FocalToggleRow(
+                title = "Zoom on Every Page",
+                subtitle = "Pinch to zoom even on sites that block it",
+                icon = FocalGlyphs.ZoomIn,
+                checked = settings.zoomOnEveryPage,
+                onCheckedChange = { onUpdateSettings(settings.copy(zoomOnEveryPage = it)) },
+                modifier = Modifier.testTag("settings_zoom_on_every_page"),
+            )
+
+            FocalHairlineDivider()
+
             Column(
                 modifier = Modifier
                     .highlightWhenSearched("Open Links in Apps")

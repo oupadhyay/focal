@@ -156,6 +156,7 @@ class FocalSettingsStoreTest {
             searchSuggestionsEnabled = true,
             hideAiSearchAnswers = true,
             quickWindowForExternalLinks = true,
+            zoomOnEveryPage = true,
         )
         store.write(updated)
         val restored = store.read()

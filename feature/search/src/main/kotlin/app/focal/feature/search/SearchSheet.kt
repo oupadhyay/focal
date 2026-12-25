@@ -291,19 +291,7 @@ fun SearchSheet(
         !showSearchEnginePicker
 
     val submitCurrentQuery: () -> Unit = {
-        val rawQuery = textFieldValue.text
-        val trimmed = rawQuery.trim()
-        val resolved = detectorLazy.value.resolveDestinationUrl(
-            rawQuery = rawQuery,
-            activeSite = activeSite,
-            defaultSearchUrlTemplate = PLAIN_SEARCH_SENTINEL,
-        )
-        val targetUrl = when (resolved) {
-            "about:blank" -> "about:blank"
-            PLAIN_SEARCH_SENTINEL -> browserSettings.buildSearchUrl(trimmed)
-            else -> resolved
-        }
-        if (targetUrl != "about:blank") {
+        detectorLazy.value.destinationFor(textFieldValue.text, activeSite, browserSettings)?.let { targetUrl ->
             onNavigateToUrl(targetUrl, isPrivateAperture)
         }
     }
@@ -1011,8 +999,6 @@ fun SearchSheet(
         }
     }
 }
-
-private const val PLAIN_SEARCH_SENTINEL = "__FOCAL_PLAIN_SEARCH_SENTINEL__"
 
 private class SuggestionSnapshotHolder(
     var value: LocalSuggestionResult = LocalSuggestionResult.Empty,

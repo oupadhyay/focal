@@ -153,6 +153,7 @@ internal open class FocalCustomTabViewModel(
         target.setPasskeysEnabled(settings.passkeysEnabled)
         target.setBlockCookieBanners(settings.blockCookieBanners)
         target.setHttpsFirstEnabled(settings.httpsFirstEnabled)
+        target.setZoomOnEveryPage(settings.zoomOnEveryPage)
     }
 
     override fun onCleared() {

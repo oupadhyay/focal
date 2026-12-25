@@ -17,7 +17,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -2332,6 +2334,58 @@ class FocalComposeUiHarnessTest {
         }
         composeRule.waitForIdle()
         assertTrue("Expected positive step delta when swiping right in RTL, got $rtlSteps", rtlSteps.any { it > 0 })
+    }
+
+    @Test
+    fun focalBottomBar_longPressOffersPaste_andATapStillOpensSearch() {
+        val clipboard = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+            .getSystemService(android.content.ClipboardManager::class.java)
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("text", "focal browser"))
+        var searches = 0
+        val steps = mutableListOf<Int>()
+        val pasted = mutableListOf<String>()
+        composeRule.setContent {
+            FocalTheme(darkGlass = true, isPrivateAperture = false) {
+                app.focal.feature.browser.FocalBottomBar(
+                    domainOrHint = "arstechnica.com",
+                    isHttps = true,
+                    isLoading = false,
+                    tabCount = 4,
+                    isPrivateAperture = false,
+                    scrubOffsetPxState = remember { androidx.compose.runtime.mutableFloatStateOf(0f) },
+                    onTapCenterSearch = { searches++ },
+                    onPasteText = { pasted += it },
+                    onOpenTabSwitcher = {},
+                    onCloseCurrentTab = {},
+                    onOpenNewPrivateTab = {},
+                    onStepToAdjacentTab = { steps += it },
+                    onOpenPageMenu = {},
+                )
+            }
+        }
+        val pill = composeRule.onNodeWithTag("bottom_bar_center_pill")
+
+        pill.performTouchInput { longClick() }
+        composeRule.onNodeWithText("Paste and Search").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("focal browser"), pasted)
+        composeRule.onNodeWithText("Paste and Search").assertDoesNotExist()
+        assertEquals("A long press must not open search", 0, searches)
+
+        pill.performTouchInput { click() }
+        composeRule.waitForIdle()
+        assertEquals(1, searches)
+
+        // A slow swipe still changes tabs
+        pill.performTouchInput { swipeRight(startX = width * 0.15f, endX = width * 0.90f, durationMillis = 1_200L) }
+        composeRule.waitForIdle()
+        assertTrue("Expected a tab step, got $steps", steps.isNotEmpty())
+        composeRule.onNodeWithText("Paste and Search").assertDoesNotExist()
+
+        // An empty clipboard shows an item that does nothing
+        clipboard.clearPrimaryClip()
+        pill.performTouchInput { longClick() }
+        composeRule.onNodeWithText("Nothing to Paste").assertIsNotEnabled()
     }
 
     @Test

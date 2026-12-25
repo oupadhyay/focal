@@ -614,6 +614,9 @@ interface EngineSession {
     fun setPasskeysEnabled(enabled: Boolean) {}
     fun setBlockCookieBanners(enabled: Boolean) {}
     fun setHttpsFirstEnabled(enabled: Boolean) {}
+
+    /** Lets the user pinch to zoom on pages that turn it off. Turning it off applies from the next page load. */
+    fun setZoomOnEveryPage(enabled: Boolean) {}
     fun setBottomChromeInsetPx(insetPx: Int) {}
     fun setPullToRefreshEnabled(enabled: Boolean) {}
     fun setExternalAppNavigationInterceptor(interceptor: ((ExternalAppNavigationRequest) -> Boolean)?) {}

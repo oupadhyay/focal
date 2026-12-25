@@ -158,6 +158,7 @@ fun BrowserViewportScreen(
     onOpenNewPrivateTab: () -> Unit,
     onOpenNewTab: (() -> Unit)? = null,
     onReopenClosedTab: (() -> Unit)? = null,
+    onPasteText: ((String) -> Unit)? = null,
     onStepToAdjacentTab: (Int) -> Unit,
     onOpenPageMenu: () -> Unit,
     onOpenReaderMode: () -> Unit,
@@ -752,6 +753,7 @@ fun BrowserViewportScreen(
                             onOpenNewTab = onOpenNewTab,
                             onReopenClosedTab = onReopenClosedTab,
                             onTapCenterSearch = onOpenSearchSheet,
+                            onPasteText = onPasteText,
                             onStepToAdjacentTab = onStepToAdjacentTab,
                             onOpenPageMenu = onOpenPageMenu,
                         )

@@ -52,6 +52,7 @@ object SettingsSearchIndex {
         SettingsSearchEntry("App Theme", SettingsSubPage.Appearance, "dark light mode system color"),
         SettingsSearchEntry("Tab View", SettingsSubPage.Appearance, "switcher stack grid list"),
         SettingsSearchEntry("Hide Bar on Scroll", SettingsSubPage.Appearance, "toolbar bottom address"),
+        SettingsSearchEntry("Zoom on Every Page", SettingsSubPage.Appearance, "pinch magnify accessibility force enlarge"),
         SettingsSearchEntry("Open Links in Apps", SettingsSubPage.Appearance, "external youtube play store"),
         SettingsSearchEntry("Quick Window", SettingsSubPage.Appearance, "external links other apps custom tab"),
         SettingsSearchEntry("Automatic Picture-in-Picture", SettingsSubPage.Appearance, "pip video floating window"),

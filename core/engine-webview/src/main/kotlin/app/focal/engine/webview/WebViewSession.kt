@@ -344,6 +344,7 @@ class WebViewSession internal constructor(
     private var gpcScriptHandler: ScriptHandler? = null
     private var cookieBannerScriptHandler: ScriptHandler? = null
     private var adWallScriptHandler: ScriptHandler? = null
+    private var zoomScriptHandler: ScriptHandler? = null
     private var siteThemeScriptHandler: ScriptHandler? = null
     private var siteThemeScriptKey: Pair<String, SiteThemeMode>? = null
     private val historyFrames = HistoryFrameStore()
@@ -387,6 +388,9 @@ class WebViewSession internal constructor(
 
     @Volatile
     private var httpsFirstEnabled: Boolean = true
+
+    @Volatile
+    private var zoomOnEveryPage: Boolean = false
 
     @Volatile
     private var pendingHttpsUpgrade: HttpsFirstPolicy.PendingUpgrade? = null
@@ -820,6 +824,24 @@ class WebViewSession internal constructor(
         }
     }
 
+    private fun syncZoomScriptHandler(view: WebView) {
+        if (!pool.isFeatureSupportedCached(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        if (zoomOnEveryPage) {
+            if (zoomScriptHandler == null) {
+                runCatching {
+                    zoomScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                        view,
+                        FOCAL_ZOOM_ON_EVERY_PAGE_JS,
+                        ALLOWED_BRIDGE_ORIGIN_RULES,
+                    )
+                }
+            }
+        } else {
+            runCatching { zoomScriptHandler?.remove() }
+            zoomScriptHandler = null
+        }
+    }
+
     /**
      * Registers the saved Site Theme as a document-start script so reloads and navigations paint
      * themed from the first frame. `onPageCommitVisible` stays as the fallback for redirects and
@@ -873,6 +895,7 @@ class WebViewSession internal constructor(
 
         syncCookieBannerScriptHandler(view)
         syncAdWallScriptHandler(view)
+        syncZoomScriptHandler(view)
 
         // Single unified document-start IIFE that captures `window.focalBridge` into a private
         // lexical closure, deletes `window.focalBridge`, and signs frames with `bridgeSessionToken`.
@@ -1512,6 +1535,9 @@ class WebViewSession internal constructor(
                 if (!pool.isFeatureSupportedCached(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     if (gpcEnabled) {
                         view?.evaluateJavascript(ElementZapperScripts.GLOBAL_PRIVACY_CONTROL_JS, null)
+                    }
+                    if (zoomOnEveryPage) {
+                        view?.evaluateJavascript(FOCAL_ZOOM_ON_EVERY_PAGE_JS, null)
                     }
                     if (isCookieBannerBlockingActive() && safeUrl.isNotBlank() && !safeUrl.equals("about:blank", ignoreCase = true)) {
                         view?.evaluateJavascript(CookieBannerRemoverScripts.RUN_COOKIE_BANNER_ONCE_JS, null)
@@ -3496,6 +3522,17 @@ class WebViewSession internal constructor(
         }
     }
 
+    override fun setZoomOnEveryPage(enabled: Boolean) {
+        val changed = zoomOnEveryPage != enabled
+        zoomOnEveryPage = enabled
+        if (!changed || disposed.get()) return
+        runOnMain {
+            if (disposed.get()) return@runOnMain
+            syncZoomScriptHandler(webView)
+            if (enabled) webView.evaluateJavascript(FOCAL_ZOOM_ON_EVERY_PAGE_JS, null)
+        }
+    }
+
     override fun setBottomChromeInsetPx(insetPx: Int) {
         val clamped = insetPx.coerceIn(0, 600)
         bottomChromeInsetPx = clamped
@@ -3941,6 +3978,8 @@ class WebViewSession internal constructor(
             cookieBannerScriptHandler = null
             runCatching { adWallScriptHandler?.remove() }
             adWallScriptHandler = null
+            runCatching { zoomScriptHandler?.remove() }
+            zoomScriptHandler = null
             runCatching { siteThemeScriptHandler?.remove() }
             siteThemeScriptHandler = null
             siteThemeScriptKey = null

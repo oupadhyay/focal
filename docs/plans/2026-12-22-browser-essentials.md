@@ -51,7 +51,7 @@ Status: **Done** = built and tested for this release. **Next** = recommended. **
 | 19 | Listen to an article in Reader, with on-device voices first | Safari, Chrome, Edge | Done |
 | 20 | "Set as Default Browser" shortcut in Settings | All | Done |
 | 21 | Long-press the tab button: New Tab, New Private Tab, Reopen Closed Tab, Close | Chrome, Safari, Firefox | Done |
-| 22 | Pinned tabs that auto-tidy never closes | Chrome 144, Vivaldi | Next: best value for users who keep many tabs |
+| 22 | Pinned tabs that auto-tidy never closes | Chrome 144, Vivaldi | Not planned: the owner does not find it useful |
 | 23 | Rename a download and choose its folder | Firefox 153 | Done in v0.4.2, with opt-in AI names |
 | 24 | Search inside Settings | Brave | Done in v0.4.0 |
 | 25 | Filter history by site | Chrome (in development) | Later |
@@ -68,7 +68,7 @@ Status: **Done** = built and tested for this release. **Next** = recommended. **
 | 31 | Reader highlights the paragraph being read and scrolls to it | Edge, Safari | Done |
 | 32 | Reader control row stays on one line on 412 dp phones | Own finding | Done |
 | 33 | Choose which actions appear in the page menu | Brave, Firefox 155 | Next |
-| 34 | Force zoom on pages that block it (accessibility) | Chrome, Firefox, Samsung | Next |
+| 34 | Force zoom on pages that block it (accessibility) | Chrome, Firefox, Samsung | Done in v0.4.4, off by default |
 | 35 | Vertical tab list on tablets | Chrome (in development) | Later: Focal has an adaptive sidebar already |
 | 36 | Automatic tab topics | Safari 27 | Later: Spaces cover the main need |
 
@@ -85,8 +85,8 @@ Status: **Done** = built and tested for this release. **Next** = recommended. **
 | 44 | Preview a link before opening it | Arc, Zen, Ardia, Lens, Candy | Already in Focal: Link Peek |
 | 45 | Hide page elements for good | Arc, Zen, Lens | Already in Focal: Hide Elements |
 | 46 | Snooze a tab until a chosen time | Candy | Next |
-| 47 | Paste and Search, Scroll to Bottom on a long press | Quiche | Next |
-| 48 | Private full-text search of pages you visited | Candy | Later: stores page text, so it needs a privacy design |
+| 47 | Paste and Search, Scroll to Bottom on a long press | Quiche | Paste and Search done in v0.4.4. Scroll to Bottom is not planned |
+| 48 | Private full-text search of pages you visited | Candy | Not planned: the owner finds it too privacy invasive |
 | 49 | Your own CSS for a site | Arc, Zen, Lens, Search | Later |
 | 50 | Rules that open some sites in a chosen Space | Arc, Search, Ardia | Later |
 | 51 | Two pages side by side on tablets and foldables | Zen, Ardia, Search, Surf, Dejavu | Later |

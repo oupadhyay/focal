@@ -151,6 +151,8 @@ data class FocalBrowserSettings(
     val aiFileNames: Boolean = false,
     /** Folder from Android's folder picker. Empty means Downloads. */
     val downloadFolderUri: String = "",
+    /** Lets the user pinch to zoom on pages that turn it off. */
+    val zoomOnEveryPage: Boolean = false,
 ) {
     /**
      * Resolves the effective `%s` search URL template, falling back cleanly to
@@ -269,6 +271,7 @@ class FocalSettingsStore internal constructor(
             askBeforeSaving = prefs.getBoolean(KEY_ASK_BEFORE_SAVING, defaults.askBeforeSaving),
             aiFileNames = prefs.getBoolean(KEY_AI_FILE_NAMES, defaults.aiFileNames),
             downloadFolderUri = prefs.getString(KEY_DOWNLOAD_FOLDER, null).orEmpty(),
+            zoomOnEveryPage = prefs.getBoolean(KEY_ZOOM_ON_EVERY_PAGE, defaults.zoomOnEveryPage),
         )
     }
 
@@ -296,6 +299,7 @@ class FocalSettingsStore internal constructor(
             .putBoolean(KEY_ASK_BEFORE_SAVING, settings.askBeforeSaving)
             .putBoolean(KEY_AI_FILE_NAMES, settings.aiFileNames)
             .putString(KEY_DOWNLOAD_FOLDER, settings.downloadFolderUri)
+            .putBoolean(KEY_ZOOM_ON_EVERY_PAGE, settings.zoomOnEveryPage)
             .apply()
     }
 
@@ -323,5 +327,6 @@ class FocalSettingsStore internal constructor(
         private const val KEY_ASK_BEFORE_SAVING = "ask_before_saving"
         private const val KEY_AI_FILE_NAMES = "ai_file_names"
         private const val KEY_DOWNLOAD_FOLDER = "download_folder_uri"
+        private const val KEY_ZOOM_ON_EVERY_PAGE = "zoom_on_every_page"
     }
 }

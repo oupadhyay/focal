@@ -287,6 +287,7 @@ class FocalWaveNextTest {
         vm.setPasskeysEnabled(false)
         vm.setBlockCookieBanners(false)
         vm.setHttpsFirstEnabled(false)
+        vm.setZoomOnEveryPage(true)
 
         // 1. Foreground promotion reuses exact same EngineSession with zero extra loadUrl() calls
         val peekSession = vm.createLinkPeekSession("https://news.ycombinator.com", isPrivate = false) as WaveTestSession
@@ -296,6 +297,7 @@ class FocalWaveNextTest {
         assertEquals(false, peekSession.passkeysEnabled)
         assertEquals(false, peekSession.blockCookieBannersEnabled)
         assertEquals(false, peekSession.httpsFirstEnabled)
+        assertEquals(true, peekSession.zoomOnEveryPage)
 
         val fgTabId = vm.promoteLinkPeekSession(
             session = peekSession,
@@ -328,6 +330,7 @@ class FocalWaveNextTest {
         vm.setPasskeysEnabled(true)
         vm.setBlockCookieBanners(true)
         vm.setHttpsFirstEnabled(true)
+        vm.setZoomOnEveryPage(false)
         assertEquals(false, peekSession.deAmpEnabled)
         assertEquals(true, peekSession.passkeysEnabled)
         assertEquals(true, peekSession.blockCookieBannersEnabled)
@@ -336,6 +339,8 @@ class FocalWaveNextTest {
         assertEquals(true, bgPeek.passkeysEnabled)
         assertEquals(true, bgPeek.blockCookieBannersEnabled)
         assertEquals(true, bgPeek.httpsFirstEnabled)
+        assertEquals(false, peekSession.zoomOnEveryPage)
+        assertEquals(false, bgPeek.zoomOnEveryPage)
 
         // 4. Clearing browsing data wipes in-memory HTTPS-First HTTP-only host exceptions
         assertEquals(0, engine.clearHttpsFirstExceptionsCalls)
@@ -645,6 +650,7 @@ class FocalWaveNextTest {
                 passkeysEnabled = false,
                 blockCookieBanners = false,
                 httpsFirstEnabled = false,
+                zoomOnEveryPage = true,
             ),
         ).also { createdViewModels += it }
 
@@ -655,6 +661,7 @@ class FocalWaveNextTest {
         assertFalse(session.passkeysEnabled)
         assertFalse(session.blockCookieBannersEnabled)
         assertFalse(session.httpsFirstEnabled)
+        assertTrue(session.zoomOnEveryPage)
     }
 
     private fun createViewModel(): BrowserSessionViewModel = BrowserSessionViewModel(
@@ -724,6 +731,8 @@ class FocalWaveNextTest {
             private set
         var httpsFirstEnabled: Boolean = true
             private set
+        var zoomOnEveryPage: Boolean = false
+            private set
         var savedBundleToReturn: Bundle? = null
         var saveNavStateCalls: Int = 0
         var restoreNavStateCalls: Int = 0
@@ -761,6 +770,10 @@ class FocalWaveNextTest {
 
         override fun setHttpsFirstEnabled(enabled: Boolean) {
             httpsFirstEnabled = enabled
+        }
+
+        override fun setZoomOnEveryPage(enabled: Boolean) {
+            zoomOnEveryPage = enabled
         }
 
         override fun saveNavigationState(): Bundle? {
